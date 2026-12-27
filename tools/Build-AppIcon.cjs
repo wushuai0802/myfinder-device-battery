@@ -16,7 +16,8 @@ async function render(size) {
   const raw = await sharp(high).resize(size, size, { kernel: 'lanczos3' }).ensureAlpha().raw().toBuffer();
   for (let p = 0; p < raw.length; p += 4) if (raw[p + 3] < 2) raw.fill(0, p, p + 4);
   for (const p of [0, (size - 1) * 4, size * (size - 1) * 4, (size * size - 1) * 4]) raw.fill(0, p, p + 4);
-  if (size >= 64) for (let y = 0; y < size; y++) for (let x = 0; x < size; x++) {
+  // Keep the small DIB texture. Added grain on the large PNG frames defeats compression.
+  if (size === 64) for (let y = 0; y < size; y++) for (let x = 0; x < size; x++) {
     const p = (y * size + x) * 4;
     if (raw[p + 3] < 251 || raw[p] + raw[p + 1] + raw[p + 2] > 755) continue;
     let seed = (Math.imul(x + 1, 374761393) ^ Math.imul(y + 1, 668265263)) >>> 0;
@@ -24,7 +25,7 @@ async function render(size) {
     const noise = (seed % 3) - 1;
     for (let c = 0; c < 3; c++) raw[p + c] = Math.max(0, Math.min(255, raw[p + c] + noise));
   }
-  return { raw, png: await sharp(raw, { raw: { width: size, height: size, channels: 4 } }).png().toBuffer() };
+  return { raw, png: await sharp(raw, { raw: { width: size, height: size, channels: 4 } }).png({ compressionLevel: 9, adaptiveFiltering: true }).toBuffer() };
 }
 
 function bitmap(raw, size) {
@@ -47,7 +48,8 @@ async function main() {
   for (const size of sizes) {
     const { raw, png } = await render(size);
     if (preview) fs.writeFileSync(path.join(preview, `app-${size}.png`), png);
-    frames.push({ size, dib: bitmap(raw, size) });
+    // Vista+ supports 32-bit RGBA PNG payloads in an ICO directory.
+    frames.push({ size, payload: size >= 96 ? png : bitmap(raw, size) });
   }
   const directory = Buffer.alloc(6 + frames.length * 16);
   directory.writeUInt16LE(1, 2); directory.writeUInt16LE(frames.length, 4);
@@ -57,10 +59,10 @@ async function main() {
     directory[entry] = frame.size === 256 ? 0 : frame.size;
     directory[entry + 1] = directory[entry];
     directory.writeUInt16LE(1, entry + 4); directory.writeUInt16LE(32, entry + 6);
-    directory.writeUInt32LE(frame.dib.length, entry + 8); directory.writeUInt32LE(offset, entry + 12);
-    offset += frame.dib.length;
+    directory.writeUInt32LE(frame.payload.length, entry + 8); directory.writeUInt32LE(offset, entry + 12);
+    offset += frame.payload.length;
   });
-  const ico = Buffer.concat([directory, ...frames.map(frame => frame.dib)]);
+  const ico = Buffer.concat([directory, ...frames.map(frame => frame.payload)]);
   fs.writeFileSync(path.join(assets, 'app-icon.ico'), ico);
   const hero = await render(512);
   fs.mkdirSync(path.join(root, 'docs', 'images'), { recursive: true });

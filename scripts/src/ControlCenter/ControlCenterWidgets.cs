@@ -9,6 +9,7 @@ using System.Runtime.InteropServices;
 using System.Text;
 using System.Windows.Forms;
 using AtkBattery;
+using MyFinder.SharedUi;
 
 namespace AtkBatteryTray {
     public enum ControlCenterPage { Devices, Scenes, Studio, Appearance, Placement, DesktopPlugins, Reminders, Diagnostics, Settings, Taskbar }
@@ -109,6 +110,19 @@ namespace AtkBatteryTray {
             if (kind == "mouse" || kind == "headset" || kind == "speaker" || kind == "keyboard" || kind == "gamepad" || kind == "earbuds" || kind == "phone" || kind == "mic" ||
                 kind == "monitor" || kind == "gpu" || kind == "cpu" || kind == "pc_case" || kind == "mousepad" || kind == "lightbar" || kind == "dock" || kind == "audio_interface" || kind == "chair") return kind;
             return "power";
+        }
+
+        internal static void DrawDeviceIcon(Graphics g, string key, string kind, RectangleF rect, Color color, bool dimmed, bool taskbar = false) {
+            // Preserve photo preferences, paired-device overrides and the existing custom icon path.
+            var pref = DeviceSettings.Current;
+            string id = VectorIconRegistry.ForDeviceKind(kind) ?? kind.Replace('_', '-');
+            if (VectorIconRegistry.Contains(id) && !CustomDeviceCardImageStore.HasCustomCardImage(key)
+                && String.IsNullOrEmpty(pref.CustomIconForDevice(key))
+                && String.IsNullOrEmpty(pref.CustomIconForDevice(DeviceMergeHelper.PartnerId(pref, key)))) {
+                VectorIconRegistry.Draw(g, id, rect, color, dimmed || VisualDesign.HighContrast ? IconRenderMode.Outline : IconRenderMode.Duotone);
+                return;
+            }
+            CompactRenderer.DrawDeviceIcon(g, key, kind, rect, color, dimmed, taskbar);
         }
 
         // Resolve the nearest opaque ancestor surface color so g.Clear() on rounded WinForms controls never paints black corners when a wrapper panel is Transparent.
@@ -562,7 +576,7 @@ namespace AtkBatteryTray {
             BackColor = VisualDesign.HighContrast ? SystemColors.Window : palette.Card;
 
             var measured = TextRenderer.MeasureText(Text, font, Size.Empty, TextFormatFlags.SingleLine | TextFormatFlags.NoPadding);
-            int iconSpace = String.IsNullOrEmpty(symbolName) ? 0 : ControlCenterTokens.Px(18, this.dpi);
+            int iconSpace = String.IsNullOrEmpty(symbolName) ? 0 : ControlCenterTokens.Px(23, this.dpi);
             Size = new Size(Math.Max(ControlCenterTokens.Px(68, this.dpi), measured.Width + iconSpace + ControlCenterTokens.Px(24, this.dpi)), ControlCenterTokens.Px(ControlCenterTokens.ButtonHeight, this.dpi));
         }
 
@@ -710,10 +724,15 @@ namespace AtkBatteryTray {
 
                 if (!String.IsNullOrEmpty(symbolName)) {
                     var textSize = TextRenderer.MeasureText(Text, labelFont, Size.Empty, TextFormatFlags.SingleLine | TextFormatFlags.NoPadding);
-                    float totalW = 13f + 6f + textSize.Width / scale;
+                    float totalW = 23f + textSize.Width / scale;
                     float sx = Math.Max(8f, (lw - totalW) / 2f);
-                    CompactRenderer.DrawSymbol(g, symbolName, new RectangleF(sx, (lh - 13f) / 2f, 13f, 13f), fg);
-                    CompactRenderer.DrawLabel(g, Text, new RectangleF(sx + 18f, 0, Math.Max(20f, lw - sx - 24f), lh), labelPx, variant == ControlCenterButtonVariant.Primary, fg, StringAlignment.Near);
+                    var icon = new RectangleF(sx, (lh - 20f) / 2f, 20f, 20f);
+                    if (Array.IndexOf(SupporterBadgeVerifier.AllStyles, symbolName) >= 0) {
+                        SupporterBadgeVerifier.DrawBadge(g, symbolName, RectangleF.Inflate(icon, -1f, -1f), fg, false);
+                    } else if (!VectorIconRegistry.Draw(g, symbolName, icon, fg, IconRenderMode.Outline)) {
+                        CompactRenderer.DrawSymbol(g, symbolName, RectangleF.Inflate(icon, -2f, -2f), fg);
+                    }
+                    CompactRenderer.DrawLabel(g, Text, new RectangleF(sx + 23f, 0, Math.Max(20f, lw - sx - 29f), lh), labelPx, variant == ControlCenterButtonVariant.Primary, fg, StringAlignment.Near);
                 } else {
                     CompactRenderer.DrawLabel(g, Text, new RectangleF(6, 0, lw - 12, lh), labelPx, variant == ControlCenterButtonVariant.Primary, fg, StringAlignment.Center);
                 }
@@ -2062,21 +2081,21 @@ namespace AtkBatteryTray {
                     }
                     string bSym = (activeSupporterBadge.BadgeStyle == "star" && isFounder) ? "crown" : activeSupporterBadge.BadgeStyle;
                     if (compactMode) {
-                        CompactRenderer.DrawSymbol(g, bSym, new RectangleF(badgeRect.X + (badgeRect.Width - 15f) / 2f, badgeRect.Y + (badgeRect.Height - 15f) / 2f, 15f, 15f), VisualDesign.HighContrast ? palette.SelectedForeground : (darkBadge ? Color.FromArgb(255, 244, 212) : tone));
+                        SupporterBadgeVerifier.DrawBadge(g, bSym, new RectangleF(badgeRect.X + (badgeRect.Width - 18f) / 2f, badgeRect.Y + (badgeRect.Height - 18f) / 2f, 18f, 18f), VisualDesign.HighContrast ? palette.SelectedForeground : (darkBadge ? Color.FromArgb(255, 244, 212) : tone), false);
                     } else if (spacious) {
                         var med = new RectangleF(badgeRect.X + 8f, badgeRect.Y + (badgeRect.Height - 24f) / 2f, 24f, 24f);
                         if (!VisualDesign.HighContrast) {
                             using (var mb = new SolidBrush(Color.FromArgb(darkBadge ? 56 : 36, tone))) g.FillEllipse(mb, med);
                             using (var mp = new Pen(Color.FromArgb(darkBadge ? 160 : 124, tone), 1f)) g.DrawEllipse(mp, med);
                         }
-                        CompactRenderer.DrawSymbol(g, bSym, new RectangleF(med.X + 5f, med.Y + 5f, 14f, 14f), VisualDesign.HighContrast ? palette.SelectedForeground : (darkBadge ? Color.FromArgb(255, 244, 212) : thFg));
+                        SupporterBadgeVerifier.DrawBadge(g, bSym, new RectangleF(med.X + 3f, med.Y + 3f, 18f, 18f), VisualDesign.HighContrast ? palette.SelectedForeground : (darkBadge ? Color.FromArgb(255, 244, 212) : thFg), false);
                         float tx = med.Right + 7f;
                         float tw = Math.Max(20f, badgeRect.Right - tx - 16f);
                         CompactRenderer.DrawLabel(g, activeSupporterBadge.TierLabel, new RectangleF(tx, badgeRect.Y + 4f, tw, 13f), 10f, false, thSub, StringAlignment.Near);
                         CompactRenderer.DrawLabel(g, activeSupporterBadge.Nickname, new RectangleF(tx, badgeRect.Y + 17f, tw, 16f), 12f, true, thFg, StringAlignment.Near);
                         CompactRenderer.DrawSymbol(g, "chevron", new RectangleF(badgeRect.Right - 14f, badgeRect.Y + (badgeRect.Height - 10f) / 2f, 10f, 10f), VisualDesign.HighContrast ? palette.SelectedForeground : Color.FromArgb(145 + (int)(85 * bht), tone));
                     } else {
-                        CompactRenderer.DrawSymbol(g, bSym, new RectangleF(badgeRect.X + 7f, badgeRect.Y + (badgeRect.Height - 13f) / 2f, 13f, 13f), VisualDesign.HighContrast ? palette.SelectedForeground : tone);
+                        SupporterBadgeVerifier.DrawBadge(g, bSym, new RectangleF(badgeRect.X + 4f, badgeRect.Y + (badgeRect.Height - 18f) / 2f, 18f, 18f), VisualDesign.HighContrast ? palette.SelectedForeground : tone, false);
                         CompactRenderer.DrawLabel(g, activeSupporterBadge.RailText, new RectangleF(badgeRect.X + 24f, badgeRect.Y, Math.Max(20f, badgeRect.Width - 30f), badgeRect.Height), 11f, true, thFg, StringAlignment.Near);
                     }
                 }
@@ -2128,12 +2147,12 @@ namespace AtkBatteryTray {
                     Color fg = isSel
                         ? (VisualDesign.HighContrast ? palette.SelectedForeground : palette.Foreground)
                         : (isHov ? (VisualDesign.HighContrast ? SystemColors.HighlightText : palette.Foreground) : palette.Muted);
-                    if (compactMode) {
-                        DrawRailIcon(g, item.Icon, new RectangleF(rect.X + (rect.Width - 16f) / 2f, rect.Y + (rect.Height - 16f) / 2f, 16f, 16f), fg);
-                    } else {
-                        DrawRailIcon(g, item.Icon, new RectangleF(rect.X + 12f, rect.Y + (rect.Height - 16f) / 2f, 16f, 16f), fg);
+                    var railIcon = new RectangleF(rect.X + (compactMode ? (rect.Width - 20f) / 2f : 10f),
+                        rect.Y + (rect.Height - 20f) / 2f, 20f, 20f);
+                    VectorIconRegistry.Draw(g, item.Icon == "diag" ? "rail-diagnostics" : "rail-" + item.Icon,
+                        railIcon, fg, isSel && !VisualDesign.HighContrast ? IconRenderMode.Duotone : IconRenderMode.Outline);
+                    if (!compactMode)
                         CompactRenderer.DrawLabel(g, item.Label, new RectangleF(rect.X + 36f, rect.Y, rect.Width - 44f, rect.Height), 13f, isSel, fg, StringAlignment.Near);
-                    }
                 }
 
                 // WinUI 3 elastic sliding selection bar with subtle velocity-coupled vertical stretch
@@ -2149,71 +2168,6 @@ namespace AtkBatteryTray {
             } finally { g.Restore(st); }
         }
 
-        static void DrawRailIcon(Graphics g, string kind, RectangleF r, Color color) {
-            if (kind == "settings") {
-                CompactRenderer.DrawSymbol(g, "settings", r, color);
-                return;
-            }
-            using (var pen = new Pen(color, 1.5f) { LineJoin = LineJoin.Round, StartCap = LineCap.Round, EndCap = LineCap.Round })
-            using (var brush = new SolidBrush(color)) {
-                float x = r.X, y = r.Y, w = r.Width, h = r.Height;
-                if (kind == "devices") {
-                    using (var p = VisualDesign.RoundRect(x + 1, y + 2, w - 2, h - 6.5f, 2)) g.DrawPath(pen, p);
-                    g.DrawLine(pen, x + w * 0.5f, y + h - 4.5f, x + w * 0.5f, y + h - 1.5f);
-                    g.DrawLine(pen, x + 4.5f, y + h - 1.5f, x + w - 4.5f, y + h - 1.5f);
-                } else if (kind == "scenes") {
-                    // Interlocked scene lightning / switch icon
-                    PointF[] bolt = {
-                        new PointF(x + 9.2f, y + 1.5f),
-                        new PointF(x + 3.6f, y + 8.8f),
-                        new PointF(x + 8.0f, y + 8.8f),
-                        new PointF(x + 6.8f, y + 14.5f),
-                        new PointF(x + 12.4f, y + 7.2f),
-                        new PointF(x + 8.0f, y + 7.2f)
-                    };
-                    g.DrawPolygon(pen, bolt);
-                } else if (kind == "studio") {
-                    // Framed poster / report board icon
-                    using (var p = VisualDesign.RoundRect(x + 1.5f, y + 1.5f, w - 3f, h - 3f, 2.2f)) g.DrawPath(pen, p);
-                    g.DrawLine(pen, x + 4.2f, y + 10.6f, x + 7.0f, y + 7.4f);
-                    g.DrawLine(pen, x + 7.0f, y + 7.4f, x + 9.5f, y + 9.6f);
-                    g.DrawLine(pen, x + 9.5f, y + 9.6f, x + 12.0f, y + 6.2f);
-                    g.FillEllipse(brush, x + 4.0f, y + 4.0f, 2.2f, 2.2f);
-                } else if (kind == "look") {
-                    g.DrawEllipse(pen, x + 1.5f, y + 1.5f, w - 3, h - 3);
-                    g.FillEllipse(brush, x + 4.5f, y + 6.5f, 2.3f, 2.3f);
-                    g.FillEllipse(brush, x + 7.5f, y + 4.2f, 2.3f, 2.3f);
-                    g.FillEllipse(brush, x + 10.2f, y + 7.2f, 2.3f, 2.3f);
-                } else if (kind == "place") {
-                    using (var p = VisualDesign.RoundRect(x + 1, y + 2, w - 2, h - 4, 2)) g.DrawPath(pen, p);
-                    g.DrawLine(pen, x + 1, y + h - 5.5f, x + w - 1, y + h - 5.5f);
-                    g.DrawLine(pen, x + w - 6.5f, y + h - 3.5f, x + w - 3, y + h - 3.5f);
-                } else if (kind == "taskbar") {
-                    using (var p = VisualDesign.RoundRect(x + 1, y + 2, w - 2, h - 4, 2)) g.DrawPath(pen, p);
-                    g.FillRectangle(brush, x + 2.5f, y + h - 6f, w - 5, 2.8f);
-                } else if (kind == "plugins") {
-                    using (var p1 = VisualDesign.RoundRect(x + 1.5f, y + 1.5f, 5.5f, 5.5f, 1.5f)) g.DrawPath(pen, p1);
-                    using (var p2 = VisualDesign.RoundRect(x + 9f, y + 1.5f, 5.5f, 5.5f, 1.5f)) g.DrawPath(pen, p2);
-                    using (var p3 = VisualDesign.RoundRect(x + 1.5f, y + 9f, 5.5f, 5.5f, 1.5f)) g.DrawPath(pen, p3);
-                    using (var p4 = VisualDesign.RoundRect(x + 9f, y + 9f, 5.5f, 5.5f, 1.5f)) g.DrawPath(pen, p4);
-                } else if (kind == "remind") {
-                    g.DrawArc(pen, x + 3.5f, y + 2f, w - 7, 8, 180, 180);
-                    g.DrawLine(pen, x + 3.5f, y + 6f, x + 3.5f, y + 11.5f);
-                    g.DrawLine(pen, x + w - 3.5f, y + 6f, x + w - 3.5f, y + 11.5f);
-                    g.DrawLine(pen, x + 2f, y + 12f, x + w - 2f, y + 12f);
-                    g.DrawArc(pen, x + w * 0.5f - 2, y + 12f, 4, 2.8f, 0, 180);
-                } else {
-                    g.DrawLines(pen, new[] {
-                        new PointF(x + 1, y + h * 0.55f),
-                        new PointF(x + 4f, y + h * 0.55f),
-                        new PointF(x + 6.5f, y + 3.5f),
-                        new PointF(x + 9.5f, y + h - 3.5f),
-                        new PointF(x + 12f, y + h * 0.55f),
-                        new PointF(x + w - 1, y + h * 0.55f)
-                    });
-                }
-            }
-        }
     }
 
     internal sealed class ControlCenterHeroRing : Control {
@@ -3505,7 +3459,7 @@ namespace AtkBatteryTray {
                     } else {
                         using (var rim = new Pen(palette.Foreground, 1.2f)) g.DrawEllipse(rim, pedRect);
                     }
-                    CompactRenderer.DrawDeviceIcon(
+                    ControlCenterTokens.DrawDeviceIcon(
                         g,
                         item.Key,
                         ControlCenterTokens.SymbolForKind(item.Kind),
@@ -3687,7 +3641,7 @@ namespace AtkBatteryTray {
                 if (pulseA > 0.5f && !isCharging && !VisualDesign.HighContrast) {
                     symCol = SharedMotionDriver.LerpColor(symCol, pulseCol, (pulseA - 0.5f) * 1.1f);
                 }
-                CompactRenderer.DrawDeviceIcon(g, item.Key, ControlCenterTokens.SymbolForKind(item.Kind), new RectangleF(iconBox.X + 4f, iconBox.Y + 4f, 14f, 14f), symCol, isOffline, true);
+                ControlCenterTokens.DrawDeviceIcon(g, item.Key, ControlCenterTokens.SymbolForKind(item.Kind), new RectangleF(iconBox.X + 4f, iconBox.Y + 4f, 14f, 14f), symCol, isOffline, true);
                 float labelW = Math.Min(measuredNameW + 2f, Math.Max(32f, lw - (iconBox.Right + titleGap) - 12f));
                 CompactRenderer.DrawLabel(g, item.Name, new RectangleF(iconBox.Right + titleGap, titleY + 0.5f, labelW, 22f), 12.5f, true, isOffline ? secondary : palette.Foreground, StringAlignment.Near);
 
@@ -3708,11 +3662,12 @@ namespace AtkBatteryTray {
                     }
                 } else if (isCharging) {
                     bool wiredChg = item.Battery.WiredCharging;
-                    string pillText = wiredChg ? "⚡ 已插线充电" : "⚡ 充电中";
+                    string pillText = wiredChg ? "已插线充电" : "充电中";
                     float pw = wiredChg ? 86f : 66f;
                     var pr = new RectangleF((lw - pw) / 2f, metaY, pw, 20f);
                     CompactRenderer.Fill(g, pr, Color.FromArgb(dark ? 42 : 30, chargeCol), 10f);
-                    CompactRenderer.DrawLabel(g, pillText, pr, 11f, true, chargeCol, StringAlignment.Center);
+                    VectorIconRegistry.Draw(g, "bolt", new RectangleF(pr.X + 5f, pr.Y + 3f, 14f, 14f), chargeCol, IconRenderMode.Duotone);
+                    CompactRenderer.DrawLabel(g, pillText, new RectangleF(pr.X + 14f, pr.Y, pw - 14f, pr.Height), 11f, true, chargeCol, StringAlignment.Center);
                 } else {
                     string statusLine;
                     if (isOffline) {
@@ -4518,7 +4473,7 @@ namespace AtkBatteryTray {
     internal sealed class ControlCenterSwatchCard : Control {
         readonly string styleKey;
         readonly string styleName;
-        readonly bool isNew;
+        readonly bool locked;
         readonly float dpi;
         ThemePalette hostPalette;
         bool dark;
@@ -4526,16 +4481,16 @@ namespace AtkBatteryTray {
 
         internal event EventHandler Chosen;
 
-        internal ControlCenterSwatchCard(string styleKey, string styleName, bool isNew, ThemePalette hostPalette, bool dark, float dpi = 1f) {
+        internal ControlCenterSwatchCard(string styleKey, string styleName, bool locked, ThemePalette hostPalette, bool dark, float dpi = 1f) {
             this.styleKey = styleKey;
             this.styleName = styleName;
-            this.isNew = isNew;
+            this.locked = locked;
             this.hostPalette = hostPalette;
             this.dark = dark;
             this.dpi = ControlCenterTokens.ScaleFor(null, dpi);
             TabStop = true;
             Cursor = NativeCursors.Hand;
-            AccessibleName = styleName + "配色";
+            AccessibleName = styleName + (locked ? " · " + Localization.T("appearance.palette.supporter", "Supporters only") : "");
             AccessibleRole = AccessibleRole.RadioButton;
             Size = ControlCenterTokens.Sz(92, 76, this.dpi);
             SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw, true);
@@ -4581,7 +4536,7 @@ namespace AtkBatteryTray {
                 var card = new RectangleF(1f, 1f, lw - 2f, lh - 2f);
                 Color fill = hovered && !VisualDesign.HighContrast ? hostPalette.RaisedSurface : hostPalette.Card;
                 CompactRenderer.Fill(g, card, fill, 8f);
-                // Only the chosen swatch keeps a crisp outline; the others fade to a hairline so five cards do not read as five boxes.
+                // Only the chosen swatch keeps a crisp outline; the others fade to a hairline so the grid stays quiet.
                 Color border = selected || VisualDesign.HighContrast ? hostPalette.Foreground : Color.FromArgb(dark ? 70 : 90, hostPalette.Border);
                 using (var path = VisualDesign.RoundRect(card.X, card.Y, card.Width, card.Height, 8f))
                 using (var pen = new Pen(border, selected ? 1.5f : 1f)) g.DrawPath(pen, path);
@@ -4595,7 +4550,7 @@ namespace AtkBatteryTray {
                         g.SetClip(clip);
                         using (var b1 = new SolidBrush(preview.WindowBackground)) g.FillRectangle(b1, chips.X, chips.Y, third + 1, chips.Height);
                         using (var b2 = new SolidBrush(preview.Track)) g.FillRectangle(b2, chips.X + third, chips.Y, third + 1, chips.Height);
-                        Color c3 = styleKey == "graphite" ? ThemePalette.LevelColorFor("graphite", 90, dark) : preview.Accent;
+                        Color c3 = preview.Accent;
                         using (var b3 = new SolidBrush(c3)) g.FillRectangle(b3, chips.X + third * 2, chips.Y, third + 2, chips.Height);
                         g.Restore(state);
                     }
@@ -4605,8 +4560,12 @@ namespace AtkBatteryTray {
                     using (var pen = new Pen(hostPalette.Foreground, 1))
                     using (var path = VisualDesign.RoundRect(chips.X, chips.Y, chips.Width, chips.Height, 5f)) g.DrawPath(pen, path);
                 }
-                string caption = styleName;
-                CompactRenderer.DrawLabel(g, caption, new RectangleF(4, 46, lw - 8, 20), 12f, selected, selected ? hostPalette.Foreground : ControlCenterTokens.SecondaryText(hostPalette, dark), StringAlignment.Center);
+                if (ThemeTokens6.IsDonorOnly(styleKey)) {
+                    var marker = new RectangleF(chips.Left + 3f, chips.Top + 6f, 22f, 22f);
+                    CompactRenderer.Fill(g, marker, hostPalette.Card, 5f);
+                    VectorIconRegistry.Draw(g, locked ? "lock" : "unlock", RectangleF.Inflate(marker, -1f, -1f), hostPalette.Foreground, IconRenderMode.Outline);
+                }
+                CompactRenderer.DrawLabel(g, styleName, new RectangleF(4, 46, lw - 8, 20), 12f, selected, selected ? hostPalette.Foreground : ControlCenterTokens.SecondaryText(hostPalette, dark), StringAlignment.Center);
                 if (Focused && ShowFocusCues) CompactRenderer.Outline(g, card, hostPalette.Accent, 1);
                 }
             } finally { g.Restore(st); }
@@ -5529,7 +5488,7 @@ namespace AtkBatteryTray {
         // Remembers last thumb rect per segment group signature so even controls recreated
         // by RebuildCurrentPage() glide smoothly from the previous selection to the new one.
         static readonly Dictionary<string, RectangleF> LastThumbBySignature = new Dictionary<string, RectangleF>(StringComparer.Ordinal);
-        readonly string[] labels;
+        readonly string[] labels, icons;
         readonly string signature;
         int selectedIndex;
         readonly Action<int> onSelect;
@@ -5546,8 +5505,9 @@ namespace AtkBatteryTray {
         object motionHandle;
         int hovered = -1;
 
-        internal ControlCenterSegments(string[] labels, int selectedIndex, Action<int> onSelect, ThemePalette palette, Font font, Font boldFont, float dpi = 1f) {
+        internal ControlCenterSegments(string[] labels, int selectedIndex, Action<int> onSelect, ThemePalette palette, Font font, Font boldFont, float dpi = 1f, string[] icons = null) {
             this.labels = labels ?? new string[0];
+            this.icons = icons != null && icons.Length == this.labels.Length ? icons : null;
             this.signature = String.Join("|", this.labels);
             this.selectedIndex = selectedIndex;
             this.onSelect = onSelect;
@@ -5574,7 +5534,7 @@ namespace AtkBatteryTray {
             float sum = 3f;
             for (int i = 0; i < this.labels.Length; i++) {
                 var sz = TextRenderer.MeasureText(this.labels[i] ?? "", this.boldFont, Size.Empty, TextFormatFlags.SingleLine | TextFormatFlags.NoPadding);
-                naturalWidths[i] = Math.Max(46f, sz.Width / this.dpi + 22f);
+                naturalWidths[i] = Math.Max(46f, sz.Width / this.dpi + (icons == null ? 22f : 43f));
                 sum += naturalWidths[i] + 2f;
             }
             naturalTotalWidth = ControlCenterTokens.Px((int)Math.Ceiling(sum + 2f), this.dpi);
@@ -5841,7 +5801,15 @@ namespace AtkBatteryTray {
                             float overlap = Math.Max(0f, Math.Min(1f, (ovR - ovL) / Math.Max(1f, rects[i].Width)));
                             fg = SharedMotionDriver.LerpColor(normalFg, palette.SelectedForeground, overlap);
                         }
-                        CompactRenderer.DrawLabel(g, labels[i], rects[i], VisualDesign.LargeFont ? 13f : 12f, active, fg, StringAlignment.Center);
+                        var labelRect = rects[i];
+                        if (icons != null && labelRect.Width >= naturalWidths[i] - 10f) {
+                            float x = labelRect.X + (labelRect.Width - naturalWidths[i]) / 2f + 10f;
+                            VectorIconRegistry.Draw(g, icons[i], new RectangleF(x, labelRect.Y + (labelRect.Height - 20f) / 2f, 20f, 20f),
+                                fg, active && !VisualDesign.HighContrast ? IconRenderMode.Duotone : IconRenderMode.Outline);
+                            labelRect.X += 23f;
+                            labelRect.Width -= 23f;
+                        }
+                        CompactRenderer.DrawLabel(g, labels[i], labelRect, VisualDesign.LargeFont ? 13f : 12f, active, fg, StringAlignment.Center);
                     }
                 }
                 if (Focused && ShowFocusCues) {

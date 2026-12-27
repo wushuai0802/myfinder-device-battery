@@ -10,27 +10,16 @@ using System.Threading;
 using System.Windows.Forms;
 using AtkBattery;
 using AtkBatteryTray;
+using MyFinder.SharedUi;
 
 // All readers and writers are injected. Build/run under TEMP, never real settings.
 static class ThemeTests {
     const BindingFlags Private=BindingFlags.Instance|BindingFlags.NonPublic;
     const BindingFlags Static=BindingFlags.Static|BindingFlags.Public|BindingFlags.NonPublic;
-    static readonly string[] Styles={"ocean","native","amber","mist","graphite"};
-    static readonly string[] Names={"海蓝","原生","琥珀","青雾","石墨"};
+    static readonly string[] Styles={"nordic","mica","leica","neumorphic","nothing","retro"};
+    static string donorToken;
     const string HistoryNotice="关闭保留不删除历史，清除需单独操作";
     static readonly string[] Roles={"Card","Border","Foreground","Muted","Track","Accent","Selected","SelectedForeground"};
-    static readonly string[][] Colors={
-        new[]{"2C3038","4B535E","F4F6F8","A7B1C1","424852","4D9BFF","1F6FEB","FFFFFF"},
-        new[]{"FFFFFF","DCE2EB","1B2430","5F6B7C","E7EBF1","0865D6","0865D6","FFFFFF"},
-        new[]{"2B2B2B","3E3E3E","FFFFFF","ABABAB","454545","60CDFF","0067C0","FFFFFF"},
-        new[]{"FFFFFF","E5E5E5","1A1A1A","666666","E6E6E6","005FB8","005FB8","FFFFFF"},
-        new[]{"231F1C","38322D","F3EFEA","A89E95","3D3631","E89150","E89150","1A1208"},
-        new[]{"FFFDFA","E6DFD5","2A241F","6F665C","EEE8DF","A3521E","A3521E","FFFFFF"},
-        new[]{"242B33","323C47","DDE3EA","98A4B3","36414C","5CC2C4","5CC2C4","0E171B"},
-        new[]{"FAFCFD","D9E2EC","1E293B","5A6A80","E4EBF1","1F7A7C","1F7A7C","FFFFFF"},
-        new[]{"232323","363636","F2F2F2","9B9B9B","3A3A3A","E9E9E9","E9E9E9","1A1A1A"},
-        new[]{"FFFFFF","EAEAEA","1A1A1A","666666","E3E3E3","1F1F1F","1F1F1F","FFFFFF"}
-    };
     static int checks,failures;
     static string output;
     static void Check(bool value,string message){if(!value)throw new Exception(message);checks++;}
@@ -41,7 +30,6 @@ static class ThemeTests {
     static Type PaletteType(){var type=typeof(CompactRenderer).Assembly.GetType("AtkBatteryTray.ThemePalette");Check(type!=null,"central ThemePalette exists");return type;}
     static object Palette(string style,bool dark){return PaletteType().GetMethod("For",Static).Invoke(null,new object[]{style,dark});}
     static Color Role(object palette,string role){return (Color)palette.GetType().GetField(role,BindingFlags.Instance|BindingFlags.Public|BindingFlags.NonPublic).GetValue(palette);}
-    static Color Hex(string value){return Color.FromArgb(Convert.ToInt32(value,16)|unchecked((int)0xff000000));}
     static void Style(AudioBindings pref,string style){var field=typeof(AudioBindings).GetField("ThemeStyle");Check(field!=null,"ThemeStyle is persisted");field.SetValue(pref,style);}
     static string Style(AudioBindings pref){var field=typeof(AudioBindings).GetField("ThemeStyle");Check(field!=null,"ThemeStyle is persisted");return (string)field.GetValue(pref);}
     static double Luminance(Color color){double[] v={color.R/255.0,color.G/255.0,color.B/255.0};for(int i=0;i<3;i++)v[i]=v[i]<=.04045?v[i]/12.92:Math.Pow((v[i]+.055)/1.055,2.4);return .2126*v[0]+.7152*v[1]+.0722*v[2];}
@@ -51,35 +39,45 @@ static class ThemeTests {
         string path=Path.Combine(output,"theme-settings.json");
         Check(Style(new AudioBindings())=="ocean","new configuration defaults to ocean");
         File.WriteAllText(path,"{\"SchemaVersion\":1,\"Theme\":\"dark\",\"MouseAlias\":\"保留名称\",\"WarningThreshold\":15}");
-        var old=DeviceSettings.LoadBindings(path);Check(Style(old)=="ocean"&&old.Theme=="dark"&&old.MouseAlias=="保留名称"&&old.WarningThreshold==15,"old settings retain every other preference");
+        var old=DeviceSettings.LoadBindings(path);Check(Style(old)=="nordic"&&old.Theme=="dark"&&old.MouseAlias=="保留名称"&&old.WarningThreshold==15,"old settings retain every other preference");
+        var migrated=new[]{"nordic","mica","leica","mica","nordic","nordic","nordic"};
+        int legacy=0;
         foreach(string style in new[]{"ocean","native","amber","mist","graphite","unknown",null}){
             var pref=old.Clone();Style(pref,style);DeviceSettings.SaveBindings(path,pref);var loaded=DeviceSettings.LoadBindings(path);
-            Check(Style(loaded)==(Array.IndexOf(Styles,style)>=0?style:"ocean")&&loaded.Theme=="dark"&&loaded.MouseAlias==old.MouseAlias&&loaded.WarningThreshold==15,"round trip and unknown fallback preserve settings: "+style);
+            Check(Style(loaded)==migrated[legacy++]&&loaded.Theme=="dark"&&loaded.MouseAlias==old.MouseAlias&&loaded.WarningThreshold==15,"round trip and unknown fallback preserve settings: "+style);
             Check(Style(loaded.Clone())==Style(loaded),"clone retains style");
         }
         File.WriteAllText(path,"{\"SchemaVersion\":1,\"ThemeStyle\":\"future\",\"Theme\":\"light\",\"MouseAlias\":\"未知配色不重置\"}");
-        var unknown=DeviceSettings.LoadBindings(path);Check(Style(unknown)=="ocean"&&unknown.Theme=="light"&&unknown.MouseAlias=="未知配色不重置","unknown style in input JSON does not reset configuration");
+        var unknown=DeviceSettings.LoadBindings(path);Check(Style(unknown)=="nordic"&&unknown.Theme=="light"&&unknown.MouseAlias=="未知配色不重置","unknown style in input JSON does not reset configuration");
         var attribute=(DataMemberAttribute)Attribute.GetCustomAttribute(typeof(AudioBindings).GetField("ThemeStyle"),typeof(DataMemberAttribute));Check(attribute!=null&&attribute.Order==21,"ThemeStyle uses next DataMember order");
     }
     static void Palettes(){
         VisualDesign.HighContrastOverride=false;
-        for(int i=0;i<Styles.Length;i++)foreach(bool dark in new[]{true,false}){
-            var palette=Palette(Styles[i],dark);var colors=Colors[i*2+(dark?0:1)];
-            for(int j=0;j<Roles.Length;j++)Check(Role(palette,Roles[j]).ToArgb()==Hex(colors[j]).ToArgb(),Styles[i]+" "+dark+" exact "+Roles[j]);
-            var card=Role(palette,"Card");Check(Contrast(Role(palette,"Foreground"),card)>=4.5,"primary contrast");Check(Contrast(Role(palette,"Muted"),card)>=4.5,"secondary contrast");
-            Check(palette.GetType().GetField("Background",BindingFlags.Instance|BindingFlags.NonPublic)==null,"unused dialog background role is removed");
-            Check(Contrast(Role(palette,"Accent"),card)>=3,"accent contrast");Check(Contrast(Role(palette,"SelectedForeground"),Role(palette,"Selected"))>=4.5,"selected contrast");
-            foreach(int value in new[]{10,30,80})Check(Contrast(Level(value,dark),card)>=3,"semantic contrast "+Styles[i]+" "+dark+" "+value);
-            var pref=new AudioBindings();Style(pref,Styles[i]);DeviceSettings.UseTransientConfiguration(pref);
-            Check(PopupPages.Foreground(dark)==Role(palette,"Foreground")&&PopupPages.Muted(dark)==Role(palette,"Muted")&&PopupPages.Blue(dark)==Role(palette,"Accent")&&PopupPages.Track(dark)==Role(palette,"Track"),"popup colors use active palette");
+        Check(String.Join(",",Styles)==String.Join(",",ThemePalette.Keys),"six styles in frozen order");
+        foreach(string style in Styles)foreach(bool dark in new[]{true,false}){
+            var t=ThemeTokens6.Get(style,dark);
+            var p=ThemePalette.For(style,dark);
+            var card=t.OpaqueSurface;
+            var border=t[ThemeColor.CardBorder];
+            Color[] colors={card,ThemeTokens6.Composite(border.A==0?t[ThemeColor.Rule]:border,card),
+                t.Ink,t.SubInk,ThemeTokens6.Composite(t[ThemeColor.TrackBackground],card),t.Accent,
+                t.Accent,ThemeTokens6.BestInk(t.Accent,Color.Black,Color.White)};
+            for(int j=0;j<Roles.Length;j++)Check(Role(p,Roles[j]).ToArgb()==colors[j].ToArgb(),style+" "+dark+" exact "+Roles[j]);
+            Check(p.WindowBackground==t.OpaqueWindow&&p.RailBackground==ThemeTokens6.Composite(t[ThemeColor.RailBackground],t.OpaqueWindow),"opaque window and rail");
+            Check(Contrast(p.Foreground,card)>=4.5&&Contrast(p.Muted,card)>=4.5,"primary and secondary contrast");
+            Check(Contrast(p.Accent,card)>=3&&Contrast(p.SelectedForeground,p.Selected)>=4.5,"accent and selection contrast");
+            var pref=new AudioBindings {ThemeStyle=style};
+            DeviceSettings.UseTransientConfiguration(pref);
+            if(ThemeTokens6.IsDonorOnly(style)){
+                Check(ThemePalette.Current(dark).StyleKey=="nordic"&&DeviceSettings.Current.ThemeStyle==style,"locked theme falls back without losing preference");
+                pref.SupporterToken=donorToken;
+                DeviceSettings.UseTransientConfiguration(pref);
+            }
+            foreach(int value in new[]{10,30,80})Check(Contrast(Level(value,dark),card)>=3,"semantic contrast "+style+" "+dark+" "+value);
+            Check(Level(30,dark)==t[ThemeColor.Warn]&&Level(80,dark)==t[ThemeColor.OkGraphic],"level colors use token set");
+            Check(PopupPages.Foreground(dark)==p.Foreground&&PopupPages.Muted(dark)==p.Muted&&PopupPages.Blue(dark)==p.Accent&&PopupPages.Track(dark)==p.Track,"popup colors use active palette");
         }
-        foreach(bool dark in new[]{true,false})Check(Role(Palette("future",dark),"Card")==Role(Palette("ocean",dark),"Card"),"unknown palette falls back to ocean");
-        DeviceSettings.UseTransientConfiguration(new AudioBindings {ThemeStyle="ocean"});
-        foreach(int value in new[]{10,30,80})Check(Level(value,true)==TrayGlyph.LevelColor(value,true),"deep semantic color unchanged");
-        Check(Level(80,false).ToArgb()==Hex("1A8A50").ToArgb()&&Level(30,false).ToArgb()==Hex("D97706").ToArgb()&&Level(10,false).ToArgb()==Hex("C92A22").ToArgb(),"light semantic colors are exact");
-        DeviceSettings.UseTransientConfiguration(new AudioBindings {ThemeStyle="graphite"});
-        Check(Level(80,true).ToArgb()==Hex("7FD3A6").ToArgb()&&Level(30,true).ToArgb()==Hex("E2C56E").ToArgb()&&Level(10,true).ToArgb()==Hex("F07A72").ToArgb(),"graphite dark low-saturation battery colors are exact");
-        Check(Level(80,false).ToArgb()==Hex("1E8A57").ToArgb()&&Level(30,false).ToArgb()==Hex("D27D08").ToArgb()&&Level(10,false).ToArgb()==Hex("C42B1C").ToArgb(),"graphite light battery colors are exact");
+        foreach(bool dark in new[]{true,false})Check(ThemePalette.For("future",dark)==ThemePalette.For("ocean",dark),"unknown and ocean map to nordic");
     }
     static AudioReading Audio(){return new AudioReading {TimestampUtc=DateTime.UtcNow,SpeakerAvailable=true,SpeakerId="speaker",SpeakerName="桌面扬声器",HeadsetAvailable=true,HeadsetId="headset",HeadsetName="有线耳机",MicrophoneAvailable=true,MicrophoneId="mic",MicrophoneMuted=false,ActiveOutput="speaker",ConsoleOutputId="speaker",MultimediaOutputId="speaker",VolumeEndpointId="speaker",OutputVolumePercent=55,Devices=new[]{new AudioDeviceChoice {Id="headset",Name="有线耳机",Flow=0,FormFactor=3}}};}
     static DpiConfig Dpi(){var dpi=new DpiConfig {DeviceKey=MouseBattery.DeviceKey("theme-fixture"),TimestampUtc=DateTime.UtcNow,ActiveStage=1};foreach(int v in new[]{400,800,1600,3200})dpi.Stages.Add(new DpiStage {XDpi=v,YDpi=v});return dpi;}
@@ -87,7 +85,7 @@ static class ThemeTests {
     sealed class Fixture:IDisposable {
         internal readonly TrayContext Owner;internal readonly Details Popup;internal readonly PopupNavigation Nav;internal int Saves;
         internal Fixture(string style="ocean"){
-            var pref=new AudioBindings {PanelLayout="bar",ReducedMotion=true,RememberReadings=false,VolumeCollapsed=false};if(typeof(AudioBindings).GetField("ThemeStyle")!=null)Style(pref,style);DeviceSettings.UseTransientConfiguration(pref);
+            var pref=new AudioBindings {PanelLayout="bar",ReducedMotion=true,RememberReadings=false,VolumeCollapsed=false};Style(pref,style);if(!VisualDesign.HighContrast&&ThemeTokens6.IsDonorOnly(style))pref.SupporterToken=donorToken;DeviceSettings.UseTransientConfiguration(pref);
             Owner=new TrayContext(false,delegate(bool battery){return new MouseSnapshot {Battery=new BatteryReading {Percent=76,TimestampUtc=DateTime.UtcNow},Dpi=Dpi()};},delegate(int stage){throw new Exception("No device writes");},null,Audio,false,null,null,null,delegate{return false;},null,null,null,null,
                 delegate(AudioBindings settings){Saves++;DeviceSettings.SaveBindings(Path.Combine(output,"theme-choice.json"),settings);DeviceSettings.UseTransientConfiguration(settings);});
             DateTime until=DateTime.UtcNow.AddSeconds(5);while((Owner.IsRefreshing||Owner.IsAudioBusy||Owner.Audio==null)&&DateTime.UtcNow<until){Application.DoEvents();Thread.Sleep(2);}Check(!Owner.IsRefreshing&&!Owner.IsAudioBusy&&Owner.Audio!=null,"fake readers settle");
@@ -102,7 +100,7 @@ static class ThemeTests {
         using(var f=new Fixture()){
             Check(Enum.GetValues(typeof(PopupPage)).Length==4,"slim popup exposes exactly 4 quick-action pages");
             for(int i=0;i<Styles.Length;i++){
-                var pref=DeviceSettings.Current.Clone();Style(pref,Styles[i]);
+                var pref=DeviceSettings.Current.Clone();Style(pref,Styles[i]);pref.SupporterToken=donorToken;
                 f.Owner.SavePreferences(pref);
                 Check(Style(DeviceSettings.LoadBindings(Path.Combine(output,"theme-choice.json")))==Styles[i],"theme style saves cleanly through configuration writer: "+Styles[i]);
                 Check(ThemePalette.Current(false).Accent==ThemePalette.For(Styles[i],false).Accent,"theme palette updates immediately: "+Styles[i]);
@@ -302,8 +300,8 @@ static class ThemeTests {
             var p=Palette(style,dark);Color[] system={SystemColors.Window,SystemColors.WindowText,SystemColors.WindowText,SystemColors.GrayText,SystemColors.Control,SystemColors.Highlight,SystemColors.Highlight,SystemColors.HighlightText};
             for(int i=0;i<Roles.Length;i++)Check(Role(p,Roles[i]).ToArgb()==system[i].ToArgb(),"high contrast system role "+Roles[i]);Check(Level(10,dark)==SystemColors.WindowText,"high contrast semantic colors are system colors");
         }
-        for(int variant=0;variant<5;variant++)using(var expected=ContrastFrame("ocean",false,variant))foreach(string style in Styles)foreach(bool dark in new[]{true,false})using(var actual=ContrastFrame(style,dark,variant))Check(SamePixels(expected,actual),"high contrast rendered colors ignore style and mode in "+variant);
-        VisualDesign.HighContrastOverride=false;
+        try { for(int variant=0;variant<5;variant++)using(var expected=ContrastFrame("ocean",false,variant))foreach(string style in Styles)foreach(bool dark in new[]{true,false})using(var actual=ContrastFrame(style,dark,variant))Check(SamePixels(expected,actual),"high contrast rendered colors ignore style and mode in "+variant+" / "+style+" / "+dark); }
+        finally { VisualDesign.HighContrastOverride=false; }
     }
     static void Surfaces(){
         foreach(string style in Styles)foreach(bool dark in new[]{true,false})using(var f=new Fixture(style)){
@@ -611,7 +609,13 @@ static class ThemeTests {
     }
     [STAThread] static int Main(string[] args){
         bool render=args.Length>0&&args[0]=="--render";output=Path.GetFullPath(args[render?1:0]);Directory.CreateDirectory(output);var previous=DeviceSettings.Current;
+        var oldOverride=SupporterBadgeVerifier.PublicKeyOverride;
+        using(var rsa=new System.Security.Cryptography.RSACryptoServiceProvider(2048)){
+            rsa.PersistKeyInCsp=false;
+            SupporterBadgeVerifier.PublicKeyOverride=rsa.ToXmlString(false);
+            donorToken=BuildTestSupporterToken(rsa,"Test","star","supporter");
+        }
         try{VisualDesign.HighContrastOverride=false;if(render){RenderThemes();return 0;}Run("ThemeStyle compatibility",Configuration);Run("exact palette and WCAG contrast",Palettes);Run("choice save and stay",Choices);Run("noninteractive preference groups and paging",Groups);Run("group-aligned preferences and bounded fallback",PreferencePages);Run("toggle knob rendering and contrast",ToggleKnobs);Run("mini swatches, selection and label spacing",ThemeSwatches);Run("icon/detail aligned rendering",IconDetailRows);Run("unchanged single-line, icon-free and special rows",UnchangedRowContent);Run("geometry and hit targets",Geometry);Run("fresh low battery rendering",LowBattery);Run("high contrast system roles and rendered frames",HighContrast);Run("flat surfaces, swatches, sync sizing and title feedback",Surfaces);Run("round volume knob states",VolumeKnobs);Run("ThemeStyle repaint cache",RepaintCache);Run("TrayGlyph percent clamping across render styles",TrayGlyphPercentClamping);Run("ControlCenterForm DPI, search theme, supporter save and null guards",ControlCenterFormHardening);Run("VisualDesign settings null guards and selection/knob bounds",VisualDesignHardening);Console.WriteLine(checks+" checks, "+failures+" failed groups; injected readers and TEMP settings only");return failures==0?0:1;}
-        finally{VisualDesign.HighContrastOverride=null;DeviceSettings.UseTransientConfiguration(previous);}
+        finally{SupporterBadgeVerifier.PublicKeyOverride=oldOverride;VisualDesign.HighContrastOverride=null;DeviceSettings.UseTransientConfiguration(previous);}
     }
 }

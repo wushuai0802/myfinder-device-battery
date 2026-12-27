@@ -91,7 +91,7 @@ namespace AtkBatteryTray {
 
         static readonly string[] OpenSourceGratitudeNotes = {
             "PR / 适配 / 皮肤被采纳即可获赠开源徽章，不包含高速直连更新与高档典藏皮肤。", // hygiene:allow-cjk
-            "✦ 开源共创贡献者 · 感谢共建设备协议 / 桌面皮肤生态（设备适配与皮肤作者同享致谢）。", // hygiene:allow-cjk
+            "开源共创贡献者 · 感谢共建设备协议 / 桌面皮肤生态（设备适配与皮肤作者同享致谢）。", // hygiene:allow-cjk
             "点击翡翠银卡片可重播星芒礼花；开源荣誉证面向社区 PR、设备协议与皮肤作者免费发放。" // hygiene:allow-cjk
         };
 
@@ -398,10 +398,10 @@ namespace AtkBatteryTray {
                             g.FillRectangle(hGlow, 0f, 0f, lw, lh);
                         }
                     }
-                    CompactRenderer.DrawSymbol(g, isPreviewMode ? "star" : activeStyle, new RectangleF(2f, (lh - 15f) / 2f, 15f, 15f), accent);
+                    SupporterBadgeVerifier.DrawBadge(g, isOpenSourceContributorMode ? "opensource" : isPreviewMode ? "star" : activeStyle, new RectangleF(1f, (lh - 18f) / 2f, 18f, 18f), accent, false);
                     using (CompactRenderer.BeginControlTextSurface(g)) {
                         string headerTitle = isOpenSourceContributorMode
-                            ? "✦ 开源共创贡献者荣誉证" // hygiene:allow-cjk
+                            ? "开源共创贡献者荣誉证" // hygiene:allow-cjk
                             : (isPreviewMode ? "支持者典藏质感预览" : "支持者荣誉卡片");
                         CompactRenderer.DrawLabel(g, headerTitle, new RectangleF(22f, 0f, Math.Max(80f, lw - 60f), lh), 13f, true, this.palette.Foreground, StringAlignment.Near);
                     }
@@ -563,7 +563,7 @@ namespace AtkBatteryTray {
                                 using (var pb = new SolidBrush(pedFill)) g.FillEllipse(pb, pedRect);
                             }
                             Color symFg = sel && VisualDesign.HighContrast ? SystemColors.HighlightText : (sel ? accent : this.palette.Foreground);
-                            CompactRenderer.DrawSymbol(g, code, new RectangleF(pedRect.X + 5.5f, pedRect.Y + 5.5f, 15f, 15f), symFg);
+                            SupporterBadgeVerifier.DrawBadge(g, code, new RectangleF(pedRect.X + 4f, pedRect.Y + 4f, 18f, 18f), symFg, false);
                             CompactRenderer.DrawLabel(g, label, new RectangleF(pedRect.Right + 6f, r.Y, Math.Max(20f, r.Right - pedRect.Right - 10f), r.Height), 12f, sel, sel && VisualDesign.HighContrast ? SystemColors.HighlightText : this.palette.Foreground, StringAlignment.Near);
 
                             if (sel && !VisualDesign.HighContrast) {
@@ -1436,13 +1436,13 @@ namespace AtkBatteryTray {
                     g.DrawEllipse(mp, medRect);
                 }
                 string sym = (activeStyle == "star" && isFounder) ? "crown" : activeStyle;
-                float iconSz = 28f * pulseScale;
-                CompactRenderer.DrawSymbol(g, sym, new RectangleF(medRect.X + (medRect.Width - iconSz) / 2f, medRect.Y + (medRect.Height - iconSz) / 2f, iconSz, iconSz), VisualDesign.HighContrast ? fgMain : (darkCard ? Color.FromArgb(255, 250, 232) : fgMain));
+                float iconSz = (VisualDesign.HighContrast ? 28f : 58f) * pulseScale;
+                SupporterBadgeVerifier.DrawBadge(g, isOpenSourceContributorMode ? "opensource" : sym, new RectangleF(medRect.X + (medRect.Width - iconSz) / 2f, medRect.Y + (medRect.Height - iconSz) / 2f, iconSz, iconSz), VisualDesign.HighContrast ? fgMain : (darkCard ? Color.FromArgb(255, 250, 232) : fgMain), true);
 
                 float tx = 114f;
                 float tw = Math.Max(80f, w - tx - 22f);
                 string tierText = isOpenSourceContributorMode
-                    ? "✦ 开源共创贡献者" // hygiene:allow-cjk
+                    ? "开源共创贡献者" // hygiene:allow-cjk
                     : (badge != null ? badge.TierLabel : "典藏预览");
                 float tierW = Math.Max(60f, Math.Min(176f, CompactRenderer.MeasureSingleLineWidth(g, tierText, 11f, true) + 26f));
                 var tierPill = new RectangleF(tx, 20f, tierW, 22f);
@@ -1454,7 +1454,7 @@ namespace AtkBatteryTray {
                     ? contributorDisplayName
                     : (badge != null ? badge.Nickname : "你的专属昵称");
                 string issuedLine = isOpenSourceContributorMode
-                    ? "✦ 开源共创贡献者 · 感谢共建设备协议 / 桌面皮肤生态" // hygiene:allow-cjk
+                    ? "开源共创贡献者 · 感谢共建设备协议 / 桌面皮肤生态" // hygiene:allow-cjk
                     : ((badge != null && !String.IsNullOrEmpty(badge.IssuedDate))
                         ? ("签发日期 · " + badge.IssuedDate)
                         : (isPreviewMode ? "赞赏后解锁 5 款质感与 8 款徽章 · 咖啡支持者起高速直连更新" : "感谢支持开源维护"));

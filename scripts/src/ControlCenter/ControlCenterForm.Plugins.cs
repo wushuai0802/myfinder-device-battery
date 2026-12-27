@@ -332,9 +332,9 @@ namespace AtkBatteryTray {
 
         static string FormatSkinLockBadge(string minTier) {
             string norm = LocalApiServer.NormalizeSupporterTier(minTier);
-            if (norm == "founder") return Localization.T("plugins.lock.founder", "★ 曜金独占");
-            if (norm == "coffee") return Localization.T("plugins.lock.coffee", "咖啡解锁").Replace("\u2615", "").Trim(); // The cup emoji renders unevenly in GDI labels.
-            if (norm == "supporter") return Localization.T("plugins.lock.supporter", "✦ 支持者解锁");
+            if (norm == "founder") return Localization.T("plugins.lock.founder", "曜金独占");
+            if (norm == "coffee") return Localization.T("plugins.lock.coffee", "咖啡解锁");
+            if (norm == "supporter") return Localization.T("plugins.lock.supporter", "支持者解锁");
             return "";
         }
 
@@ -417,7 +417,7 @@ namespace AtkBatteryTray {
                     card.TierBadgeClicked += delegate { openLockedHook(); };
                 } else if (item.IsUserCustom && userRank >= 3 && !isSel) {
                     card.SetTierBadge(
-                        Localization.T("plugins.badge.founder_creator", "★ 曜金创作者"),
+                        Localization.T("plugins.badge.founder_creator", "曜金创作者"),
                         Color.FromArgb(230, 56, 40, 12),
                         Color.FromArgb(255, 254, 240, 138));
                     card.TierBadgeClicked += delegate { LaunchOrSwitchSkinFromControlCenter(skinExe, item.FileName, item.DisplayName); };
@@ -729,8 +729,8 @@ namespace AtkBatteryTray {
                     addPreset(Localization.T("plugins.ai.preset.brushed", "拉丝金属战术 HUD（咖啡+）"), "brushed-hud", false);
                     addPreset(Localization.T("plugins.ai.preset.splitflap", "航站机械翻页牌（咖啡+）"), "split-flap", false);
                     cm.Items.Add(new ToolStripSeparator());
-                    addPreset(Localization.T("plugins.ai.preset.founder_gold", "★ 18K 曜金声学殿堂（曜金独占）"), "founder-gold", true);
-                    addPreset(Localization.T("plugins.ai.preset.holo_prism", "★ 全息棱镜流光矩阵（曜金独占）"), "holo-prism", true);
+                    addPreset(Localization.T("plugins.ai.preset.founder_gold", "18K 曜金声学殿堂（曜金独占）"), "founder-gold", true);
+                    addPreset(Localization.T("plugins.ai.preset.holo_prism", "全息棱镜流光矩阵（曜金独占）"), "holo-prism", true);
                     ThemedDropdownHelper.ShowToggleMenu(this, presetBtn, cm, "ai_preset_menu");
                 };
                 aiBtns.Controls.Add(presetBtn);
@@ -816,12 +816,12 @@ namespace AtkBatteryTray {
             aiSkinRow.Name = "SkinPluginAiRow";
             behaviorRows.Add(aiSkinRow);
 
-            // Local-only unmatched brand category pack hint row (01..08, 10-35 MB; never fetches single images online)
+            // Local-only unmatched brand category pack hint row (01..09, 10-35 MB; never fetches single images online)
             var currentDevices = BuildDeviceItems();
             var packHints = CardImagePackMatcher.BuildUnmatchedPackHints(currentDevices, pref);
             string packDesc = packHints.Count > 0
                 ? CardImagePackMatcher.FormatUnmatchedPackSummary(packHints)
-                : Localization.T("plugins.pack_hint.all_matched", "当前在线设备均已配置本地真机图；也可以随时按需导入 01–08 品类分包 ZIP（10–35 MB）");
+                : Localization.T("plugins.pack_hint.all_matched", "当前在线设备均已配置本地真机图；也可以随时按需导入 01–09 品类分包 ZIP（10–35 MB）");
             var packBtns = new FlowLayoutPanel {
                 AutoSize = true,
                 WrapContents = false,
@@ -873,7 +873,7 @@ namespace AtkBatteryTray {
             packBtns.Controls.Add(importZipBtn);
 
             var packHintRow = CreateSettingRow(
-                Localization.T("plugins.pack_hint.title", "外设真机图品类分包（01–08）"),
+                Localization.T("plugins.pack_hint.title", "外设真机图品类分包（01–09）"),
                 packDesc,
                 packBtns,
                 true);
@@ -922,13 +922,13 @@ namespace AtkBatteryTray {
             };
             var previewThemeLabels = new[] {
                 Localization.T("plugins.preview.follow", "跟随当前"),
-                Localization.T("plugins.preview.day", "☀ 白昼"),
-                Localization.T("plugins.preview.night", "🌙 暗夜")
+                Localization.T("plugins.preview.day", "白昼"),
+                Localization.T("plugins.preview.night", "暗夜")
             };
             var previewThemeSegments = (ControlCenterSegments)CreateSegmentedChoices(previewThemeLabels, pluginsPreviewThemeMode, delegate(int idx) {
                 pluginsPreviewThemeMode = idx;
                 ApplyPluginsPreviewThemeInPlace(root);
-            });
+            }, new[] { "theme-auto", "sun", "moon" });
             previewThemeSegments.Name = "PluginsPreviewThemeSegments";
             previewThemeSegments.BackColor = palette.WindowBackground;
             previewThemeSegments.Margin = Padding.Empty;
@@ -951,7 +951,7 @@ namespace AtkBatteryTray {
             }
             if (customSkins.Count > 0) {
                 string customHeading = userTierRank >= 3
-                    ? Localization.Format("plugins.section.custom_skins_founder", "我的自定义皮肤（{0} 套 · ★ 曜金创作者）", customSkins.Count)
+                    ? Localization.Format("plugins.section.custom_skins_founder", "我的自定义皮肤（{0} 套 · 曜金创作者）", customSkins.Count)
                     : Localization.Format("plugins.section.custom_skins", "我的自定义皮肤（{0} 套）", customSkins.Count);
                 sections.Add(CreateSectionHeading(customHeading, 12));
                 sections.Add(CreateSkinGalleryGrid("SkinGalleryCustomGrid", customSkins, selectedSkin, skinRunning, skinExe, livePreviewDevices, userTier, activeBadge != null, trialUnlocked));

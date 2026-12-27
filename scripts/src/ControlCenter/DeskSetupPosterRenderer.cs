@@ -71,8 +71,8 @@ namespace AtkBatteryTray {
 
         internal static string LabelForStampMode(string stampMode) {
             switch (NormalizeStampMode(stampMode)) {
-                case StampCoffee: return "☕ 咖啡纪念印章"; // hygiene:allow-cjk
-                case StampFounder: return "★ 18K 鎏金火漆"; // hygiene:allow-cjk
+                case StampCoffee: return "咖啡纪念印章"; // hygiene:allow-cjk
+                case StampFounder: return "18K 鎏金火漆"; // hygiene:allow-cjk
                 case StampNone: return "无印章"; // hygiene:allow-cjk
                 default: return "按档位自动"; // hygiene:allow-cjk
             }
@@ -532,6 +532,8 @@ namespace AtkBatteryTray {
 
         // Coffee tier (rank >= 2): Amber coffee circular commemorative stamp.
         static void DrawCoffeeSupporterStamp(Graphics g, PointF center, float radius, PosterPalette pal, SupporterBadgeInfo badge, DateTime generatedAt) {
+            if (UiV2Assets.Shared.TryDraw(g, "b3-stamp-coffee-2x",
+                new RectangleF(center.X - radius, center.Y - radius, 2f * radius, 2f * radius))) return;
             var st = g.Save();
             try {
                 g.TranslateTransform(center.X, center.Y);
@@ -576,6 +578,29 @@ namespace AtkBatteryTray {
 
         // Founder tier (rank >= 3): Exclusive 18K gilded wax-seal serial stamp with crown crest.
         static void DrawFounderWaxSealStamp(Graphics g, PointF center, float radius, PosterPalette pal, SupporterBadgeInfo badge) {
+            if (UiV2Assets.Shared.TryDraw(g, "b3-stamp-founder-2x",
+                new RectangleF(center.X - radius, center.Y - radius, 2f * radius, 2f * radius))) {
+                // The frozen 256px artwork includes a sample serial. Replace it on the same
+                // arc with the member number used in the footer, leaving the cached PNG intact.
+                var state = g.Save();
+                try {
+                    g.TranslateTransform(center.X, center.Y);
+                    g.ScaleTransform(radius / 128f, radius / 128f);
+                    string number = FormatFounderStampSerial(badge).Substring("FOUNDER ".Length);
+                    using (var plate = new Pen(Color.FromArgb(31, 30, 31), 18f) { StartCap = LineCap.Round, EndCap = LineCap.Round })
+                    using (var font = new Font("Consolas", 12f, FontStyle.Bold, GraphicsUnit.Pixel))
+                    using (var ink = new SolidBrush(Color.FromArgb(255, 232, 152)))
+                    using (var sf = new StringFormat { Alignment = StringAlignment.Center, LineAlignment = StringAlignment.Center }) {
+                        g.DrawArc(plate, -90f, -90f, 180f, 180f, -82f, 32f);
+                        g.RotateTransform(24f - (number.Length - 1) * 2.4f);
+                        foreach (char digit in number) {
+                            g.DrawString(digit.ToString(), font, ink, 0f, -90f, sf);
+                            g.RotateTransform(4.8f);
+                        }
+                    }
+                } finally { g.Restore(state); }
+                return;
+            }
             var st = g.Save();
             try {
                 g.TranslateTransform(center.X, center.Y);
@@ -1358,11 +1383,12 @@ namespace AtkBatteryTray {
         }
 
         static void DrawBatteryPill(Graphics g, float rightX, float topY, DeskSetupPosterItem item, PosterPalette pal, float fontPx) {
-            string pText = (item.Charging ? "⚡ " : "") + item.Percent.Value + "%";
+            string pText = item.Percent.Value + "%";
             Color badgeCol = item.Online ? ThemePalette.LevelColor(item.Percent, pal.Dark) : pal.TextSub;
             using (var pf = new Font("Microsoft YaHei UI", fontPx, FontStyle.Bold, GraphicsUnit.Pixel)) {
                 SizeF sz = g.MeasureString(pText, pf);
-                float bw = sz.Width + 16f;
+                float boltWidth = item.Charging ? fontPx + 3f : 0f;
+                float bw = sz.Width + 16f + boltWidth;
                 float bh = fontPx + 11f;
                 var pill = new RectangleF(rightX - bw, topY, bw, bh);
                 using (var path = VisualDesign.RoundRect(pill.X, pill.Y, pill.Width, pill.Height, bh / 2f))
@@ -1373,7 +1399,9 @@ namespace AtkBatteryTray {
                 }
                 using (var tb = new SolidBrush(badgeCol))
                 using (var sf = new StringFormat { Alignment = StringAlignment.Center, LineAlignment = StringAlignment.Center }) {
-                    g.DrawString(pText, pf, tb, pill, sf);
+                    if (item.Charging) MyFinder.SharedUi.VectorIconRegistry.Draw(g, "bolt",
+                        new RectangleF(pill.X + 7f, pill.Y + 5f, fontPx, fontPx), badgeCol, MyFinder.SharedUi.IconRenderMode.Duotone);
+                    g.DrawString(pText, pf, tb, new RectangleF(pill.X + boltWidth, pill.Y, pill.Width - boltWidth, pill.Height), sf);
                 }
             }
         }

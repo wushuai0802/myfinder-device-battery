@@ -1101,8 +1101,10 @@ static class DesktopWidgetTests {
             })) {
                 amberCardPx = bAmber.GetPixel(bAmber.Width / 2, 4);
             }
-            Check(oceanCardPx.B > oceanCardPx.R && amberCardPx.R > amberCardPx.B,
-                "dark card mode reflects selected ThemeStyle palette (ocean cool blue vs amber warm brown)");
+            Check(oceanCardPx.ToArgb() == MyFinder.SharedUi.ThemeTokens6.Get("nordic", true).OpaqueSurface.ToArgb()
+                && amberCardPx.ToArgb() == MyFinder.SharedUi.ThemeTokens6.Get("leica", true).OpaqueSurface.ToArgb()
+                && oceanCardPx.ToArgb() != amberCardPx.ToArgb(),
+                "dark cards render the exact migrated Nordic and Leica surfaces for ocean and amber");
         } finally {
             DeviceSettings.UseTransientConfiguration(prevBindings);
         }

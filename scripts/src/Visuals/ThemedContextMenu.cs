@@ -5,6 +5,7 @@ using System.Drawing.Text;
 using System.Runtime.InteropServices;
 using System.Windows.Forms;
 using AtkBattery;
+using MyFinder.SharedUi;
 
 namespace AtkBatteryTray {
     // Fluent-styled theme-aware ContextMenuStrip renderer unifying Tray, Desktop Widget,
@@ -32,13 +33,6 @@ namespace AtkBatteryTray {
         const uint SwpNoMove = 0x0002;
         const uint SwpNoActivate = 0x0010;
         const uint SwpNoOwnerZOrder = 0x0200;
-        const uint GaRoot = 2;
-
-        [StructLayout(LayoutKind.Sequential)]
-        struct NativeRect { public int Left, Top, Right, Bottom; }
-
-        [StructLayout(LayoutKind.Sequential)]
-        struct NativePoint { public int X, Y; }
 
         [DllImport("dwmapi.dll", PreserveSig = true)]
         [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
@@ -48,38 +42,14 @@ namespace AtkBatteryTray {
         [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
         static extern bool SetWindowPos(IntPtr hWnd, IntPtr hWndInsertAfter, int X, int Y, int cx, int cy, uint uFlags);
 
-        [DllImport("user32.dll")]
-        [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
-        static extern bool SetForegroundWindow(IntPtr hWnd);
-
-        internal static Action<IntPtr> ForegroundActivator = delegate(IntPtr hwnd) {
-            if (hwnd != IntPtr.Zero) SetForegroundWindow(hwnd);
-        };
-
-        internal static void ShowFromNoActivateWindow(ContextMenuStrip menu, Point screenPoint) {
-            if (menu == null || menu.IsDisposed || menu.Disposing) return;
-            menu.AutoClose = true;
-            menu.Show(screenPoint);
-            if (!menu.IsDisposed && menu.IsHandleCreated) {
-                try {
-                    ForegroundActivator(menu.Handle);
-                } catch (Exception ex) {
-                    SafeDiagnostic.Transition("context_menu", "activate:" + ex.GetType().Name);
-                }
-            }
+        internal static Action<IntPtr> ForegroundActivator {
+            get { return NoActivateMenuHost.ForegroundActivator; }
+            set { NoActivateMenuHost.ForegroundActivator = value; }
         }
 
-        [DllImport("user32.dll")]
-        [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
-        static extern IntPtr WindowFromPoint(NativePoint point);
-
-        [DllImport("user32.dll")]
-        [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
-        static extern IntPtr GetAncestor(IntPtr hwnd, uint gaFlags);
-
-        [DllImport("user32.dll")]
-        [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
-        static extern bool GetWindowRect(IntPtr hWnd, out NativeRect lpRect);
+        internal static void ShowFromNoActivateWindow(ContextMenuStrip menu, Point screenPoint) {
+            NoActivateMenuHost.ShowFromNoActivateWindow(menu, screenPoint);
+        }
 
         static Font MenuFontFor(bool large) {
             lock (FontGate) {
@@ -124,55 +94,14 @@ namespace AtkBatteryTray {
             Rectangle workArea,
             Rectangle? detectedTopBar,
             bool openedNearCursor) {
-            int menuW = Math.Max(0, menuBounds.Width);
-            int menuH = Math.Max(0, menuBounds.Height);
-            int minX = workArea.Left + 2;
-            int maxX = Math.Max(minX, workArea.Right - menuW - 2);
-            int targetX = Math.Max(minX, Math.Min(menuBounds.Left, maxX));
-
-            int hardTop = workArea.Top + 2;
-            int minY = hardTop;
-            if (detectedTopBar.HasValue) {
-                Rectangle bar = detectedTopBar.Value;
-                if (bar.Height > 0 && bar.Height <= 96 && bar.Width >= screenBounds.Width / 2 && Math.Abs(bar.Top - screenBounds.Top) <= 8) {
-                    minY = Math.Max(minY, bar.Bottom + 4);
-                }
-            }
-            if (openedNearCursor && cursorPos.Y >= screenBounds.Top && cursorPos.Y - screenBounds.Top <= 48 && menuBounds.Top <= cursorPos.Y + 2) {
-                // Top-edge docks/Finder bars (e.g. MyDockFinder) may not shrink WorkingArea.Top;
-                // ensure a menu opened from a top-strip icon starts below the icon strip.
-                minY = Math.Max(minY, cursorPos.Y + 16);
-            }
-            int fitBottomMaxY = Math.Max(hardTop, workArea.Bottom - menuH - 4);
-            int effectiveMinY = Math.Min(minY, fitBottomMaxY);
-            int targetY = Math.Max(effectiveMinY, Math.Min(menuBounds.Top, fitBottomMaxY));
-            return new Point(targetX, targetY);
-        }
-
-        static Rectangle? TryDetectTopBarBounds(IntPtr menuHwnd, Point cursorPos, Rectangle screenBounds) {
-            if (cursorPos.Y < screenBounds.Top || cursorPos.Y - screenBounds.Top > 96) return null;
-            int probeX = Math.Max(screenBounds.Left + 4, Math.Min(cursorPos.X, screenBounds.Right - 4));
-            foreach (int probeY in new[] { screenBounds.Top + 2, cursorPos.Y }) {
-                try {
-                    IntPtr hit = WindowFromPoint(new NativePoint { X = probeX, Y = probeY });
-                    if (hit == IntPtr.Zero) continue;
-                    IntPtr root = GetAncestor(hit, GaRoot);
-                    if (root == IntPtr.Zero) root = hit;
-                    if (root == menuHwnd) continue;
-                    NativeRect nr;
-                    if (!GetWindowRect(root, out nr)) continue;
-                    var rect = new Rectangle(nr.Left, nr.Top, nr.Right - nr.Left, nr.Bottom - nr.Top);
-                    if (rect.Height > 0 && rect.Height <= 96 && rect.Width >= screenBounds.Width / 2 && Math.Abs(rect.Top - screenBounds.Top) <= 8) {
-                        return rect;
-                    }
-                } catch (Exception ex) { SafeDiagnostic.Transition("context_menu", "topbar_probe:" + ex.GetType().Name); }
-            }
-            return null;
+            return NoActivateMenuHost.ComputeSafeTopLevelLocation(menuBounds, cursorPos, screenBounds, workArea, detectedTopBar, openedNearCursor);
         }
 
         static void HandleTopLevelMenuOpened(object sender, EventArgs e) {
             var menu = sender as ContextMenuStrip;
             if (menu == null || menu.IsDisposed || menu.Disposing || !menu.IsHandleCreated) return;
+            // A no-activate host already owns clamping, topmost and the outside-click watcher.
+            if (NoActivateMenuHost.IsAttached(menu)) return;
             try {
                 Point cursor = Cursor.Position;
                 Rectangle menuBounds = menu.Bounds;
@@ -183,7 +112,7 @@ namespace AtkBatteryTray {
                 if (screen == null) return;
                 Rectangle workArea = TrayPanelPlacement.WorkingArea(screen);
                 if (workArea.Width <= 0 || workArea.Height <= 0) return;
-                Rectangle? topBar = nearCursor ? TryDetectTopBarBounds(menu.Handle, cursor, screen.Bounds) : null;
+                Rectangle? topBar = nearCursor ? NoActivateMenuHost.TryDetectTopBarBounds(menu.Handle, cursor, screen.Bounds) : null;
                 Point safe = ComputeSafeTopLevelLocation(menuBounds, cursor, screen.Bounds, workArea, topBar, nearCursor);
                 uint flags = SwpNoSize | SwpNoActivate | SwpNoOwnerZOrder;
                 if (safe.X == menuBounds.Left && safe.Y == menuBounds.Top) flags |= SwpNoMove;

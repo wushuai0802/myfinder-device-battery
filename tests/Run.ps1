@@ -66,7 +66,7 @@ foreach($preview in @(Get-ChildItem -LiteralPath (Join-Path $root 'assets\compan
 $menuSources=$appSources
 }
 $coreRegressions=@('AudioStateRegressionTests','VolumeMixerTests','BatteryHistoryTests','PopupStateRegressionTests','GenericDpiTests','WirelessDpiUiTests','MouseActivityTests','ActivityRefreshTests','NativeIdentityTests','UnadaptedDiagnosticTests','CardsFeedbackTests','FeedbackFormTests','FeedbackImagesTests','FeedbackRepliesTests','UiFeedbackTests','UiMenusTests','AssetPackArchiveTests')
-$uiRegressions=@('ThemeTests','PanelDesignTests','ThemedDialogTests','TrayGroupsTests','FamilyUiTests','ControlCenterTests','DesktopWidgetTests','LocalApiTests','TaskbarOverlayTests','BackdropAndMicroAnimTests','WindowsVersionTests','UpdateAnchorTests','UpdateBadgeTests','AdaptationEvidenceTests','FeedbackAgreementTests','MotionTactileTests','StressAndHandleGateTests','PeripheralHealthTesterTests')
+$uiRegressions=@('SharedUiFoundationTests','MainAppIdleLayoutTests','ThemeTests','PanelDesignTests','ThemedDialogTests','TrayGroupsTests','FamilyUiTests','ControlCenterTests','DesktopWidgetTests','LocalApiTests','TaskbarOverlayTests','BackdropAndMicroAnimTests','WindowsVersionTests','UpdateAnchorTests','UpdateBadgeTests','AdaptationEvidenceTests','FeedbackAgreementTests','MotionTactileTests','StressAndHandleGateTests','PeripheralHealthTesterTests')
 if($Suite -in @('all','core')) {
 Invoke-TestGroup 'DevicePackTests' {
     $packTest=Join-Path $OutputDirectory 'DevicePackTests.exe'
@@ -124,13 +124,16 @@ foreach($regressionName in $coreRegressions) {
 }
 }
 if($Suite -in @('all','ui')) {
+# The all suite already ran the shared menu/feedback groups in core.
+if($Suite -eq 'ui'){$uiRegressions+=@('UiMenusTests','UiFeedbackTests')}
 foreach($regressionName in $uiRegressions) {
     Invoke-TestGroup $regressionName {
         $regression=Join-Path $OutputDirectory ($regressionName+'.exe')
         & $compiler /nologo /target:exe /platform:x64 /optimize+ ("/main:"+$regressionName) /reference:System.Runtime.Serialization.dll `
             /reference:System.Windows.Forms.dll /reference:System.Drawing.dll /reference:Accessibility.dll ("/out:"+$regression) $menuSources (Join-Path $PSScriptRoot ($regressionName+'.cs'))
         if($LASTEXITCODE -ne 0){throw ($regressionName+' build failed.')}
-        & $regression $OutputDirectory
+        if($regressionName -eq 'SharedUiFoundationTests'){ & $regression $root }
+        else { & $regression $OutputDirectory }
         if($LASTEXITCODE -ne 0){throw ($regressionName+' failed.')}
     }
 }

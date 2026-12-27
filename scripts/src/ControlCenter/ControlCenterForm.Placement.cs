@@ -8,6 +8,7 @@ using System.Runtime.InteropServices;
 using System.Text;
 using System.Windows.Forms;
 using AtkBattery;
+using MyFinder.SharedUi;
 
 namespace AtkBatteryTray {
     internal sealed partial class ControlCenterForm : Form {
@@ -17,7 +18,8 @@ namespace AtkBatteryTray {
                 Localization.T("appearance.title", "外观"),
                 Localization.T("appearance.subtitle", "自定义配色主题、深浅模式、面板布局与字体大小，右侧实时预览"));
             var pref = DeviceSettings.Current;
-            string currentStyle = ThemePalette.Normalize(pref.ThemeStyle);
+            string currentStyle = ThemePalette.ActiveStyle();
+            bool entitled = SupporterBadgeVerifier.ResolveActive(pref) != null;
 
             var grid = new TableLayoutPanel { Dock = DockStyle.Top, ColumnCount = 2, RowCount = 1, AutoSize = true, BackColor = palette.WindowBackground };
             grid.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
@@ -28,22 +30,26 @@ namespace AtkBatteryTray {
             leftCard.Dock = DockStyle.Top;
             leftCard.Margin = Sp(0, 0, 14, 0);
 
-            var swatchSection = new Panel { Dock = DockStyle.Top, Height = S(112), BackColor = palette.Card, Padding = Sp(10, 4, 10, 6) };
+            var swatchSection = new Panel { Dock = DockStyle.Top, Height = S(196), BackColor = palette.Card, Padding = Sp(10, 4, 10, 6) };
             var swatchTitle = new Label { Text = Localization.T("appearance.palette", "主题配色"), Font = bodyFont, ForeColor = palette.Foreground, BackColor = palette.Card, AutoSize = true, Dock = DockStyle.Top, Padding = Sp(0, 0, 0, 8) };
-            var swatchGrid = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 5, RowCount = 1, BackColor = palette.Card, Margin = Padding.Empty };
-            for (int c = 0; c < 5; c++) swatchGrid.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 20f));
-            swatchGrid.RowStyles.Add(new RowStyle(SizeType.Percent, 100f));
-            string[] displayOrder = { "graphite", "ocean", "native", "amber", "mist" };
-            for (int i = 0; i < displayOrder.Length; i++) {
-                string k = displayOrder[i];
-                var card = new ControlCenterSwatchCard(k, ThemePalette.Name(k), k == "graphite", palette, dark, uiScale);
+            var swatchGrid = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 3, RowCount = 2, BackColor = palette.Card, Margin = Padding.Empty };
+            for (int c = 0; c < 3; c++) swatchGrid.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100f / 3f));
+            for (int r = 0; r < 2; r++) swatchGrid.RowStyles.Add(new RowStyle(SizeType.Percent, 50f));
+            for (int i = 0; i < ThemeTokens6.Keys.Length; i++) {
+                string k = ThemeTokens6.Keys[i];
+                bool locked = ThemeTokens6.IsDonorOnly(k) && !entitled;
+                var card = new ControlCenterSwatchCard(k, ThemePalette.Name(k), locked, palette, dark, uiScale);
                 card.Dock = DockStyle.Fill;
                 card.UpdateState(palette, dark, currentStyle == k);
-                card.Margin = Sp(0, 0, i < 4 ? 6 : 0, 0);
+                card.Margin = Sp(0, 0, i % 3 < 2 ? 6 : 0, 5);
                 card.Chosen += delegate {
+                    if (ThemeTokens6.IsDonorOnly(k) && SupporterBadgeVerifier.ResolveActive(DeviceSettings.Current) == null) {
+                        ShowNotice(ThemePalette.Name(k) + " · " + Localization.T("appearance.palette.supporter", "Supporters only"));
+                        return;
+                    }
                     UpdatePreference(delegate(AudioBindings p) { p.ThemeStyle = k; }, false, true);
                 };
-                swatchGrid.Controls.Add(card, i, 0);
+                swatchGrid.Controls.Add(card, i % 3, i / 3);
             }
             swatchSection.Controls.Add(swatchGrid);
             swatchSection.Controls.Add(swatchTitle);
@@ -60,7 +66,7 @@ namespace AtkBatteryTray {
                     if (!UpdatePreference(delegate(AudioBindings p) { p.Theme = idx == 1 ? "light" : idx == 2 ? "dark" : "auto"; }, false, true)) {
                         RebuildCurrentPage();
                     }
-                }), true);
+                }, new[] { "theme-auto", "sun", "moon" }), true);
 
             var preview = new ControlCenterLivePreview(owner, palette, dark, uiScale) { Dock = DockStyle.Top, Height = S(360) };
 
@@ -129,6 +135,18 @@ namespace AtkBatteryTray {
 
             grid.Controls.Add(leftCard, 0, 0);
             grid.Controls.Add(rightWrap, 1, 0);
+            // Keep all six swatches reachable alongside the compact navigation rail.
+            grid.SizeChanged += delegate {
+                bool stack = grid.ClientSize.Width < S(680);
+                if (stack == (grid.RowCount == 2)) return;
+                grid.SuspendLayout();
+                try {
+                    grid.ColumnStyles[1].Width = stack ? 0 : S(294);
+                    grid.RowCount = stack ? 2 : 1;
+                    grid.SetCellPosition(rightWrap, stack ? new TableLayoutPanelCellPosition(0, 1) : new TableLayoutPanelCellPosition(1, 0));
+                    leftCard.Margin = stack ? Sp(0, 0, 0, 14) : Sp(0, 0, 14, 0);
+                } finally { grid.ResumeLayout(); }
+            };
             root.Controls.Add(grid);
             root.Controls.SetChildIndex(grid, 0);
             return root;

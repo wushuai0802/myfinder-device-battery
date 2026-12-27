@@ -300,6 +300,51 @@ static class UiMenusTests {
         }
         VisualDesign.HighContrastOverride=false;
     }
+    static void ShowcaseTimerLifecycle(){
+        using(var f=new Fixture()){
+            var pref=DeviceSettings.Current;
+            pref.ReducedMotion=true;
+            pref.ShowcaseDevices.Add(new ShowcaseDeviceEntry {
+                Id="showcase:audio:TEST1234",Name="Test monitor",Kind="speaker",ShowInTrayPanel=true,
+                AudioRole="output",OutputEndpointId="synthetic-output",AmbientStyle="none"
+            });
+            DeviceSettings.UseTransientConfiguration(pref);
+            var timer=(System.Windows.Forms.Timer)Field(f.Popup,"showcaseAnimTimer");
+            f.Popup.Opacity=0;
+            f.Popup.Show();
+            Call(f.Popup,"SyncShowcaseAnimTimer");
+            Check(!timer.Enabled&&Field(f.Popup,"showcaseMotionHandle")==null,"static card with disconnected endpoint is idle");
+            var endpoint=new AudioDeviceChoice {Id="synthetic-output",Name="Test monitor",Flow=0};
+            f.Owner.Audio=new AudioReading {Devices=new[]{endpoint}};
+            // Check transitions synchronously, without pumping a timer or reading real audio.
+            f.Page(PopupPage.Main);
+            Check(timer.Enabled&&timer.Interval==100,"visible audio meter enables 100ms sampling");
+            endpoint.Muted=true;
+            f.Page(PopupPage.Main);
+            Check(!timer.Enabled,"muting the last meter stops polling");
+            endpoint.Muted=false;
+            f.Page(PopupPage.Main);
+            Check(timer.Enabled,"unmuting resumes sampling");
+            f.Page(PopupPage.More);
+            Check(!timer.Enabled,"leaving the main page stops sampling");
+            f.Page(PopupPage.Main);
+            f.Popup.Hide();
+            Check(!timer.Enabled&&Field(f.Popup,"showcaseMotionHandle")==null,"hiding the popup stops both animation sources");
+            f.Popup.Show();
+            Check(timer.Enabled,"showing the popup restarts the visible meter");
+            bool? reduced = PopupPages.ReducedOverride;
+            try {
+                PopupPages.ReducedOverride = false;
+                f.Popup.CloseAnimated();
+                Check(!timer.Enabled&&Field(f.Popup,"showcaseMotionHandle")==null,"close stops sampling immediately");
+                f.Popup.Reveal();
+                Check(timer.Enabled,"reversing a close restores the visible meter");
+                PopupPages.ReducedOverride = true;
+                f.Popup.CloseAnimated();
+                Check(!timer.Enabled && f.Popup.IsDisposed,"instant close disposes the panel and stops sampling");
+            } finally { PopupPages.ReducedOverride = reduced; }
+        }
+    }
     static void OpeningLifecycle(){
         Check(typeof(Details).GetField("batteryProgress",Private)!=null,"popup owns independent UI-only fill progress");
         int timers=0;foreach(var field in typeof(Details).GetFields(Private))if(field.FieldType==typeof(System.Windows.Forms.Timer))timers++;Check(timers==7,"opening fill adds no resident timer (6 base + showcaseAnimTimer)");
@@ -694,6 +739,7 @@ static class UiMenusTests {
         var cached=typeof(DeviceSettings).GetField("current",BindingFlags.Static|BindingFlags.NonPublic);object previous=cached.GetValue(null);
         try{
             Application.SetUnhandledExceptionMode(UnhandledExceptionMode.ThrowException);NativeDisplay.EnableDpiAwareness();Application.EnableVisualStyles();
+            Run("showcase timer lifecycle",ShowcaseTimerLifecycle);
             Run("layout preview bounds, names, checkmarks and chooser isolation",LayoutThumbnails);Run("opening fill lifetime, refresh, reopen and reduced motion",OpeningLifecycle);Run("hidden popup paint paths and exact final-frame presentation",OpeningPresentation);
             if(args.Length==1&&args[0]=="--polish"){Run("layout preferences, immediate save and popup heights",PanelLayoutPreferences);Console.WriteLine(checks+" checks, "+failures+" failed groups");return failures==0?0:1;}
             Run("grid overflow keyboard reveal and independent pointer wheel matrix",GridOverflowKeyboardAndWheel);
@@ -775,15 +821,18 @@ static class UiMenusTests {
         Check(clamped.X<=1918&&clamped.Y<=1036,"ComputeSafeTopLevelLocation clamps negative menu dimensions inside work area");
 
         // All ThemedContextMenu P/Invokes (including dwmapi.dll) pin DllImportSearchPath.System32
-        int cmDllCount=0; bool cmAllSys32=true;
-        foreach(var mi in typeof(ThemedContextMenu).GetMethods(BindingFlags.Static|BindingFlags.NonPublic|BindingFlags.Public)){
-            if(Attribute.IsDefined(mi,typeof(System.Runtime.InteropServices.DllImportAttribute))){
-                cmDllCount++;
-                var sp=(System.Runtime.InteropServices.DefaultDllImportSearchPathsAttribute)Attribute.GetCustomAttribute(mi,typeof(System.Runtime.InteropServices.DefaultDllImportSearchPathsAttribute));
-                if(sp==null||sp.Paths!=System.Runtime.InteropServices.DllImportSearchPath.System32) cmAllSys32=false;
+        foreach (Type menuType in new[] { typeof(ThemedContextMenu), typeof(MyFinder.SharedUi.NoActivateMenuHost) }) {
+            int cmDllCount=0; bool cmAllSys32=true;
+            foreach(var mi in menuType.GetMethods(BindingFlags.Static|BindingFlags.NonPublic|BindingFlags.Public)){
+                if(Attribute.IsDefined(mi,typeof(System.Runtime.InteropServices.DllImportAttribute))){
+                    cmDllCount++;
+                    var sp=(System.Runtime.InteropServices.DefaultDllImportSearchPathsAttribute)Attribute.GetCustomAttribute(mi,typeof(System.Runtime.InteropServices.DefaultDllImportSearchPathsAttribute));
+                    if(sp==null||sp.Paths!=System.Runtime.InteropServices.DllImportSearchPath.System32) cmAllSys32=false;
+                }
             }
+            Check(cmDllCount==(menuType==typeof(ThemedContextMenu) ? 2 : 7)&&cmAllSys32,
+                menuType.Name+" pins all dwmapi/user32 P/Invokes to DllImportSearchPath.System32");
         }
-        Check(cmDllCount==6&&cmAllSys32,"ThemedContextMenu pins all dwmapi/user32 P/Invokes to DllImportSearchPath.System32");
 
         // Renderer saves and restores Graphics state (no PixelOffsetMode/SmoothingMode leak) and skips zero-size items
         using(var renderMenu=new ContextMenuStrip()){
