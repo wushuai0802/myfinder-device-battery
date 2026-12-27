@@ -38,6 +38,10 @@ PAIR = re.compile(r"(?<![\w:])([0-9A-Fa-f]{4}):([0-9A-Fa-f]{4})(?![\w:])")
 TYPE = re.compile(r"^[ \t]*(?:\*\*)?类型(?:\*\*)?[ \t]*[：:][ \t]*([^\r\n]+?)[ \t\r]*$", re.MULTILINE)
 DEVICE_TYPES = {"设备不识别", "电量或 DPI 不对"}
 BUG_TYPES = {"界面或操作", "其他"}
+# Private supporter claims (relay hides PII in R2) are handled by the maintainer issuer tool,
+# never by bug triage: no triage:bug label, no BUG_ACK template, no stale auto-close.
+SUPPORTER_CLAIM_MARK = "<!-- myfinder-claim-private:v1"
+SUPPORTER_LABELS = {"supporter:claim", "supporter:upgrade"}
 RELEASES = "https://github.com/wushuai0802/myfinder-device-battery/releases"
 UPDATE_FAILURE_TITLE = re.compile(r"(?:新版本|测试版|beta(?:版本)?|软件|程序|内置)?(?:无法(?:自动)?更新|不能更新|更新不了|更新失败|更新超时|无法升级)[。！!]?", re.IGNORECASE)
 APP_ISSUE = re.compile(
@@ -217,6 +221,10 @@ def decide(issue, known, comments=None, known_next=None, device_status=None, tri
         result["reason"] = "维护者已锁定初筛。" if "triage:locked" in labels else "跳过 Pull Request。"
         return result
     body = issue.get("body") or ""
+    if SUPPORTER_CLAIM_MARK in body or SUPPORTER_LABELS.intersection(labels):
+        result.update(label="triage:supporter", reason="赞赏/支持者登记（私密核验），不按 bug 分诊。")
+        result["remove_labels"] = [old for old in labels if old.startswith("triage:") and old != "triage:supporter"]
+        return result
     # Coordination issues opened by maintainers or collaborators are not user reports.
     # Relayed in-app feedback is also opened by the maintainer account, so keep it.
     if "device-rollup" in labels or (

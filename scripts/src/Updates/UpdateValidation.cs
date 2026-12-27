@@ -41,13 +41,9 @@ namespace AtkBattery {
         internal const string SponsorDownloadPagesPrefix=PagesOrigin+"/update/v2/sponsor/";
         internal static readonly string[] AllowedSponsorOrigins={PrimaryOrigin,PagesOrigin};
         internal static readonly string[] AllowedSponsorPrefixes={SponsorDownloadPrefix,SponsorDownloadPagesPrefix};
-        internal static readonly string[] DefaultGhProxyPrefixes={
-            "https://edgeone.gh-proxy.org/",
-            "https://hk.gh-proxy.org/",
-            "https://cdn.gh-proxy.org/",
-            "https://gh-proxy.org/",
-            "https://gh-proxy.com/"
-        };
+        // Zero-GitHub-assets policy: no built-in public gh-proxy mirrors (kept as an empty list so
+        // legacy manifest parsing of gh_proxies still validates, but nothing is ever downloaded from them).
+        internal static readonly string[] DefaultGhProxyPrefixes=new string[0];
         internal const int MaxGhProxies=10;
         internal const string SupporterActivateUrl=PrimaryOrigin+"/supporter/v1/activate";
         internal const string SupporterDeactivateUrl=PrimaryOrigin+"/supporter/v1/deactivate";
@@ -78,16 +74,6 @@ namespace AtkBattery {
             var parsed=UpdateVersion.Parse(version);
             if(String.IsNullOrWhiteSpace(fileName)||fileName=="."||fileName==".."||fileName.IndexOf('/')>=0||fileName.IndexOf('\\')>=0)throw new InvalidDataException("Invalid sponsor asset name.");
             return SponsorDownloadPagesPrefix+Uri.EscapeDataString(parsed.ToString())+"/"+Uri.EscapeDataString(fileName);
-        }
-        internal static string GitHubAssetUrl(string version,string fileName){
-            var parsed=UpdateVersion.Parse(version);
-            if(String.IsNullOrWhiteSpace(fileName)||fileName=="."||fileName==".."||fileName.IndexOf('/')>=0||fileName.IndexOf('\\')>=0)throw new InvalidDataException("Invalid release asset name.");
-            return Repository+"/releases/download/v"+Uri.EscapeDataString(parsed.ToString())+"/"+Uri.EscapeDataString(fileName);
-        }
-        internal static string GhProxyAssetUrl(string proxyPrefix,string version,string fileName){
-            string clean=NormalizeGhProxyPrefix(proxyPrefix);
-            if(String.IsNullOrEmpty(clean))throw new InvalidDataException("Invalid GitHub proxy prefix.");
-            return clean+GitHubAssetUrl(version,fileName);
         }
         internal const string SupporterTokenHeader="X-MyFinder-Supporter";
         internal const string SupporterDeviceHeader="X-MyFinder-Device";
@@ -318,7 +304,38 @@ namespace AtkBattery {
             using(var input=new FileStream(zipPath,FileMode.Open,FileAccess.Read,FileShare.Read)){
                 if(input.Length<1||input.Length>UpdateTrust.MaxDownloadBytes)throw new InvalidDataException("Invalid update archive size.");
                 using(var hash=SHA256.Create())if(!BitConverter.ToString(hash.ComputeHash(input)).Replace("-","").Equals(expected,StringComparison.OrdinalIgnoreCase))throw new InvalidDataException("Signed package SHA256 mismatch.");
-                token.ThrowIfCancellationRequested();input.Position=0;ExtractAndValidateStream(input,directory,version,token);
+                token.ThrowIfCancellationRequested();input.Position=0;
+                // v2.3+: online ZIPs stay clean by default (v2.0.x clients reject any extra entry), but an
+                // offline-signed ZIP may carry a root package-manifest.json.sig. Accept it only when it verifies
+                // against the archived manifest with the same trusted key; a tampered or foreign .sig is fatal.
+                byte[] embeddedManifest=ReadVerifiedEmbeddedManifest(input,publicKey,backupPublicKey??UpdateTrust.ResolveBackupFor(publicKey),token);
+                input.Position=0;
+                if(embeddedManifest!=null)ExtractAndValidateStream(input,directory,version,token,allowManifestSignature:true,preverifiedManifestBytes:embeddedManifest);
+                else ExtractAndValidateStream(input,directory,version,token);
+            }
+        }
+        // Returns the verified manifest bytes when the archive root carries package-manifest.json.sig, or null for a clean ZIP.
+        static byte[] ReadVerifiedEmbeddedManifest(Stream input,string publicKey,string backupPublicKey,CancellationToken token){
+            using(var inspect=new ZipArchive(input,ZipArchiveMode.Read,true)){
+                if(inspect.Entries.Count==0||inspect.Entries.Count>10000)throw new InvalidDataException("Invalid archive entry count.");
+                ZipArchiveEntry manifestEntry=null,signatureEntry=null;
+                foreach(var entry in inspect.Entries){
+                    token.ThrowIfCancellationRequested();
+                    string norm=entry.FullName.Replace('\\','/');
+                    if(norm.Equals("package-manifest.json",StringComparison.OrdinalIgnoreCase)){
+                        if(manifestEntry!=null)throw new InvalidDataException("Duplicate package-manifest.json in archive.");
+                        manifestEntry=entry;
+                    }else if(norm.Equals("package-manifest.json.sig",StringComparison.OrdinalIgnoreCase)){
+                        if(signatureEntry!=null)throw new InvalidDataException("Duplicate package-manifest.json.sig in archive.");
+                        signatureEntry=entry;
+                    }
+                }
+                if(signatureEntry==null)return null;
+                if(manifestEntry==null)throw new InvalidDataException("Embedded manifest signature has no package manifest.");
+                byte[] manifestBytes=ReadZipEntryBounded(manifestEntry,2097152);
+                try{VerifySignature(manifestBytes,ReadZipEntryBounded(signatureEntry,16384),publicKey,backupPublicKey);}
+                catch(CryptographicException){throw new InvalidDataException("Embedded package manifest signature verification failed.");}
+                return manifestBytes;
             }
         }
         internal static void ExtractAndValidate(string zipPath,string directory,string version,CancellationToken token){

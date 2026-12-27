@@ -3,6 +3,8 @@ name: Close stale needs-info issues
 # Closes open issues 14 days after our last comment (maintainer or bot) with no
 # reply from anyone else: triage:needs-info as "not planned", and
 # triage:awaiting-confirm as "completed". No model calls.
+# Supporter claims (triage:supporter or any supporter:* label) are never auto-closed:
+# they wait on the maintainer's payment check, not on the reporter.
 on:
   schedule:
     - cron: '30 1 * * *'
@@ -29,9 +31,11 @@ jobs:
         run: |
           set -euo pipefail
           cutoff=$(date -u -d '14 days ago' +%s)
+          not_supporter='.[] | select([.labels[].name] | any(. == "triage:supporter" or startswith("supporter:")) | not) | .number'
           needs_info_body=$'这条反馈已经 14 天没有新的补充信息，先自动关闭。\n\n如果问题还在，请升级到最新版后在程序里重新反馈，或直接在这里回复，我们会重新打开。感谢反馈！'
           awaiting_confirm_body=$'这条反馈对应的修复或候选适配已发布，14 天内未收到异常或复现反馈，先按已解决自动关闭。\n\n如果升级到最新版后仍有问题，欢迎在程序里重新反馈，或直接在这里回复，我们会重新打开继续跟进。感谢反馈！'
-          gh issue list --repo "$GH_REPO" --state open --label triage:needs-info --limit 500 --json number -q '.[].number' |
+          gh issue list --repo "$GH_REPO" --state open --label triage:needs-info --limit 500 --json number,labels \
+            -q "$not_supporter" |
           while read -r n; do
             last=$(gh api --paginate --slurp "repos/$GH_REPO/issues/$n/comments?per_page=100" \
               | jq -r 'add // [] | last // empty
@@ -46,7 +50,8 @@ jobs:
             gh issue close "$n" --repo "$GH_REPO" --reason "not planned" --comment "$needs_info_body"
             echo "closed #$n (needs-info)"
           done
-          gh issue list --repo "$GH_REPO" --state open --label triage:awaiting-confirm --limit 500 --json number -q '.[].number' |
+          gh issue list --repo "$GH_REPO" --state open --label triage:awaiting-confirm --limit 500 --json number,labels \
+            -q "$not_supporter" |
           while read -r n; do
             last=$(gh api --paginate --slurp "repos/$GH_REPO/issues/$n/comments?per_page=100" \
               | jq -r 'add // [] | last // empty

@@ -37,17 +37,35 @@ function Wait-DeviceBatteryUpdateParent([int]$ParentId,[string]$ParentStartUtc,[
     }finally{if($parent){$parent.Dispose()}}
 }
 
-function Confirm-DeviceBatteryUpdatePackage([string]$Executable,[string]$WorkDirectory,[string]$Version) {
-    $package=Join-Path $WorkDirectory 'verified'
+# Chooses the independent re-verification for a prepared work directory:
+#  - online / checksum-signed ZIP: --verify-update-package (SHA256SUMS.txt + .sig), extracts to 'verified'
+#  - local ZIP signed by package-manifest.json.sig: --verify-local-zip, extracts to 'verified'
+#  - local UNPACKED folder (no ZIP was ever copied; the app staged it as 'package'):
+#    --verify-unpacked-package on that folder in place (UpdateValidation.cs RunCliVerifyUnpacked).
+function Get-DeviceBatteryPackageVerification([string]$WorkDirectory,[string]$Version) {
+    $verified=Join-Path $WorkDirectory 'verified'
+    $staged=Join-Path $WorkDirectory 'package'
     $zipPath=Join-Path $WorkDirectory ('myfinder-device-battery-v'+$Version+'-windows-x64.zip')
     $sumsPath=Join-Path $WorkDirectory 'SHA256SUMS.txt'
     $sumsSigPath=Join-Path $WorkDirectory 'SHA256SUMS.txt.sig'
     $manifestSigPath=Join-Path $WorkDirectory 'package-manifest.json.sig'
-    if((Test-Path -LiteralPath $manifestSigPath -PathType Leaf) -and -not (Test-Path -LiteralPath $sumsPath -PathType Leaf)) {
-        $arguments=@('--verify-local-zip',$zipPath,$Version,$package,$manifestSigPath)
-    } else {
-        $arguments=@('--verify-update-package',$zipPath,$sumsPath,$sumsSigPath,$Version,$package)
+    $hasZip=Test-Path -LiteralPath $zipPath -PathType Leaf
+    $hasSums=Test-Path -LiteralPath $sumsPath -PathType Leaf
+    $hasManifestSig=Test-Path -LiteralPath $manifestSigPath -PathType Leaf
+    if($hasManifestSig -and -not $hasSums -and -not $hasZip) {
+        if(-not (Test-Path -LiteralPath $staged -PathType Container)){throw 'The unpacked update package is missing.'}
+        return [pscustomobject]@{Kind='unpacked';Package=$staged;Arguments=@('--verify-unpacked-package',$staged,$Version,$manifestSigPath)}
     }
+    if($hasManifestSig -and -not $hasSums) {
+        return [pscustomobject]@{Kind='local-zip';Package=$verified;Arguments=@('--verify-local-zip',$zipPath,$Version,$verified,$manifestSigPath)}
+    }
+    return [pscustomobject]@{Kind='update-package';Package=$verified;Arguments=@('--verify-update-package',$zipPath,$sumsPath,$sumsSigPath,$Version,$verified)}
+}
+
+function Confirm-DeviceBatteryUpdatePackage([string]$Executable,[string]$WorkDirectory,[string]$Version) {
+    $plan=Get-DeviceBatteryPackageVerification $WorkDirectory $Version
+    $package=$plan.Package
+    $arguments=$plan.Arguments
     $info=New-Object Diagnostics.ProcessStartInfo
     $info.FileName=$Executable;$info.Arguments=(@($arguments|ForEach-Object {ConvertTo-DeviceBatteryUpdateArgument $_}) -join ' ')
     $info.UseShellExecute=$false;$info.CreateNoWindow=$true;$info.WindowStyle=[Diagnostics.ProcessWindowStyle]::Hidden

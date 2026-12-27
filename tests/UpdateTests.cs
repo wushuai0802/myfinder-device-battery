@@ -210,6 +210,45 @@ static class UpdateTests {
             }return output.ToArray();
         }
     }
+    // W0: online VerifyAndExtract keeps accepting the legacy clean ZIP, accepts a v2.3 offline ZIP whose embedded
+    // package-manifest.json.sig verifies with the trusted key, and rejects tampered/foreign signatures and other extras.
+    static void OnlineZipEmbeddedSignatureChecks(string root,RSACryptoServiceProvider key,RSACryptoServiceProvider other){
+        string dir=Path.Combine(root,"online-embedded-sig");Directory.CreateDirectory(dir);
+        string publicKey=key.ToXmlString(false),name=UpdateTrust.ZipName("1.3.6");
+        Func<string,byte[],string> place=delegate(string tag,byte[] zipBytes){
+            string folder=Path.Combine(dir,tag);Directory.CreateDirectory(folder);string zip=Path.Combine(folder,name);File.WriteAllBytes(zip,zipBytes);return zip;
+        };
+        Action<string,string> verify=delegate(string zip,string dest){
+            byte[] sums=Encoding.UTF8.GetBytes(UpdatePackageVerifier.HashFile(zip)+"  "+name+"\n");
+            UpdatePackageVerifier.VerifyAndExtract(zip,sums,key.SignData(sums,CryptoConfig.MapNameToOID("SHA256")),publicKey,Path.Combine(dir,dest),"1.3.6",CancellationToken.None,"");
+        };
+        byte[] clean=Zip("1.3.6");
+        verify(place("clean",clean),"clean-out");
+        Check(!File.Exists(Path.Combine(dir,"clean-out","package-manifest.json.sig")),"online VerifyAndExtract still accepts legacy clean ZIP");
+        byte[] embedded=ZipWithEmbeddedManifestSig(clean,key);
+        verify(place("embedded",embedded),"embedded-out");
+        Check(File.Exists(Path.Combine(dir,"embedded-out","package-manifest.json.sig")),"online VerifyAndExtract accepts v2.3 offline ZIP with verified embedded signature");
+        Throws<InvalidDataException>(delegate{verify(place("foreign",ZipWithEmbeddedManifestSig(clean,other)),"foreign-out");},"online VerifyAndExtract rejects embedded signature from an untrusted key");
+        Check(!Directory.Exists(Path.Combine(dir,"foreign-out")),"rejected embedded signature leaves no extraction directory");
+        byte[] tampered;
+        using(var ms=new MemoryStream()){
+            ms.Write(clean,0,clean.Length);ms.Position=0;
+            using(var za=new ZipArchive(ms,ZipArchiveMode.Update,true)){
+                byte[] sig=key.SignData(ReadZipManifestBytes(clean),CryptoConfig.MapNameToOID("SHA256"));sig[7]^=0x40;
+                using(var s=za.CreateEntry("package-manifest.json.sig").Open())s.Write(sig,0,sig.Length);
+            }
+            tampered=ms.ToArray();
+        }
+        Throws<InvalidDataException>(delegate{verify(place("tampered",tampered),"tampered-out");},"online VerifyAndExtract rejects tampered embedded signature");
+        Throws<InvalidDataException>(delegate{verify(place("junk",Zip("1.3.6",extra:"package-manifest.json.sig")),"junk-out");},"online VerifyAndExtract rejects unsigned placeholder signature");
+        byte[] extraPlusSig;
+        using(var ms=new MemoryStream()){
+            ms.Write(embedded,0,embedded.Length);ms.Position=0;
+            using(var za=new ZipArchive(ms,ZipArchiveMode.Update,true))using(var s=za.CreateEntry("outputs/extra.exe").Open())s.WriteByte(1);
+            extraPlusSig=ms.ToArray();
+        }
+        Throws<InvalidDataException>(delegate{verify(place("extra",extraPlusSig),"extra-out");},"valid embedded signature does not admit unlisted payload files");
+    }
     static void UnpackedPackages(string root,RSACryptoServiceProvider key,RSACryptoServiceProvider other){
         string directory=Path.Combine(root,"unpacked"),archive=Path.Combine(root,"unpacked.zip");
         File.WriteAllBytes(archive,Zip("1.3.6"));
@@ -228,6 +267,7 @@ static class UpdateTests {
         Throws<InvalidDataException>(delegate{UpdatePackageVerifier.ValidateDirectory(directory,"1.3.6",CancellationToken.None);},"default ZIP directory gate rejects standalone signature");
         File.WriteAllBytes(archive,Zip("1.3.6",extra:"package-manifest.json.sig"));
         Throws<InvalidDataException>(delegate{UpdatePackageVerifier.ExtractAndValidate(archive,Path.Combine(root,"zip-with-signature"),"1.3.6",CancellationToken.None);},"ZIP extraction rejects unlisted standalone signature");
+        OnlineZipEmbeddedSignatureChecks(root,key,other);
         string external=Path.Combine(root,"external.sig");File.WriteAllBytes(external,signed);
         UpdatePackageVerifier.VerifyUnpackedDirectory(directory,"1.3.6",external,CancellationToken.None,publicKey);
         Check(true,"explicit external signature verifies with root signature present");
@@ -765,6 +805,25 @@ static class UpdateTests {
             http.Reply("",304,null,-1,null,null,null,"\"mv2-seq5\"");
             var cachedHit=reloaded.Check(false,true,now.AddMinutes(5));
             Check(cachedHit!=null&&cachedHit.Version=="1.4.3"&&http.SentETags[4]=="\"mv2-seq5\"","manifest 304 reuses ETag and cached release without refetching signature");
+
+            // W0: a 304 must not keep an EXPIRED cached manifest alive. The checker drops the ETag and
+            // refetches in full; the refetched (still expired) manifest is then rejected by validation.
+            var expiredChecker=new UpdateChecker(http,statePath,"1.4.2",now.AddHours(-1)) {
+                PreferCloudManifest=true,ManifestPublicKeyOverride=pubXml,
+                UtcNowOverride=now.AddDays(91),ManifestMismatchRetryDelayMs=0,IncludeBeta=delegate{return false;}
+            };
+            int expiredBase=http.Requests.Count;
+            http.Reply("",404);
+            http.Reply("",304,null,-1,null,null,null,"\"mv2-seq5\"");
+            http.Reply("",404);
+            http.Reply(Encoding.UTF8.GetString(jsonBytes),200,null,-1,null,null,null,"\"mv2-seq5\"");
+            http.Bytes(sig);
+            http.Reply(Encoding.UTF8.GetString(jsonBytes),200,null,-1,null,null,null,"\"mv2-seq5\"");
+            http.Bytes(sig);
+            var expiredHit=expiredChecker.Check(false,true,now.AddDays(91));
+            Check(expiredHit==null&&expiredChecker.ErrorCode=="update_manifest_invalid","304 on an expired cached manifest is rejected instead of trusted indefinitely");
+            Check(http.SentETags[expiredBase+1]=="\"mv2-seq5\""&&http.SentETags[expiredBase+3]==null,"expired 304 triggers an unconditional full refetch without If-None-Match");
+            while(http.Responses.Count>0)http.Responses.Dequeue().Dispose();
 
             var downgradeManifest=new UpdateManifestV2 {
                 Schema=2,AppId=UpdateTrust.AppId,KeyId=UpdateTrust.PrimaryKeyId,Seq=4,
@@ -2451,6 +2510,7 @@ static class UpdateTests {
         internal bool HedgeUsedDifferentHost;
         internal string Chunk2FirstHost;
         internal bool PoisonStillActive=true;
+        internal bool PoisonOnce;
         internal int TotalVerifyPoisonHits;
         internal readonly Dictionary<string,byte[]> CustomUrls=new Dictionary<string,byte[]>(StringComparer.OrdinalIgnoreCase);
         internal MultiOriginFixture(byte[] zip,RSACryptoServiceProvider key,string version){
@@ -2550,7 +2610,7 @@ static class UpdateTests {
             byte[] slice=new byte[len];
             Buffer.BlockCopy(zip,s,slice,0,len);
             if(PoisonStillActive&&rangeEnd>=UpdateNetwork.SponsorChunkSize-1&&PoisonChunk2Hosts.Contains(host)){
-                if(slice.Length>128){slice[128]^=0xFF;lock(gate)TotalVerifyPoisonHits++;}
+                if(slice.Length>128){slice[128]^=0xFF;lock(gate){TotalVerifyPoisonHits++;if(PoisonOnce)PoisonStillActive=false;}}
             }
             Stream body=slowThis?(Stream)new BlockingWatchdogStream(slice,65536,SlowChunk2DelayMs,-1,token):new MemoryStream(slice);
             return new UpdateResponse(206,body,len,null,null,null,null,expectedHostEtag,"bytes "+s+"-"+e+"/"+zip.Length);
@@ -2558,7 +2618,6 @@ static class UpdateTests {
     }
     static void OrbitP1MultiOriginProbingAndFailoverTests(string root){
         int before=passed;
-        UpdateNetwork.ResetDynamicGhProxiesForTests();
         try{
             using(var rsa=new RSACryptoServiceProvider(2048)){
                 rsa.PersistKeyInCsp=false;
@@ -2581,10 +2640,8 @@ static class UpdateTests {
                 var rel=checker.Check(false,true,new DateTime(2026,12,25,1,5,0,DateTimeKind.Utc));
                 Check(rel!=null&&rel.Version=="2.1.5"&&rel.GhProxies!=null&&rel.GhProxies.Length==2&&rel.GhProxies[1]=="https://alt-mirror.example.com/",
                     "CheckManifestV2 fails over from fb.ugnas.cc TLS error to myfinder-fb.pages.dev and loads gh_proxies");
-                Check(UpdateNetwork.IsAllowedGhProxyAssetUri(new Uri("https://alt-mirror.example.com/"+UpdateTrust.Repository+"/releases/download/v2.1.5/"+zipName),false),
-                    "manifest-signed gh_proxy URL is accepted only for exact release asset");
-                Check(!UpdateNetwork.IsAllowedGhProxyAssetUri(new Uri("https://alt-mirror.example.com/https://evil.example.com/x.zip"),false),
-                    "gh_proxy URL targeting arbitrary host is strictly rejected");
+                Reject(()=>UpdateNetwork.ValidateUri(new Uri("https://alt-mirror.example.com/"+UpdateTrust.Repository+"/releases/download/v2.1.5/"+zipName),false),
+                    "manifest-signed gh_proxy URL is parsed for compatibility but never an allowed download URL");
                 Check(!UpdateNetwork.IsAllowedSponsorEndpoint(new Uri("https://alt-mirror.example.com/"+UpdateTrust.Repository+"/releases/download/v2.1.5/"+zipName),false),
                     "gh_proxy URL is never treated as sponsor endpoint (zero credential leakage)");
                 // Invalid gh_proxy entries rejected
@@ -2592,7 +2649,6 @@ static class UpdateTests {
                 Throws<InvalidDataException>(()=>UpdateManifestV2Validator.ValidateGhProxies(new[]{"https://fb.ugnas.cc/"}),"own sponsor host rejected as gh_proxy");
                 Throws<InvalidDataException>(()=>UpdateManifestV2Validator.ValidateGhProxies(new[]{"https://127.0.0.1/"}),"IP gh_proxy rejected");
                 Throws<InvalidDataException>(()=>UpdateManifestV2Validator.ValidateGhProxies(new[]{"https://proxy.example.com/sub/"}),"subpath gh_proxy rejected");
-                UpdateNetwork.ResetDynamicGhProxiesForTests();
 
                 // 2) SupporterHttpHelper fails over from fb.ugnas.cc to myfinder-fb.pages.dev on null/502
                 var seenUrls=new List<string>();
@@ -2606,79 +2662,55 @@ static class UpdateTests {
                 Check(supResp!=null&&supResp.StatusCode==200&&seenUrls.Count==2&&seenUrls[1].StartsWith("https://myfinder-fb.pages.dev/",StringComparison.OrdinalIgnoreCase),
                     "SupporterHttpHelper fails over from fb.ugnas.cc (502) to myfinder-fb.pages.dev (200)");
 
-                // 3) 8-origin candidate pool strictly isolates supporter credentials to own 2 CF origins only
-                var pool8=UpdateNetwork.BuildCandidateOrigins("2.1.5",zipName,null,true,true);
-                Check(pool8.Length==8,"default full candidate pool contains 8 heterogeneous origins");
-                int authCount=0,zeroAuthCount=0;
-                for(int i=0;i<pool8.Length;i++){
-                    if(pool8[i].SendSupporterAuth){
-                        authCount++;
-                        Check(pool8[i].Id=="cf-main"||pool8[i].Id=="cf-pages","only own CF origins allow supporter auth: "+pool8[i].Id);
-                    }else{
-                        zeroAuthCount++;
-                        Check(String.Equals(pool8[i].AssetUri.IdnHost,"github.com",StringComparison.OrdinalIgnoreCase)||pool8[i].IsThirdPartyProxy,"zero-auth origin is GitHub or gh_proxy: "+pool8[i].Id);
-                    }
+                // 3) Zero-GitHub-assets: the candidate pool is only our own 2 authenticated CF origins,
+                //    even when the signed manifest still lists gh_proxies; no GitHub/gh-proxy origin exists.
+                var pool=UpdateNetwork.BuildCandidateOrigins("2.1.5",zipName,true);
+                Check(pool.Length==2&&pool[0].Id=="cf-main"&&pool[1].Id=="cf-pages","candidate pool is exactly cf-main + cf-pages");
+                for(int i=0;i<pool.Length;i++){
+                    Check(pool[i].SendSupporterAuth&&!pool[i].IsThirdPartyProxy&&UpdateNetwork.IsAllowedSponsorEndpoint(pool[i].AssetUri,false),"origin is an authenticated own CF sponsor endpoint: "+pool[i].Id);
+                    Check(pool[i].AssetUri.IdnHost.IndexOf("github",StringComparison.OrdinalIgnoreCase)<0&&pool[i].AssetUri.IdnHost.IndexOf("gh-proxy",StringComparison.OrdinalIgnoreCase)<0,"origin host is not GitHub/gh-proxy: "+pool[i].AssetUri.IdnHost);
                 }
-                Check(authCount==2&&zeroAuthCount==6,"8-origin pool splits cleanly into 2 auth origins + 6 zero-auth origins");
+                Check(UpdateNetwork.BuildCandidateOrigins("2.1.5",zipName,false).Length==0,"non-sponsor release gets no chunked-engine origins at all");
+                Check(UpdateTrust.DefaultGhProxyPrefixes.Length==0,"no built-in public gh-proxy prefixes remain");
+                Reject(()=>UpdateNetwork.ValidateUri(new Uri("https://gh-proxy.org/"+UpdateTrust.Repository+"/releases/download/v2.1.5/"+zipName),false),"gh-proxy asset URL is not an allowed update URL");
 
-                // 4) Two-phase probing eliminates TLS-fail, 404, tampered sums, fake HTML 206, and ranks fast-bandwidth ahead of low-latency narrow-bandwidth
+                // 4) Two-phase probing eliminates a TLS-failed origin and keeps the healthy CF Pages origin
                 var pFx=new MultiOriginFixture(zip65,rsa,"2.1.5");
                 pFx.FailTlsHosts.Add("fb.ugnas.cc");
-                pFx.NotFoundHosts.Add("cdn.gh-proxy.org");
-                pFx.TamperedSumsHosts.Add("hk.gh-proxy.org");
-                pFx.Html206Hosts.Add("edgeone.gh-proxy.org");
                 pFx.HostSumsDelayMs["myfinder-fb.pages.dev"]=1;
-                pFx.HostP2DelayMs["myfinder-fb.pages.dev"]=220; // low latency, narrow bandwidth
-                pFx.HostSumsDelayMs["github.com"]=60;
-                pFx.HostP2DelayMs["github.com"]=10; // higher latency, highest bandwidth
-                pFx.HostSumsDelayMs["gh-proxy.org"]=30;
-                pFx.HostP2DelayMs["gh-proxy.org"]=80;
-                pFx.HostSumsDelayMs["gh-proxy.com"]=35;
-                pFx.HostP2DelayMs["gh-proxy.com"]=90;
+                pFx.HostP2DelayMs["myfinder-fb.pages.dev"]=20;
                 var probePolicy=new UpdateWatchdogPolicy{ProbePhase1RouteTimeoutMs=1500,ProbePhase1TotalTimeoutMs=2500,ProbePhase2RouteTimeoutMs=1500,ProbePhase2TotalTimeoutMs=2500,ProbeMinElapsedMs=15};
-                var probed=UpdateMultiOriginProber.Probe(pFx,pool8,zipName,pub,coffeeTok,zip65.Length,probePolicy,CancellationToken.None);
-                Check(probed!=null&&probed.RankedRoutes.Length==4,"two-phase probe eliminates 4 bad origins and keeps 4 healthy origins (got "+(probed==null?0:probed.RankedRoutes.Length)+")");
-                Check(probed.RankedRoutes[0].Id=="gh-direct","measured high-bandwidth origin ranks ahead of low-latency narrow-bandwidth origin (top="+probed.RankedRoutes[0].Id+")");
+                var probed=UpdateMultiOriginProber.Probe(pFx,pool,zipName,pub,coffeeTok,zip65.Length,probePolicy,CancellationToken.None);
+                Check(probed!=null&&probed.RankedRoutes.Length==1&&probed.RankedRoutes[0].Id=="cf-pages","probe drops TLS-failed cf-main and keeps cf-pages (got "+(probed==null?0:probed.RankedRoutes.Length)+")");
                 Check(!String.IsNullOrEmpty(pFx.HostAuthSaw["myfinder-fb.pages.dev"]),"own CF Pages origin received supporter token");
-                foreach(string zHost in new[]{"github.com","gh-proxy.org","gh-proxy.com","hk.gh-proxy.org","cdn.gh-proxy.org","edgeone.gh-proxy.org"}){
-                    string saw="";pFx.HostAuthSaw.TryGetValue(zHost,out saw);
-                    Check(String.IsNullOrEmpty(saw),"zero-auth host never received supporter token: "+zHost);
-                }
+                foreach(string zHost in pFx.HostAuthSaw.Keys)Check(zHost=="fb.ugnas.cc"||zHost=="myfinder-fb.pages.dev","probe contacted only own CF hosts: "+zHost);
 
-                // 5) Multi-origin chunked download handles distinct CDN ETags, transient chunk drop cooldown failover, and cross-origin tail hedging
+                // 5) Multi-origin chunked download across both CF origins handles distinct ETags, transient chunk drop and tail hedging
                 var cFx=new MultiOriginFixture(zip65,rsa,"2.1.5");
-                cFx.FailTlsHosts.Add("fb.ugnas.cc");
+                cFx.HostEtags["fb.ugnas.cc"]="\"etag-cf-main\"";
                 cFx.HostEtags["myfinder-fb.pages.dev"]="\"etag-cf\"";
-                cFx.HostEtags["github.com"]="\"etag-gh\"";
-                cFx.HostEtags["gh-proxy.org"]="\"etag-ghp\"";
                 cFx.DropChunk1OnceOnHost="myfinder-fb.pages.dev";
                 cFx.SlowChunk2FirstOnHost="*";
-                cFx.SlowChunk2DelayMs=400;
+                cFx.SlowChunk2DelayMs=1500;
                 var multiRoutes=new[]{
-                    new UpdateOriginRoute("cf-pages",new Uri(UpdateTrust.SponsorAssetPagesUrl("2.1.5",zipName)),new Uri(UpdateTrust.SponsorAssetPagesUrl("2.1.5","SHA256SUMS.txt")),new Uri(UpdateTrust.SponsorAssetPagesUrl("2.1.5","SHA256SUMS.txt.sig")),true,false){SupportsRange=true,TotalSize=zip65.Length,ETag="\"etag-cf\""},
-                    new UpdateOriginRoute("gh-direct",new Uri(UpdateTrust.GitHubAssetUrl("2.1.5",zipName)),new Uri(UpdateTrust.GitHubAssetUrl("2.1.5","SHA256SUMS.txt")),new Uri(UpdateTrust.GitHubAssetUrl("2.1.5","SHA256SUMS.txt.sig")),false,false){SupportsRange=true,TotalSize=zip65.Length,ETag="\"etag-gh\""},
-                    new UpdateOriginRoute("ghp-gh-proxy.org",new Uri(UpdateTrust.GhProxyAssetUrl("https://gh-proxy.org/","2.1.5",zipName)),new Uri(UpdateTrust.GhProxyAssetUrl("https://gh-proxy.org/","2.1.5","SHA256SUMS.txt")),new Uri(UpdateTrust.GhProxyAssetUrl("https://gh-proxy.org/","2.1.5","SHA256SUMS.txt.sig")),false,true){SupportsRange=true,TotalSize=zip65.Length,ETag="\"etag-ghp\""}
+                    new UpdateOriginRoute("cf-main",new Uri(UpdateTrust.SponsorAssetUrl("2.1.5",zipName)),new Uri(UpdateTrust.SponsorAssetUrl("2.1.5","SHA256SUMS.txt")),new Uri(UpdateTrust.SponsorAssetUrl("2.1.5","SHA256SUMS.txt.sig")),true,false){SupportsRange=true,TotalSize=zip65.Length,ETag="\"etag-cf-main\"",LatencyMs=12,MeasuredBytesPerSec=4000000},
+                    new UpdateOriginRoute("cf-pages",new Uri(UpdateTrust.SponsorAssetPagesUrl("2.1.5",zipName)),new Uri(UpdateTrust.SponsorAssetPagesUrl("2.1.5","SHA256SUMS.txt")),new Uri(UpdateTrust.SponsorAssetPagesUrl("2.1.5","SHA256SUMS.txt.sig")),true,false){SupportsRange=true,TotalSize=zip65.Length,ETag="\"etag-cf\"",LatencyMs=10,MeasuredBytesPerSec=5000000}
                 };
                 string mDir=Path.Combine(root,"p1-multi-chunk");Directory.CreateDirectory(mDir);
                 string mPart=Path.Combine(mDir,zipName+".part");
-                var hedgePol=new UpdateWatchdogPolicy{PollIntervalMs=40,NoDataTimeoutMs=5000,LowSpeedGraceMs=60000,TailHedgeDelayMs=120,HedgePollIntervalMs=30,RouteCooldownMs=2000,ProgressSampleIntervalMs=40};
+                // Two CF origins only: the hedge delay must outlast the (min 500 ms) drop cooldown so the hedge has a healthy peer.
+                var hedgePol=new UpdateWatchdogPolicy{PollIntervalMs=40,NoDataTimeoutMs=5000,LowSpeedGraceMs=60000,TailHedgeDelayMs=700,HedgePollIntervalMs=30,RouteCooldownMs=60,ProgressSampleIntervalMs=40};
                 bool mOk=UpdateNetwork.DownloadChunkedMultiOrigin(cFx,multiRoutes,mPart,mPart+".meta",Hash(zip65).Substring(0,16),UpdateTrust.MaxDownloadBytes,CancellationToken.None,null,coffeeTok,3,0,hedgePol,null);
                 Check(mOk&&Hash(File.ReadAllBytes(mPart))==Hash(zip65),"multi-origin chunked download with distinct ETags produces exact SHA-256");
                 Check(cFx.HedgeUsedDifferentHost,"tail-chunk hedge raced on a different healthy origin");
                 Check(cFx.HostZipCalls.Count>=2,"multiple origins contributed chunks concurrently");
 
-                // 6) Poisoned third-party proxy chunk triggers SHA-256 failure, wipes .part, and self-heals strictly via trusted origins
+                // 6) A poisoned chunk from one CF origin triggers SHA-256 failure, wipes .part, and self-heals via a clean full retry
                 var poisonFx=new MultiOriginFixture(zip65,rsa,"2.1.5");
-                poisonFx.FailTlsHosts.Add("fb.ugnas.cc");
-                poisonFx.NotFoundHosts.Add("cdn.gh-proxy.org");
-                poisonFx.NotFoundHosts.Add("hk.gh-proxy.org");
-                poisonFx.NotFoundHosts.Add("edgeone.gh-proxy.org");
-                poisonFx.NotFoundHosts.Add("gh-proxy.org");
-                poisonFx.PoisonChunk2Hosts.Add("gh-proxy.com");
-                // Make gh-proxy.com fastest so it gets selected into the active range pool and poisons chunk 2
-                poisonFx.HostSumsDelayMs["gh-proxy.com"]=1;poisonFx.HostP2DelayMs["gh-proxy.com"]=5;
+                poisonFx.PoisonChunk2Hosts.Add("fb.ugnas.cc");
+                poisonFx.PoisonOnce=true;
+                poisonFx.HostSumsDelayMs["fb.ugnas.cc"]=1;poisonFx.HostP2DelayMs["fb.ugnas.cc"]=5;
                 poisonFx.HostSumsDelayMs["myfinder-fb.pages.dev"]=20;poisonFx.HostP2DelayMs["myfinder-fb.pages.dev"]=50;
-                poisonFx.HostSumsDelayMs["github.com"]=25;poisonFx.HostP2DelayMs["github.com"]=60;
                 var poisonInst=new Installer();
                 var poisonPipe=new UpdateDownload(poisonFx,poisonInst,"2.1.0",installDir,Path.Combine(root,"p1-poison")){
                     SupporterToken=coffeeTok,TransientRetryCount=2,TransientRetryDelayMs=0,EnableMultiOrigin=true,WatchdogPolicy=probePolicy
@@ -2692,10 +2724,9 @@ static class UpdateTests {
                     }
                 };
                 poisonPipe.InstallForTests(poisonRel,CancellationToken.None,null,pub);
-                Check(poisonInst.Starts==1&&poisonFx.TotalVerifyPoisonHits>=1,"poisoned proxy chunk is caught by SHA-256 and self-heals via trusted-only retry (hits="+poisonFx.TotalVerifyPoisonHits+")");
+                Check(poisonInst.Starts==1&&poisonFx.TotalVerifyPoisonHits>=1,"poisoned CF chunk is caught by SHA-256 and self-heals via clean retry (hits="+poisonFx.TotalVerifyPoisonHits+")");
             }
         }finally{
-            UpdateNetwork.ResetDynamicGhProxiesForTests();
         }
         Console.WriteLine("PASS OrbitP1MultiOriginProbingAndFailoverTests: "+(passed-before)+" checks");
     }

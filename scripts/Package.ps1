@@ -227,7 +227,8 @@ try {
     }
 } finally {$archive.Dispose()}
 $zipBytes=(Get-Item -LiteralPath $zip).Length
-if($zipBytes -ge 10485760){throw ('Package ZIP exceeds 10.0 MB size budget: '+$zipBytes+' bytes')}
+$maxZipBytes=10000000  # decimal 10.0 MB, matching how mirrors and QQ display the size
+if($zipBytes -ge $maxZipBytes){throw ('Package ZIP exceeds 10.0 MB size budget: '+$zipBytes+' bytes')}
 $sum=Join-Path $OutputDirectory 'SHA256SUMS.txt'
 [IO.File]::WriteAllText($sum,((Get-FileHash -LiteralPath $zip -Algorithm SHA256).Hash.ToLowerInvariant()+'  '+[IO.Path]::GetFileName($zip)+[Environment]::NewLine),(New-Object Text.UTF8Encoding($false)))
 [pscustomobject]@{Version=$release.version;Zip=$zip;Bytes=$zipBytes;Checksums=$sum;Stage=$stage;Manifest=(Join-Path $stage 'package-manifest.json');Files=@($manifest.files).Count}
