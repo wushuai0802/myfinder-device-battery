@@ -1,0 +1,60 @@
+{
+  "schema": 1,
+  "id": "cherry_pixiu75_ff1c",
+  "name": "CHERRY PIXIU75 (FF1C:0092)",
+  "kind": "keyboard",
+  "verificationLevel": "C",
+  "preferProductName": true,
+  "source": {
+    "project": "BrimDeck; vigil-watt",
+    "url": "https://github.com/MoFeng2223/BrimDeck/blob/main/src/BrimDeck.Core/DeviceProtocols.cs#L4404-L4416",
+    "revision": "2026-12-27-main",
+    "license": "Apache-2.0 (BrimDeck); MIT (vigil-watt); protocol facts only, no code copied",
+    "origin": "BrimDeck DeviceProtocols.cs L4404-4416 (vigil-watt hardware measurement on CHERRY PIXIU75 046A:01E4 dongle and 046A:01E2 cable); MyFinder user diagnostics #4288/#4289 (046A:01E4 PIXIU75 Dongle MI_01 Col04 FF1C:0092 Report 0x04 64B).",
+    "evidence": "046A:01E4/01E2 FF1C:0092 numbered 64B Report 0x04: read-only output 04 00 00 1A 04 -> input 04 .. .. 1A .. .. .. .. <percent@8 1..100, 0=asleep> <flags@9 bit0=charging>. Grade C pending MyFinder real-hardware verification."
+  },
+  "devices": [
+    {
+      "vendorId": "046A",
+      "productId": "01E4",
+      "name": "CHERRY PIXIU75"
+    },
+    {
+      "vendorId": "046A",
+      "productId": "01E2",
+      "name": "CHERRY PIXIU75"
+    }
+  ],
+  "collections": [
+    {
+      "usagePage": "FF1C",
+      "usage": "0092"
+    }
+  ],
+  "reports": {
+    "input": {"id": "04", "length": 64},
+    "output": {"id": "04", "length": 64}
+  },
+  "standAsideFor": [],
+  "reads": [
+    {
+      "name": "pixiu75-1a",
+      "transport": "output",
+      "request": "04 00 00 1A 04",
+      "timeoutMs": 600,
+      "maxReads": 8,
+      "reply": {
+        "length": 64,
+        "match": [
+          {"at": 0, "eq": "04"},
+          {"at": 3, "eq": "1A"}
+        ],
+        "asleep": [
+          {"at": 8, "eq": "00"}
+        ],
+        "percent": {"at": 8, "min": 1, "max": 100},
+        "charging": {"at": 9, "mask": "01", "eq": "01"}
+      }
+    }
+  ]
+}

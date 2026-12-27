@@ -1,0 +1,72 @@
+{
+  "schema": 1,
+  "id": "asus_rog_harpe2_mini",
+  "name": "ASUS ROG Harpe II Ace Mini",
+  "kind": "mouse",
+  "verificationLevel": "C",
+  "preferProductName": true,
+  "source": {
+    "project": "battery-hub; G-Helper; MyFinder #4032 / #4099",
+    "url": "https://github.com/battery-hub/battery-hub/blob/main/src/main/hid/drivers/table.js#L1807-L1835",
+    "revision": "2026-12-27-main",
+    "license": "MIT (battery-hub); GPL-3.0 (G-Helper, protocol facts only, aligned with engine/providers/asus_omni.py)",
+    "origin": "battery-hub table.js L1807-1835 (Harpe II Ace SPEEDNOVA 8K Report 0x03 03 12 07 protocol) + engine/providers/asus_omni.py (0B05:1AD0/1DBF MI_03 Report 0x03 64B); MyFinder user diagnostics #4032/#4099 (0B05:1E32 ROG HARPE II ACE MINI MI_03 Col03 FF01:0001 i:03=64 o:03=64).",
+    "evidence": "0B05:1E32 MI_03 FF01:0001 numbered 64B Report 0x03: read-only output 03 12 07 -> input 03 12 07 .. percent@5(1..100, 0=asleep) charging@10(non-zero=charging). Grade C pending real-hardware verification."
+  },
+  "devices": [
+    {
+      "vendorId": "0B05",
+      "productId": "1E32",
+      "name": "ROG Harpe II Ace Mini"
+    }
+  ],
+  "interface": 3,
+  "collections": [
+    {
+      "usagePage": "FF01",
+      "usage": "0001"
+    }
+  ],
+  "reports": {
+    "input": {"id": "03", "length": 64},
+    "output": {"id": "03", "length": 64}
+  },
+  "standAsideFor": [],
+  "reads": [
+    {
+      "name": "rog-report03-battery",
+      "transport": "output",
+      "request": "03 12 07",
+      "timeoutMs": 500,
+      "maxReads": 8,
+      "reply": {
+        "length": 64,
+        "match": [
+          {"at": 0, "eq": "03"},
+          {"at": 1, "eq": "12"},
+          {"at": 2, "eq": "07"}
+        ],
+        "asleep": [
+          {"at": 5, "eq": "00"}
+        ],
+        "variants": [
+          {
+            "when": [{"at": 10, "eq": "00"}],
+            "percent": {"at": 5, "min": 1, "max": 100},
+            "charging": {"at": 10, "eq": "01"}
+          },
+          {
+            "when": [{"at": 10, "eq": "01"}],
+            "percent": {"at": 5, "min": 1, "max": 100},
+            "chargingAlways": true
+          },
+          {
+            "when": [{"at": 10, "eq": "02"}],
+            "percent": {"at": 5, "min": 1, "max": 100},
+            "chargingAlways": true
+          }
+        ]
+      }
+    }
+  ]
+}

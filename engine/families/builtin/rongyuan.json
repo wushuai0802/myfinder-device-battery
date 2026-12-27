@@ -10,7 +10,7 @@
     "revision": "f1510d0",
     "license": "Apache-2.0 (BrimDeck); protocol origins MIT (HaloBattery, mousedock, vigil-watt, YesCharge)",
     "origin": "HaloBattery monsgeek.py (MIT; 3151:5026 measured 54%/52%), mousedock (MIT; VGN V HUB RyServe.setStatus 391D:2A05 82%; MonsGeek V4 driver 3151:5038 user-tested), vigil-watt (MIT; AK870 3151:4011 41%), YesCharge (MIT; CAROTMAS 3151:502B); field layout corroborated by sharkfin notes (GPL, facts only)",
-    "evidence": "MonsGeek's and Akko's web-driver dongle filters (usage page FFFF, usage 2, interface 2) poll the bare F7; 3151:5038 user-tested upstream. Shared IDs: the product string names the device. Bare F7 unanswered or rejected: BrimDeck@8a7ba42 RongyuanStatus.cs L90-103 retries the checksummed F7 (byte 8 = 08) for gen2 receivers such as 4017 (#2858)."
+    "evidence": "MonsGeek/Akko/FL-ESPORTS web-driver dongle filters (FFFF:0002 MI_02) poll bare F7 and checksummed F7 (byte 8 = 08) for gen2 receivers (#2858); extended with 3151:5029 (#3613 IROK MG68 ACE), 3151:4007 (#3664), 391D:1A34/2017, and 39AB Rongyuan PIDs (BrimDeck RongyuanStatus.cs). Excludes wired/echo/dedicated PIDs 4015/4026/5007."
   },
   "devices": [
     {
@@ -369,8 +369,74 @@
       "vendorId": "046A",
       "productId": "012F",
       "name": "2.4G 接收器"
+    },
+    {
+      "vendorId": "3151",
+      "productId": "4007",
+      "name": "2.4G 接收器"
+    },
+    {
+      "vendorId": "3151",
+      "productId": "5029",
+      "name": "IROK MG68 ACE"
+    },
+    {
+      "vendorId": "391D",
+      "productId": "1A34",
+      "name": "2.4G 接收器"
+    },
+    {
+      "vendorId": "391D",
+      "productId": "2017",
+      "name": "2.4G 接收器"
+    },
+    {
+      "vendorId": "39AB",
+      "productId": "7000",
+      "name": "2.4G 接收器"
+    },
+    {
+      "vendorId": "39AB",
+      "productId": "7003",
+      "name": "2.4G 接收器"
+    },
+    {
+      "vendorId": "39AB",
+      "productId": "7004",
+      "name": "2.4G 接收器"
+    },
+    {
+      "vendorId": "39AB",
+      "productId": "7005",
+      "name": "2.4G 接收器"
+    },
+    {
+      "vendorId": "39AB",
+      "productId": "7006",
+      "name": "2.4G 接收器"
+    },
+    {
+      "vendorId": "39AB",
+      "productId": "7007",
+      "name": "2.4G 接收器"
+    },
+    {
+      "vendorId": "39AB",
+      "productId": "7008",
+      "name": "2.4G 接收器"
+    },
+    {
+      "vendorId": "39AB",
+      "productId": "7009",
+      "name": "2.4G 接收器"
+    },
+    {
+      "vendorId": "39AB",
+      "productId": "9019",
+      "name": "2.4G 接收器"
     }
   ],
+  "excludeProductIds": ["4015", "4026", "5007"],
   "preferProductName": true,
   "collections": [
     {

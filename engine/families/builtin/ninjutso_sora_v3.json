@@ -4,17 +4,23 @@
   "name": "Ninjutso Sora V3 Wireless Mouse",
   "kind": "mouse",
   "verificationLevel": "C",
+  "preferProductName": true,
   "source": {
-    "project": "battery-hub; OpenMouse ninjutso",
+    "project": "battery-hub; OpenMouse ninjutso; BrimDeck",
     "url": "https://github.com/battery-hub/battery-hub/blob/577c5991101add85d162b24fa1b899510589fc6e/src/main/hid/drivers/table.js",
     "revision": "577c5991101add85d162b24fa1b899510589fc6e",
-    "license": "MIT (battery-hub); independently restated protocol facts, no third-party code copied",
-    "origin": "battery-hub@577c5991 (OpenMouse ninjutso codec; HaloBattery verified against NinjaForce on wireless & cable); MyFinder user diagnostics #298/#573 (093A:EB02 FF01:0001).",
-    "evidence": "093A:EB02/E010 unique FF01:0001 collection proving Feature report 06 (16B): read-only query 06 12 00 00 01, 30ms settle, reply 06 12 .. percent@8 (1..100). Charging omitted to keep single-query read-only traffic; Grade C pending MyFinder validation."
+    "license": "MIT (battery-hub); Apache-2.0 (BrimDeck); independently restated protocol facts, no code copied",
+    "origin": "battery-hub@577c5991 (OpenMouse ninjutso); BrimDeck Ninjutso.cs (093A:EB01/EB03/E020/E021/EA01 NinjaForce table); MyFinder diagnostics #298/#573 (093A:EB02) and #3975/#3976/#4141 (093A:EB03 Ten Air Pro FF01:0001 Feature 06 16B).",
+    "evidence": "093A:EB02/E010/EB03/E021/EB01/E020/EA01 FF01:0001 Feature report 06 (16B): read-only query 06 12 00 00 01, 30ms settle, reply 06 12 .. percent@8 (1..100). Charging omitted for single-query read-only safety; Grade C pending MyFinder validation."
   },
   "devices": [
     {"vendorId": "093A", "productId": "EB02", "name": "Ninjutso Sora V3", "productString": "Ninjutso Sora V3"},
-    {"vendorId": "093A", "productId": "E010", "name": "Ninjutso Sora V3"}
+    {"vendorId": "093A", "productId": "E010", "name": "Ninjutso Sora V3"},
+    {"vendorId": "093A", "productId": "EB03", "name": "Ninjutso Ten Air Pro"},
+    {"vendorId": "093A", "productId": "E021", "name": "Ninjutso Ten Air Pro"},
+    {"vendorId": "093A", "productId": "EB01", "name": "Ninjutso TEN"},
+    {"vendorId": "093A", "productId": "E020", "name": "Ninjutso TEN"},
+    {"vendorId": "093A", "productId": "EA01", "name": "Ninjutso TEN AIR"}
   ],
   "collections": [{"usagePage": "FF01", "usage": "0001"}],
   "reports": {

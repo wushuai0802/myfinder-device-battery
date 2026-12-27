@@ -10,7 +10,7 @@
     "revision": "f1510d0",
     "license": "Apache-2.0 (BrimDeck); protocol origin MIT (vigil-watt EweadnMouseCodec)",
     "origin": "vigil-watt EweadnMouseCodec (MIT), from EWEADN's web HUB beiying SDK",
-    "evidence": "Contributor reply 03 50 00 0B 02 01 49 (73%) on 372E:1026, which MyFinder already reads (eweadn_s9pro). EWEADN's web driver speaks to these sibling receivers the same way; not measured on them. Only FF00:0001 with a 64-byte feature report 03 is asked."
+    "evidence": "Contributor reply 03 50 00 0B 02 01 49 (73%) on 372E:1026 (eweadn_s9pro). Sibling EWEADN beiyin 372E receivers and MCHOSE G7 MAX (41E4:1204/1001/1003, BrimDeck MchoseG7Max.cs) speak the same FF00:0001 Feature 0x03 64B query. Grade C pending real-hardware verification."
   },
   "devices": [
     {
@@ -57,6 +57,21 @@
       "vendorId": "372E",
       "productId": "108D",
       "name": "EWEADN 2.4G 接收器"
+    },
+    {
+      "vendorId": "41E4",
+      "productId": "1204",
+      "name": "MCHOSE G7 MAX"
+    },
+    {
+      "vendorId": "41E4",
+      "productId": "1001",
+      "name": "MCHOSE G7 MAX"
+    },
+    {
+      "vendorId": "41E4",
+      "productId": "1003",
+      "name": "MCHOSE G7 MAX"
     }
   ],
   "preferProductName": true,

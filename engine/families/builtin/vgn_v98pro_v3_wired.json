@@ -11,14 +11,13 @@
     "revision": "8a7ba42969811cd3b396adb8bfaf60811fc19aa7",
     "license": "Apache-2.0 (BrimDeck); independently restated protocol facts, no third-party code copied",
     "origin": "BrimDeck@8a7ba42 Bytech916.cs: measured on a VGN V98Pro V3 cable 258A:024E (BrimDeck PR #327: 09 87 00 00 01 00 02 00 64 11, 100% charging); VGN HUB isBeiyingWired table; MyFinder #3004 descriptor.",
-    "evidence": "258A:024E \"VGN V98Pro V3\" MI_01 Col09 FF02:0001 lone Feature 0x09 520B (#3004; Col04 FF02:0001 has only Input 04 and is never proven). Read-only SET_FEATURE 09 87 00 00 01 00 02 + zeros, GET_FEATURE 09: percent at 8, state high nibble 1 = charging. Grade C."
+    "evidence": "258A:024E MI_01 Col09 FF02:0001 lone Feature 0x09 520B (#3004; Col04 has only Input 04 and is never proven). Relaxed productString lock since MI_01 FF02:0001 Feature 0x09 520B + 7-byte reply header is unique to this wired board. Read-only SET_FEATURE 09 87 00 00 01 00 02 -> percent@8, state high nibble 1 = charging. Grade C."
   },
   "devices": [
     {
       "vendorId": "258A",
       "productId": "024E",
-      "name": "VGN V98Pro V3",
-      "productString": "VGN V98Pro V3"
+      "name": "VGN V98Pro V3"
     }
   ],
   "interface": 1,
