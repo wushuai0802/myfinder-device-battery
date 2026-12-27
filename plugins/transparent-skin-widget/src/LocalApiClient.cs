@@ -148,6 +148,7 @@ namespace MyFinderSkinWidget {
         // Advances whenever a connection starts or ends, so work begun on an earlier connection can be recognised and dropped.
         long sessionGeneration;
         long audioAuthEpoch;
+        long outputToggleGeneration;
         const int TicketVerifyAttempts = 3;
 
         internal event Action<ApiSnapshot> SnapshotReceived;
@@ -283,12 +284,19 @@ namespace MyFinderSkinWidget {
 
         // True only when the main app accepted the action for execution using the dedicated audioToken.
         internal bool TryPostAudioAction(string action, int? volume) {
+            if (action == "output_toggle") {
+                long generation = SessionGeneration;
+                var session = activeSession;
+                if (session == null || generation <= 0 || generation != Interlocked.Read(ref outputToggleGeneration)) return false;
+                string toggle = BuildAudioActionBody(action, volume);
+                return toggle != null && TryExchangeForSession(session, "POST", "/api/v1/audio-action", toggle, "application/json", 8192, 4000, true) != null;
+            }
             string body = BuildAudioActionBody(action, volume);
             return body != null && TryExchange("POST", "/api/v1/audio-action", body, "application/json", 8192, 4000, true) != null;
         }
 
         internal static string BuildAudioActionBody(string action, int? volume) {
-            if (action == "mute_toggle" || action == "mic_mute_toggle") return "{\"action\":\"" + action + "\"}";
+            if (!volume.HasValue && (action == "mute_toggle" || action == "mic_mute_toggle" || action == "output_toggle")) return "{\"action\":\"" + action + "\"}";
             if (action != "set_volume" || !volume.HasValue || volume.Value < 0 || volume.Value > 100) return null;
             return "{\"action\":\"set_volume\",\"volume\":" + volume.Value.ToString(CultureInfo.InvariantCulture) + "}";
         }
@@ -731,6 +739,7 @@ namespace MyFinderSkinWidget {
                                                     session.AudioToken = null;
                                                 }
                                                 snap.SessionGeneration = generation;
+                                                Interlocked.Exchange(ref outputToggleGeneration, snap.CanToggleOutput ? generation : 0);
                                                 receivedValidSnapshot = true;
                                                 lastUnauthorizedToken = null;
                                                 // Snapshot first: it carries the connection with it, so nobody sees "connected" together with old data.
@@ -915,6 +924,7 @@ namespace MyFinderSkinWidget {
                 using (var ms = new MemoryStream(bytes, false)) {
                     snapshot = ser.ReadObject(ms) as ApiSnapshot;
                     if (snapshot != null) {
+                        snapshot.SafeTopInsetPx = Math.Max(0, snapshot.SafeTopInsetPx);
                         if (snapshot.Devices == null) snapshot.Devices = new List<ApiDeviceSnapshot>();
                         if (snapshot.VisualPreferences == null) snapshot.VisualPreferences = new ApiVisualPreferences();
                         snapshot.VisualPreferences.Normalize();

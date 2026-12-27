@@ -597,6 +597,15 @@ static partial class SkinWidgetTests {
 
         Check(LocalApiClient.BuildAudioActionBody("set_volume", 101) == null && LocalApiClient.BuildAudioActionBody("set_volume", null) == null && LocalApiClient.BuildAudioActionBody("shutdown", null) == null, "client refuses to send unknown or out-of-range actions");
         ApiSnapshot parsed;
+        Check(LocalApiClient.BuildAudioActionBody("output_toggle", null) == "{\"action\":\"output_toggle\"}"
+            && LocalApiClient.BuildAudioActionBody("output_toggle", 1) == null, "output toggle has no volume argument");
+        Check(LocalApiClient.TryParseSnapshot("{\"schema\":1,\"contractVersion\":6,\"safeTopInsetPx\":23,\"capabilities\":[\"output_toggle\"],\"audioControlAuthorized\":true,\"audio\":{\"activeOutput\":\"speaker\",\"headsetAvailable\":true,\"speakerAvailable\":true,\"switchPending\":false}}", out parsed)
+            && parsed.SafeTopInsetPx == 23 && parsed.CanToggleOutput, "P6 snapshot authorizes switching");
+        parsed.Audio.SwitchPending = true;
+        Check(!parsed.CanToggleOutput, "pending switch prevents repeat");
+        parsed.Audio.SwitchPending = false;
+        parsed.AudioControlAuthorized = false;
+        Check(!parsed.CanToggleOutput, "revocation disables switching");
         Check(LocalApiClient.TryParseSnapshot("{\"schema\":1,\"devices\":[],\"audio\":{\"available\":true,\"outputMuted\":null,\"volumePercent\":35,\"micAvailable\":true,\"micMuted\":true,\"revision\":4}}", out parsed)
             && parsed.Audio.VolumePercent == 35 && parsed.Audio.MicMuted == true && !parsed.Audio.OutputMuted.HasValue && parsed.Audio.Revision == 4, "client parses the audio block");
         Check(LocalApiClient.TryParseSnapshot("{\"schema\":1,\"devices\":[]}", out parsed) && parsed.Audio == null, "an older main app without the audio block still parses");
