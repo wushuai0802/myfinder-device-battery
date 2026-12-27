@@ -24,6 +24,7 @@ import time
 import uuid
 from typing import Callable, Dict, List, Optional, Tuple
 
+import hid_guard
 from topology import _DevInfo, _Interface, physical_groups
 from . import hidlist
 from .base import DeviceStatus, Provider
@@ -154,6 +155,8 @@ def _interface_parents(path: str) -> Tuple[Optional[str], Optional[str]]:
 def _read_raw_value(path: str) -> Optional[int]:
     if not isinstance(path, str) or not path or "\0" in path:
         return None
+    if hid_guard.fullscreen_io_frozen():
+        return None
     kernel = _get_kernel32()
     if kernel is None:
         return None
@@ -192,7 +195,11 @@ def _read_battery_with_debounce(
     if 1 <= first <= 100:
         return "reading", first
     if first == 0:
+        if hid_guard.fullscreen_io_frozen():
+            return "error", None
         sleep_fn(ZERO_RECHECK_DELAY_SECONDS)
+        if hid_guard.fullscreen_io_frozen():
+            return "error", None
         second = reader(path)
         if second is None:
             return "error", None

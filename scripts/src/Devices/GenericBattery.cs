@@ -73,6 +73,7 @@ namespace AtkBattery {
         }
         internal static string CleanField(string value){
             value=Regex.Replace(value??"",@"(?i)(?:[a-z]:[\\/]|\\\\|(?:hid|usb|bthenum|bthledevice)[\\#]|(?<!\w)/(?:[^\s/]+/))[^\r\n""']*","[path]");
+            value=AdaptationEvidence.RedactSensitiveTokens(value);
             value=Regex.Replace(value,@"(?i)(?:\b(?:serial(?:[_ -]?number)?|s/n|sn|physical[_ -]?id|process[_ -]?id|pid|instance[_ -]?(?:id|time)|endpoint[_ -]?(?:id|name))\b|序列号|进程号)\s*[:=#：]?\s*(?:""[^""]*""|'[^']*'|[^\s]+)","[private]");
             value=Regex.Replace(value,@"(?i)\bdevice-[a-f0-9]{24}\b|\b[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}\b|\b(?:[0-9a-f]{2}[:-]){5}[0-9a-f]{2}\b|\b\d{4}-\d{2}-\d{2}T\S+","[device]");
             return AppendBoundedClean(value,80,true).Trim();
@@ -84,7 +85,7 @@ namespace AtkBattery {
         string Render(int dc,int sc,int uc,int hc,bool truncated){
             var text=new StringBuilder(header);Section(text,"有卡片的设备",devices,dc);Section(text,"已隐藏的重复连接",suppressed,sc);Section(text,"未取得电量的设备",unadapted,uc);
             if(hc>0)Section(text,"读取器健康",health,hc);
-            if(truncated)text.Append("\r\n\r\n已截断");return text.ToString();
+            if(truncated)text.Append("\r\n\r\n已截断");return AdaptationEvidence.RedactSensitiveTokens(text.ToString());
         }
         internal string FullText {get{return Render(devices.Count,suppressed.Count,unadapted.Count,health.Count,false);}}
         internal IList<string> UnadaptedVidPids {get{return unadaptedVidPids.AsReadOnly();}}
@@ -111,8 +112,8 @@ namespace AtkBattery {
         }
         FeedbackBrowserSubmission BuildBrowserSubmission(string urlPrefix,bool requiresAccount,string category,string description,bool includeDiagnostics,string extraDiagnostics=null){
             if(!FeedbackInput.Valid(category,description))throw new ArgumentException("Invalid feedback input.");
-            description=description.Trim();string prefix="类型："+FeedbackInput.CategoryLabel(category)+"\r\n描述：\r\n";
-            string combinedFull=AdaptationEvidence.CombineDiagnostics(FullText,includeDiagnostics,extraDiagnostics,!String.IsNullOrEmpty(extraDiagnostics));
+            description=AdaptationEvidence.RedactSensitiveTokens(description.Trim());string prefix="类型："+FeedbackInput.CategoryLabel(category)+"\r\n描述：\r\n";
+            string combinedFull=AdaptationEvidence.RedactSensitiveTokens(AdaptationEvidence.CombineDiagnostics(FullText,includeDiagnostics,extraDiagnostics,!String.IsNullOrEmpty(extraDiagnostics)));
             string full=prefix+description+(!String.IsNullOrEmpty(combinedFull)?"\r\n\r\n"+combinedFull:"");
             int dc=devices.Count,sc=suppressed.Count,uc=unadapted.Count,hc=health.Count;bool truncated=false;
             while(true){
@@ -705,12 +706,16 @@ namespace AtkBattery {
         bool disposed,quarantined,hotplugSyncSupported;
         volatile bool shuttingDown;
         volatile bool fullscreenFrozen;
+        int fullscreenFreezeGeneration = -1;
         int freezeRevision;
         internal bool FullscreenFrozen { get { return fullscreenFrozen; } }
 
         // A one-way notification must neither start the engine nor wait behind a long poll.
-        // Every subsequent command also carries the state, including after a restart.
+        // Every subsequent command also carries the state and generation, including after a restart
+        // or a timed-out notification, so the engine self-heals without stale False overriding True.
         internal void SetFullscreenFreeze(bool frozen,int generation){
+            int prevGen=Volatile.Read(ref fullscreenFreezeGeneration);
+            if(generation>=0&&generation>prevGen)Volatile.Write(ref fullscreenFreezeGeneration,generation);
             if(fullscreenFrozen==frozen)return;
             fullscreenFrozen=frozen;
             int revision=Interlocked.Increment(ref freezeRevision);
@@ -720,7 +725,7 @@ namespace AtkBattery {
                 try{
                     Send(child,"{\"command\":\"set_fullscreen_freeze\",\"frozen\":"+(frozen?"true":"false")+",\"generation\":"+generation+"}",500,
                         permitted:delegate{return revision==Volatile.Read(ref freezeRevision)&&process==child&&!ShuttingDown;});
-                }catch(TimeoutException){return;} // The next command repeats the state.
+                }catch(TimeoutException){return;} // The next command repeats the state and freezeGeneration.
                 catch(OperationCanceledException){return;} // Superseded by a newer transition.
                 catch(AggregateException){return;} // The worker may have closed its pipe.
                 catch(InvalidOperationException){return;}
@@ -868,7 +873,9 @@ namespace AtkBattery {
                 try{
                     if(clock.ElapsedMilliseconds>=budget||token.IsCancellationRequested||permitted!=null&&!permitted())return false;
                     bool frozen=fullscreenFrozen&&!manualRead;
-                    writer.WriteLine(line.Substring(0,line.Length-1)+",\"fullscreenFrozen\":"+(frozen?"true":"false")+"}");
+                    int freezeGen=Volatile.Read(ref fullscreenFreezeGeneration);
+                    string freezeSuffix=",\"fullscreenFrozen\":"+(frozen?"true":"false")+((!manualRead&&freezeGen>=0)?",\"freezeGeneration\":"+freezeGen:"")+"}";
+                    writer.WriteLine(line.Substring(0,line.Length-1)+freezeSuffix);
                     writer.Flush();
                     return true;
                 }finally{Monitor.Exit(writer);}

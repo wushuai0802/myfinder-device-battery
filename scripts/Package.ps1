@@ -228,7 +228,7 @@ foreach($mdFile in Get-ChildItem -LiteralPath $stage -Filter '*.md' -Recurse -Fi
         if(Test-Path -LiteralPath $candidate){return $m.Value}
         $repoCandidate=[IO.Path]::GetFullPath([IO.Path]::Combine($root,$relFromStage))
         if(-not $repoCandidate.StartsWith($rootPrefix,[StringComparison]::OrdinalIgnoreCase)){return $m.Value}
-        if(-not (Test-Path -LiteralPath $repoCandidate)){return $m.Value}
+        if(-not (Test-Path -LiteralPath $repoCandidate)){throw ('Broken relative link in shipped markdown ' + $mdFile.Name + ': ' + $target)}
         $posix=$relFromStage.Replace('\','/')
         $base=if($posix -match '\.(?:png|jpe?g|gif|webp|svg|bmp|ico)$'){$rawBase}else{$blobBase}
         return ']('+$base+$posix+$suffix+')'

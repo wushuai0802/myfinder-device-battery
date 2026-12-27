@@ -3593,12 +3593,23 @@ class StdinCommandPump:
                         parsed = json.loads(line.lstrip("\ufeff"))
                     except ValueError:
                         parsed = None
-                    if isinstance(parsed, dict) and parsed.get("command") == "set_fullscreen_freeze":
-                        try:
-                            self._on_freeze(parsed.get("frozen"), parsed.get("generation"))
-                        except Exception:
-                            self._queue.put(line)
-                        continue
+                    if isinstance(parsed, dict):
+                        cmd_name = parsed.get("command")
+                        if cmd_name == "set_fullscreen_freeze":
+                            try:
+                                self._on_freeze(parsed.get("frozen"), parsed.get("generation"))
+                            except Exception:
+                                self._queue.put(line)
+                            continue
+                        manual_cmd = parsed.get("manualRead") is True or parsed.get("manualRefresh") is True
+                        raw_f = parsed.get("fullscreenFrozen")
+                        raw_fg = parsed.get("freezeGeneration")
+                        if (not manual_cmd and type(raw_f) is bool and type(raw_fg) is int and raw_fg >= 0):
+                            try:
+                                self._on_freeze(raw_f, raw_fg)
+                            except Exception:
+                                self._queue.put(line)
+                                continue
                 self._queue.put(line)
         finally:
             self._queue.put(_STDIN_EOF)
@@ -3695,8 +3706,12 @@ def main():
                     emit = lambda result: print(json.dumps(result, ensure_ascii=True), flush=True)
                     # Per-request fullscreen state; an explicit manual read is never frozen.
                     raw_frozen = command.get("fullscreenFrozen")
+                    raw_freeze_gen = command.get("freezeGeneration")
                     request_frozen = raw_frozen if isinstance(raw_frozen, bool) else None
                     manual_read = command.get("manualRead") is True or command.get("manualRefresh") is True
+                    if (not manual_read and type(raw_frozen) is bool and type(raw_freeze_gen) is int
+                            and raw_freeze_gen >= 0 and callable(getattr(engine, "set_fullscreen_freeze", None))):
+                        engine.set_fullscreen_freeze(raw_frozen, raw_freeze_gen)
                     engine.paused_physical_ids = _sanitize_skip_idle_ids(command.get("pausedPhysicalIds"))
                     if "allowReadWithVendorApp" in command and hasattr(engine, "vendor_app_overrides"):
                         from vendor_coexist import sanitize_overrides

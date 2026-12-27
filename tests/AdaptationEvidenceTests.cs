@@ -49,7 +49,21 @@ static class AdaptationEvidenceTests {
                 Check(!clean.Contains(PackJson.String(forbidden)), id + " removes sensitive text");
             foreach (var retained in PackJson.Array(vector["mustContain"]))
                 Check(clean.Contains(PackJson.String(retained)), id + " preserves diagnostics");
+
+            string diag = SafeDiagnostic.Clean(PackJson.String(vector["input"]));
+            foreach (var forbidden in PackJson.Array(vector["mustNotContain"]))
+                Check(!diag.Contains(PackJson.String(forbidden)), id + " SafeDiagnostic removes sensitive text");
         }
+        string sampleDiag = SafeDiagnostic.Clean("2026-12-28T04:00:00Z VID:PID 373B:1278 密钥MF-SUP1.abc_123结尾\r\nAuthorization: Bearer tok_987654\r\nghp_abcdef123456");
+        Check(sampleDiag.Contains("2026-12-28T04:00:00Z") && sampleDiag.Contains("373B:1278") && !sampleDiag.Contains("MF-SUP1.abc_123") && !sampleDiag.Contains("tok_987654") && !sampleDiag.Contains("ghp_abcdef123456"), "SafeDiagnostic preserves timestamp/VID:PID and scrubs secrets");
+        string cleanField = FeedbackReport.CleanField("Device MFQQ-ABCD-1234 sk-abcdef123456");
+        Check(!cleanField.Contains("MFQQ-ABCD-1234") && !cleanField.Contains("sk-abcdef123456"), "FeedbackReport.CleanField scrubs project codes and sk- keys");
+        var report = new FeedbackReport("2.3.0", "11", null, null, null, null, null);
+        var browser = report.BrowserSubmission("bug", "Test MF2F-1234-5678 Cookie: sid=xyz123", true, "extra MF-LEASE1.lease_999");
+        Check(!browser.ClipboardText.Contains("MF2F-1234-5678") && !browser.ClipboardText.Contains("sid=xyz123") && !browser.ClipboardText.Contains("lease_999"), "BrowserSubmission clipboard scrubs secrets");
+        Check(!browser.Url.Contains("MF2F-1234-5678") && !browser.Url.Contains("sid%3Dxyz123") && !browser.Url.Contains("xyz123"), "BrowserSubmission URL scrubs secrets");
+        string pemClean = SafeDiagnostic.Clean("-----BEGIN PRIVATE KEY-----\r\nFAKEKEYMATERIAL12345\r\n-----END PRIVATE KEY-----");
+        Check(!pemClean.Contains("FAKEKEYMATERIAL12345") && !pemClean.Contains("BEGIN PRIVATE KEY"), "SafeDiagnostic scrubs PEM private key");
     }
 
     [STAThread] static int Main(string[] args) {

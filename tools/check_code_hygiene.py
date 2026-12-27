@@ -111,7 +111,7 @@ FROZEN_POLL_FLOOR_POLICIES = 59
 FROZEN_POLL_FLOOR_CHANNELS = 62
 
 # Non-HID writer modules and delegated helper sub-modules registered under another capability key.
-NON_HID_WRITERS = frozenset({"atk_n9_serial"})
+NON_HID_WRITERS = frozenset({"atk_n9_serial", "sony_inzone_h9", "saitek_rat9", "misiom_scorpio", "razer_kraken_v3pro"})
 HELPER_MODULE_STEMS = frozenset({
     "__init__", "base", "hidlist", "profiles", "razer_profiles", "families",
     "aula_f99max", "blackshark", "blackshark2020", "razer_v4",

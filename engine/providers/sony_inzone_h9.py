@@ -35,6 +35,7 @@ import sys
 import time
 from typing import Callable, List, Optional, Tuple
 
+import hid_guard
 from .base import DeviceStatus, Provider
 
 VID = 0x054C
@@ -317,6 +318,8 @@ def _win32_query_port(com_port: str) -> Tuple[str, Optional[Tuple[int, bool]]]:
     """Query one verified 054C:0E53 COM port. Returns (status_tag, (pct, charging)|None)."""
     if sys.platform != "win32" or not isinstance(com_port, str) or COM_NAME_RE.fullmatch(com_port) is None:
         return "unsupported", None
+    if hid_guard.fullscreen_io_frozen():
+        return "frozen", None
     k32 = ctypes.WinDLL("kernel32.dll", winmode=_LOAD_LIBRARY_SEARCH_SYSTEM32, use_last_error=True)
     k32.CreateFileW.argtypes = [
         ctypes.c_wchar_p, ctypes.c_uint32, ctypes.c_uint32, ctypes.c_void_p,
@@ -343,6 +346,8 @@ def _win32_query_port(com_port: str) -> Tuple[str, Optional[Tuple[int, bool]]]:
         return "busy", None
     try:
         def configure(baud: int) -> bool:
+            if hid_guard.fullscreen_io_frozen():
+                return False
             dcb = _DCB()
             dcb.DCBlength = ctypes.sizeof(_DCB)
             if not k32.GetCommState(handle, ctypes.byref(dcb)):
@@ -360,6 +365,8 @@ def _win32_query_port(com_port: str) -> Tuple[str, Optional[Tuple[int, bool]]]:
             return True
 
         def exchange(cmd: int, ev_id: int, parser: Callable[..., object], transaction: int = 1):
+            if hid_guard.fullscreen_io_frozen():
+                return None
             req = make_hci_request(cmd, ev_id, transaction)
             written = ctypes.c_uint32(0)
             if not k32.WriteFile(handle, req, len(req), ctypes.byref(written), None) or written.value < len(req):

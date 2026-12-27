@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import ctypes as c
 import os
+import hid_guard
 from providers import hidlist
 from providers.base import DeviceStatus, Provider
 
@@ -43,7 +44,7 @@ class StandardHidProvider(Provider):
 
     def poll(self):
         self.candidate_count = 0
-        if os.name != "nt":
+        if os.name != "nt" or hid_guard.fullscreen_io_frozen():
             return []
         try:
             kernel = c.WinDLL("kernel32", winmode=0x00000800, use_last_error=True)
@@ -89,6 +90,8 @@ class StandardHidProvider(Provider):
                 continue
             if self._capabilities.get(path) is False:
                 continue
+            if hid_guard.fullscreen_io_frozen():
+                break
             handle = kernel.CreateFileW(path, 0, 3, None, 3, 0, None)
             if handle in (None, c.c_void_p(-1).value):
                 continue
@@ -119,6 +122,8 @@ class StandardHidProvider(Provider):
                     found = True
                     report = (c.c_ubyte * caps.feature)()
                     report[0] = field.report
+                    if hid_guard.fullscreen_io_frozen():
+                        return results
                     if not hid.HidD_GetFeature(handle, report, caps.feature):
                         continue
                     value = c.c_uint32()

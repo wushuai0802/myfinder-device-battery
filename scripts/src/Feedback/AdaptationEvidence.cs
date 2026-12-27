@@ -564,13 +564,14 @@ namespace AtkBattery {
             return true;
         }
 
-        static string RedactValueString(string value) {
+        internal static string RedactSensitiveTokens(string value) {
             if (String.IsNullOrEmpty(value)) return value ?? "";
             try {
-                value = Regex.Replace(value, @"(?i)(?:[a-z]:[\\/]|\\\\|(?:hid|usb|bthenum|bthledevice)[\\#]|(?<!\w)/(?:[^\s/]+/))[^\r\n""']*", "[path]", RegexOptions.None, RedactRegexTimeout);
                 // Unicode word boundaries treat adjacent Chinese characters as part of the token.
                 const string start = @"(?<![A-Za-z0-9_-])", end = @"(?![A-Za-z0-9_-])";
                 const string credential = @"[A-Za-z0-9._~+/\-]+=*";
+                // PEM private keys (complete block or bare header).
+                value = Regex.Replace(value, @"-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----[\s\S]*?(?:-----END [A-Z0-9 ]*PRIVATE KEY-----|$)", "[redacted-token]", RegexOptions.CultureInvariant, RedactRegexTimeout);
                 // Preserve Authorization header name so diagnostics keep context while erasing credentials.
                 value = Regex.Replace(value, start +
                     @"((?i:Authorization)\s*[:=：]\s*)(?:(?i:Bearer|Basic|Token)\s+)?" +
@@ -587,8 +588,19 @@ namespace AtkBattery {
                 value = Regex.Replace(value, @"(?i)((?:^|[?&;\s])(?:X-Amz-(?:Signature|Credential|Security-Token)|X-Goog-Signature|sig|Signature|Key-Pair-Id|token|access_token|password|auth)=)[^&\s""'#]+", "$1[redacted-token]", RegexOptions.CultureInvariant, RedactRegexTimeout);
                 // Project codes (plain & URL-encoded dashes), GitHub tokens, sk- keys.
                 value = Regex.Replace(value, start +
-                    @"(?:(?i:MF-SUP1)\.[A-Za-z0-9._-]+|(?i:MFQQ|MF2F)(?:-|%2D)[A-Za-z0-9]+(?:(?:-|%2D)[A-Za-z0-9]+)*|gh[pousr]_[A-Za-z0-9_-]+|github_pat_[A-Za-z0-9_-]+|sk-[A-Za-z0-9_-]{6,})" +
+                    @"(?:(?i:MF-SUP1|MF-LEASE1)\.[A-Za-z0-9._-]+|(?i:MFQQ|MF2F)(?:-|%2D)[A-Za-z0-9]+(?:(?:-|%2D)[A-Za-z0-9]+)*|gh[pousr]_[A-Za-z0-9_-]+|github_pat_[A-Za-z0-9_-]+|sk-[A-Za-z0-9_-]{6,})" +
                     end, "[redacted-token]", RegexOptions.CultureInvariant, RedactRegexTimeout);
+                return value;
+            } catch (RegexMatchTimeoutException) {
+                return "[redacted]";
+            }
+        }
+
+        static string RedactValueString(string value) {
+            if (String.IsNullOrEmpty(value)) return value ?? "";
+            try {
+                value = Regex.Replace(value, @"(?i)(?:[a-z]:[\\/]|\\\\|(?:hid|usb|bthenum|bthledevice)[\\#]|(?<!\w)/(?:[^\s/]+/))[^\r\n""']*", "[path]", RegexOptions.None, RedactRegexTimeout);
+                value = RedactSensitiveTokens(value);
                 value = Regex.Replace(value, @"(?i)(?:\b(?:serial(?:[_ -]?number)?|s/n|sn|physical[_ -]?id|process[_ -]?id|(?<!VID:)pid|instance[_ -]?(?:id|time)|endpoint[_ -]?(?:id|name))\b|序列号|进程号)(?:\s*[:=#：]\s*|\s+)(?:""[^""]*""|'[^']*'|[^\s]+)", "[private]", RegexOptions.None, RedactRegexTimeout);
                 value = Regex.Replace(value, @"(?i)\bdevice-[a-f0-9]{24}\b|\b[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}\b|\b(?:[0-9a-f]{2}[:-]){5}[0-9a-f]{2}\b|\b\d{4}-\d{2}-\d{2}T\S+", "[device]", RegexOptions.None, RedactRegexTimeout);
             } catch (RegexMatchTimeoutException) {

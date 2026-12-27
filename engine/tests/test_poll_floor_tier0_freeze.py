@@ -770,6 +770,118 @@ class RawProviderFreezeTests(unittest.TestCase):
             self.assertEqual(port.write(b"\x00" * N.FRAME_BYTES), 0)
         self.assertEqual(writes, [])
 
+    def test_4_sony_inzone_h9_opens_no_port_and_writes_nothing(self):
+        from providers import sony_inzone_h9 as S
+        calls = []
+        fake_k32 = type("K", (), {"__getattr__": lambda self, name: calls.append(name) or (lambda *a, **k: 0)})()
+        with self._frozen(), patch.object(S.sys, "platform", "win32"), \
+                patch.object(S.ctypes, "WinDLL", lambda *a, **k: calls.append("WinDLL") or fake_k32, create=True):
+            self.assertEqual(S._win32_query_port("COM8"), ("frozen", None))
+        self.assertEqual(calls, [])
+
+    def test_4_saitek_rat9_issues_no_ioctl_or_recheck(self):
+        from providers import saitek_rat9 as R
+        calls = []
+        fake_k32 = type("K", (), {"__getattr__": lambda self, name: (lambda *a, **k: calls.append(name) or 1)})()
+        with self._frozen(), patch.object(R, "_get_kernel32", lambda: fake_k32):
+            self.assertIsNone(R._read_raw_value(r"\\?\hid#fake_saitek"))
+        self.assertEqual(calls, [])
+        reads = []
+        with patch.object(HG, "fullscreen_io_frozen", side_effect=[False, True]):
+            self.assertEqual(R._read_battery_with_debounce("p", lambda _p: reads.append(1) or 0, lambda _s: None), ("error", None))
+        self.assertEqual(reads, [1])
+
+    def test_4_standardhid_opens_no_handle_while_frozen(self):
+        import standardhid as SH
+        calls = []
+        fake_dll = type("D", (), {"__getattr__": lambda self, name: (lambda *a, **k: calls.append(name) or 1)})()
+        provider = SH.StandardHidProvider()
+        with self._frozen(), patch.object(SH.os, "name", "nt"), \
+                patch.object(SH.c, "WinDLL", lambda *a, **k: calls.append("WinDLL") or fake_dll, create=True):
+            self.assertEqual(provider.poll(), [])
+        self.assertEqual(calls, [])
+
+    def test_5_freeze_generation_self_heals_dropped_unfreeze_and_rejects_stale(self):
+        import queue as _q
+
+        engine = _manager()
+        self.addCleanup(engine.close)
+        engine.set_fullscreen_freeze(True, 1)
+        seen = []
+        orig_poll = engine.poll
+
+        def record_poll(**kwargs):
+            seen.append((engine.fullscreen.frozen, engine.fullscreen.generation, kwargs.get("request_id")))
+            return {"schema": 2, "requestId": kwargs["request_id"], "devices": [], "errors": []}
+
+        feed = _q.Queue()
+        for line in (
+            '{"command":"poll","requestId":1,"generation":1,"fullscreenFrozen":false,"freezeGeneration":0}\n',
+            '{"command":"poll","requestId":2,"generation":1,"manualRead":true,"fullscreenFrozen":false,"freezeGeneration":2}\n',
+            '{"command":"poll","requestId":3,"generation":1,"fullscreenFrozen":false,"freezeGeneration":2}\n',
+            '{"command":"exit"}\n',
+        ):
+            feed.put(line)
+        feed.put(None)
+
+        def stream():
+            while True:
+                item = feed.get()
+                if item is None:
+                    return
+                yield item
+
+        out = io.StringIO()
+        with patch.object(server, "BatteryEngine", lambda **_k: engine), \
+                patch.object(server, "load_pack", lambda _p: None), \
+                patch.object(sys, "argv", ["server.py", "--bluetooth-watch", "off"]), \
+                patch.object(server, "stdin_lines", lambda *_a: stream()), \
+                patch.object(engine, "poll", record_poll), \
+                patch.object(sys, "stdout", out):
+            server.main()
+        # Verify separately with synchronous single-line feeding so pump doesn't coalesce ahead.
+        engine2 = _manager()
+        self.addCleanup(engine2.close)
+        engine2.set_fullscreen_freeze(True, 1)
+        # Stale generation 0 cannot thaw generation 1.
+        self.assertFalse(engine2.set_fullscreen_freeze(False, 0))
+        self.assertTrue(engine2.io_frozen(False, manual=False))
+        # Newer generation 2 on a subsequent regular poll self-heals a dropped unfreeze.
+        self.assertTrue(engine2.set_fullscreen_freeze(False, 2))
+        self.assertFalse(engine2.io_frozen(False, manual=False))
+        # Pump ignores manualRead even if it carries a newer freezeGeneration.
+        engine3 = _manager()
+        self.addCleanup(engine3.close)
+        engine3.set_fullscreen_freeze(True, 5)
+        with patch.object(server, "BatteryEngine", lambda **_k: engine3), \
+                patch.object(server, "load_pack", lambda _p: None), \
+                patch.object(sys, "argv", ["server.py", "--bluetooth-watch", "off"]), \
+                patch.object(server, "stdin_lines", lambda *_a: iter([
+                    '{"command":"poll","requestId":1,"generation":1,"manualRead":true,"fullscreenFrozen":false,"freezeGeneration":6}\n',
+                    '{"command":"exit"}\n',
+                ])), \
+                patch.object(engine3, "poll", lambda **kw: {"schema": 2, "requestId": kw["request_id"]}), \
+                patch.object(sys, "stdout", io.StringIO()):
+            server.main()
+        self.assertEqual((engine3.fullscreen.frozen, engine3.fullscreen.generation), (True, 5))
+        # Pump applies valid non-manual freezeGeneration immediately.
+        engine4 = _manager()
+        self.addCleanup(engine4.close)
+        engine4.set_fullscreen_freeze(True, 5)
+        with patch.object(server, "BatteryEngine", lambda **_k: engine4), \
+                patch.object(server, "load_pack", lambda _p: None), \
+                patch.object(sys, "argv", ["server.py", "--bluetooth-watch", "off"]), \
+                patch.object(server, "stdin_lines", lambda *_a: iter([
+                    '{"command":"poll","requestId":1,"generation":1,"fullscreenFrozen":false,"freezeGeneration":6}\n',
+                    '{"command":"exit"}\n',
+                ])), \
+                patch.object(engine4, "poll", lambda **kw: {"schema": 2, "requestId": kw["request_id"]}), \
+                patch.object(sys, "stdout", io.StringIO()):
+            server.main()
+        self.assertEqual((engine4.fullscreen.frozen, engine4.fullscreen.generation), (False, 6))
+        self.assertIsNotNone(orig_poll)
+        self.assertEqual(len(seen), 3)
+
 
 if __name__ == "__main__":
     unittest.main()

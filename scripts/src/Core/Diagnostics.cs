@@ -213,6 +213,7 @@ namespace AtkBattery {
         static string ClampMessage(string value,int maxLen){if(String.IsNullOrEmpty(value)||value.Length<=maxLen)return value??"";int cut=maxLen;if(cut>0&&Char.IsHighSurrogate(value[cut-1]))cut--;return value.Substring(0,cut);}
         internal static string Clean(string value){
             value=Regex.Replace(value??"",@"(?i)(?:[a-z]:\\|\\\\\?\\)[^\r\n ]+","[path]");
+            value=AdaptationEvidence.RedactSensitiveTokens(value);
             value=Regex.Replace(value,@"(?i)\b(?:[0-9a-f]{2}[:-]){5}[0-9a-f]{2}\b","[device]");
             var sb=new StringBuilder(value.Length);
             for(int i=0;i<value.Length;i++){
