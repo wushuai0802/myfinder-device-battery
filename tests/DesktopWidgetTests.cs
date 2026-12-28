@@ -1133,6 +1133,7 @@ static class DesktopWidgetTests {
         Run("SkinPluginLauncher local path and reparse point security guards", SkinPluginLauncherSecurityGuards);
         Run("DesktopWidget threading, coalesced refresh, drag cancel, and failed save rollback guards", DesktopWidgetThreadingDragAndSaveGuards);
         Run("Showcase devices excluded from desktop widget, tray candidates and merge list", ShowcaseIsolationFromDesktopWidgetAndMerge);
+        Run("RC8-C studio shell toggle, context menu, and rendering", StudioShellToggleMenuAndRendering);
         Run("rendered widget showcase PNG", RenderWidgetShowcase);
 
         Console.WriteLine(checks + " checks, " + failures + " failed groups");
@@ -1420,6 +1421,151 @@ static class DesktopWidgetTests {
                 owner.ExitThread();
             }
         } finally {
+            DeviceSettings.UseTransientConfiguration(prevBindings);
+        }
+    }
+
+    static bool WidgetBitmapsDiffer(Bitmap a, Bitmap b) {
+        if (a.Width != b.Width || a.Height != b.Height) return true;
+        for (int y = 0; y < a.Height; y++) {
+            for (int x = 0; x < a.Width; x++) {
+                if (a.GetPixel(x, y).ToArgb() != b.GetPixel(x, y).ToArgb()) return true;
+            }
+        }
+        return false;
+    }
+
+    static string SignWidgetSupporterToken(System.Security.Cryptography.RSACryptoServiceProvider rsa, string tier) {
+        string json = "{\"v\":1,\"app\":\"myfinder-device-battery\",\"nick\":\"RC8CWidget\",\"badge\":\"star\",\"tier\":\"" + tier + "\",\"issued\":\"2026-12-28\",\"key_id\":\"primary\"}";
+        byte[] payload = System.Text.Encoding.UTF8.GetBytes(json);
+        byte[] sig = rsa.SignData(payload, System.Security.Cryptography.CryptoConfig.MapNameToOID("SHA256"));
+        string p = Convert.ToBase64String(payload).TrimEnd('=').Replace('+', '-').Replace('/', '_');
+        string s = Convert.ToBase64String(sig).TrimEnd('=').Replace('+', '-').Replace('/', '_');
+        return SupporterBadgeVerifier.TokenPrefix + p + "." + s;
+    }
+
+    static void StudioShellToggleMenuAndRendering() {
+        var prevBindings = DeviceSettings.Current;
+        var prevPub = SupporterBadgeVerifier.PublicKeyOverride;
+        var prevHc = VisualDesign.HighContrastOverride;
+        try {
+            VisualDesign.HighContrastOverride = false;
+            string path = Path.Combine(output, "widget-studio-shell.json");
+            File.WriteAllText(path, "{\"SchemaVersion\":1,\"DesktopWidget\":{\"Enabled\":true,\"Style\":\"capsule\"}}");
+            var legacy = DeviceSettings.LoadBindings(path);
+            Check(legacy.DesktopWidget.UseStudioShell && !legacy.DesktopWidget.DisableStudioShell,
+                "legacy DesktopWidget JSON defaults UseStudioShell=true");
+            legacy.DesktopWidget.UseStudioShell = false;
+            DeviceSettings.SaveBindings(path, legacy);
+            var reloaded = DeviceSettings.LoadBindings(path);
+            Check(!reloaded.DesktopWidget.UseStudioShell && reloaded.DesktopWidget.DisableStudioShell,
+                "DesktopWidget DisableStudioShell survives save/load");
+
+            var entries = new List<DesktopWidgetEntry> {
+                new DesktopWidgetEntry { Id = "m1", Name = "ATK", Kind = "mouse", Percent = 82, Fresh = true, Charging = false }
+            };
+            var lightWall = BackdropColorSampler.FromSolidColor(Color.FromArgb(228, 236, 246));
+
+            // 1. Free user context menu disables studio shell toggle
+            var freePref = new AudioBindings { Theme = "light", ReducedMotion = true, RememberReadings = false };
+            freePref.DesktopWidget.Enabled = true;
+            freePref.DesktopWidget.FullscreenPolicy = "ignore";
+            DeviceSettings.UseTransientConfiguration(freePref);
+            using (var freeOwner = new TrayContext(false, delegate(bool b) { return new MouseSnapshot(); }, delegate(int s) { return null; },
+                null, null, false, null, null, null, delegate { return false; },
+                null, null, null, null, delegate(AudioBindings s) { DeviceSettings.UseTransientConfiguration(s); }))
+            using (var freeForm = new DesktopWidgetForm(freeOwner)) {
+                var menu = (ContextMenuStrip)Field(freeForm, "menu");
+                typeof(ContextMenuStrip).GetMethod("OnOpening", Private).Invoke(menu, new object[] { new System.ComponentModel.CancelEventArgs() });
+                ToolStripMenuItem item = null;
+                foreach (ToolStripItem ti in menu.Items) if (ti.Name == "WidgetMenuStudioShell") item = ti as ToolStripMenuItem;
+                Check(item != null && !item.Enabled && !item.Checked, "free widget context menu disables WidgetMenuStudioShell");
+                freeOwner.ExitThread();
+            }
+
+            // 2. Paid user: rendering differences across capsule/rings/strip, transparent fallback, menu toggle, Control Center toggle
+            using (var rsa = new System.Security.Cryptography.RSACryptoServiceProvider(2048)) {
+                rsa.PersistKeyInCsp = false;
+                SupporterBadgeVerifier.PublicKeyOverride = rsa.ToXmlString(false);
+                string token = SignWidgetSupporterToken(rsa, "founder");
+                var paidPref = new AudioBindings { Theme = "light", ThemeStyle = "nordic", ReducedMotion = true, RememberReadings = false, SupporterToken = token };
+                paidPref.DesktopWidget.Enabled = true;
+                paidPref.DesktopWidget.FullscreenPolicy = "ignore";
+                paidPref.DesktopWidget.SurfaceMode = "auto_blend";
+                paidPref.DesktopWidget.BackgroundOpacityPercent = 86;
+                paidPref.DesktopWidget.UseStudioShell = true;
+                DeviceSettings.UseTransientConfiguration(paidPref);
+
+                var pal = ThemePalette.For("nordic", false);
+                foreach (string style in DesktopWidgetGeometry.StyleKeys) {
+                    var cfgOn = paidPref.DesktopWidget.Clone();
+                    cfgOn.Style = style;
+                    cfgOn.UseStudioShell = true;
+                    var cfgOff = cfgOn.Clone();
+                    cfgOff.UseStudioShell = false;
+                    var sz = DesktopWidgetGeometry.CollapsedLogicalSize(style, entries.Count, false, "none", false);
+                    using (var bmpOn = LayeredSurface.RenderToBitmap(sz, 1f, delegate(Graphics g, SizeF s) {
+                        DesktopWidgetRenderer.Paint(g, s, entries, pal, false, cfgOn, false, false, false, null, DesktopWidgetExpandedHit.Empty, false, lightWall, "neutral");
+                    }))
+                    using (var bmpOff = LayeredSurface.RenderToBitmap(sz, 1f, delegate(Graphics g, SizeF s) {
+                        DesktopWidgetRenderer.Paint(g, s, entries, pal, false, cfgOff, false, false, false, null, DesktopWidgetExpandedHit.Empty, false, lightWall, "neutral");
+                    })) {
+                        Check(WidgetBitmapsDiffer(bmpOn, bmpOff), "DesktopWidget " + style + " renders studio shell distinctly from auto_blend");
+                    }
+                }
+
+                // Transparent mode yields cleanly without throwing
+                var cfgTrans = paidPref.DesktopWidget.Clone();
+                cfgTrans.SurfaceMode = "transparent";
+                cfgTrans.BackgroundOpacityPercent = 0;
+                var capSz = DesktopWidgetGeometry.CollapsedLogicalSize("capsule", entries.Count, false, "none", false);
+                using (var bmpTrans = LayeredSurface.RenderToBitmap(capSz, 1f, delegate(Graphics g, SizeF s) {
+                    DesktopWidgetRenderer.Paint(g, s, entries, pal, false, cfgTrans, false, false, false, null, DesktopWidgetExpandedHit.Empty, false, lightWall, "neutral");
+                })) {
+                    Check(bmpTrans.Width == capSz.Width && bmpTrans.Height == capSz.Height, "transparent mode renders cleanly when studio shell is enabled");
+                }
+
+                using (var owner = new TrayContext(false, delegate(bool b) { return new MouseSnapshot(); }, delegate(int s) { return null; },
+                    null, null, false, null, null, null, delegate { return false; },
+                    null, null, null, null, delegate(AudioBindings s) { DeviceSettings.UseTransientConfiguration(s); })) {
+                    try {
+                        using (var widgetForm = new DesktopWidgetForm(owner)) {
+                            var menu = (ContextMenuStrip)Field(widgetForm, "menu");
+                            typeof(ContextMenuStrip).GetMethod("OnOpening", Private).Invoke(menu, new object[] { new System.ComponentModel.CancelEventArgs() });
+                            ToolStripMenuItem item = null;
+                            foreach (ToolStripItem ti in menu.Items) if (ti.Name == "WidgetMenuStudioShell") item = ti as ToolStripMenuItem;
+                            Check(item != null && item.Enabled && item.Checked, "paid widget context menu enables and checks WidgetMenuStudioShell");
+                            item.PerformClick();
+                            Check(!DeviceSettings.Current.DesktopWidget.UseStudioShell && DeviceSettings.Current.DesktopWidget.DisableStudioShell,
+                                "clicking WidgetMenuStudioShell persists DisableStudioShell=true");
+
+                            // Control Center Placement widget tab toggle restores UseStudioShell
+                            using (var cc = new ControlCenterForm(owner, ControlCenterPage.Placement, delegate { }, delegate { })) {
+                                cc.Opacity = 0;
+                                cc.Show();
+                                Application.DoEvents();
+                                typeof(ControlCenterForm).GetField("selectedPlacementCard", Private).SetValue(cc, 1);
+                                typeof(ControlCenterForm).GetMethod("RebuildCurrentPage", Private).Invoke(cc, new object[] { false });
+                                Application.DoEvents();
+                                var found = cc.Controls.Find("WidgetStudioShellToggle", true);
+                                Check(found.Length == 1, "Placement widget tab exposes WidgetStudioShellToggle");
+                                var toggle = (ControlCenterToggle)found[0];
+                                Check(!toggle.Checked, "WidgetStudioShellToggle reflects DisableStudioShell=true");
+                                typeof(ControlCenterToggle).GetMethod("Flip", Private).Invoke(toggle, null);
+                                Application.DoEvents();
+                                Check(DeviceSettings.Current.DesktopWidget.UseStudioShell && !DeviceSettings.Current.DesktopWidget.DisableStudioShell,
+                                    "flipping WidgetStudioShellToggle restores UseStudioShell=true");
+                                cc.Close();
+                            }
+                        }
+                    } finally {
+                        owner.ExitThread();
+                    }
+                }
+            }
+        } finally {
+            VisualDesign.HighContrastOverride = prevHc;
+            SupporterBadgeVerifier.PublicKeyOverride = prevPub;
             DeviceSettings.UseTransientConfiguration(prevBindings);
         }
     }

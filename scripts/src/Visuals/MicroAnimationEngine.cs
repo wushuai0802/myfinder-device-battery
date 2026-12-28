@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Drawing;
 using System.Drawing.Drawing2D;
+using MyFinder.SharedUi;
 
 namespace AtkBatteryTray {
     internal enum MicroAnimEventType {
@@ -855,6 +856,24 @@ namespace AtkBatteryTray {
             }
         }
 
+        static void DrawStackedTwsBudRow(Graphics g, string text, bool charging, RectangleF rowRect, Color textColor, Color boltColor) {
+            if (!charging) {
+                CompactRenderer.DrawLabel(g, text, rowRect, 9.2f, true, textColor, StringAlignment.Center, StringTrimming.None);
+                return;
+            }
+            const float boltSize = 8.5f;
+            const float gap = 1.5f;
+            float measuredTextW = CompactRenderer.MeasureSingleLineWidth(g, text, 9.2f, true);
+            float maxTextW = Math.Max(14f, rowRect.Width - boltSize - gap);
+            float textW = Math.Min(maxTextW, measuredTextW + 2f);
+            float totalW = textW + gap + boltSize;
+            float startX = rowRect.X + Math.Max(0f, (rowRect.Width - totalW) / 2f);
+            CompactRenderer.DrawLabel(g, text, new RectangleF(startX, rowRect.Y, textW, rowRect.Height), 9.2f, true, textColor, StringAlignment.Near, StringTrimming.None);
+            float boltX = startX + textW + gap;
+            float boltY = rowRect.Y + (rowRect.Height - boltSize) / 2f;
+            VectorIconRegistry.Draw(g, "bolt", new RectangleF(boltX, boltY, boltSize, boltSize), boltColor, IconRenderMode.Outline);
+        }
+
         internal void PaintHorizontalTaskbarPill(
             Graphics g,
             RectangleF bounds,
@@ -871,7 +890,8 @@ namespace AtkBatteryTray {
             string customTextHex = null,
             string layoutMode = "standard",
             string earbudsMode = "inline",
-            string offlineDisplayMode = "sleep_label") {
+            string offlineDisplayMode = "sleep_label",
+            bool? useStudioShell = null) {
             if (g == null || !MicroAnimationEngine.IsFinite(bounds.X) || !MicroAnimationEngine.IsFinite(bounds.Y)
                 || !MicroAnimationEngine.IsFinite(bounds.Width) || !MicroAnimationEngine.IsFinite(bounds.Height)
                 || bounds.Width <= 0f || bounds.Height <= 0f) return;
@@ -887,8 +907,9 @@ namespace AtkBatteryTray {
             bool allowSupporterPulse = effVisualMode != VisualTactilePolicy.ModeMinimal && VisualTactilePolicy.CanUseChargingPulse(curBadge, true);
             bool allowFounderFireworks = effVisualMode == VisualTactilePolicy.ModeVivid && VisualTactilePolicy.CanUseFounderFullChargeFireworks(curBadge, true);
             SurfaceBlendColors blend = BackdropColorSampler.ComputeBlendedPlate(backdrop, surfaceMode, opacityPercent, VisualDesign.HighContrast, customBgHex);
+            bool effStudioShell = useStudioShell.HasValue ? useStudioShell.Value : (curPref == null || curPref.TaskbarOverlay == null || curPref.TaskbarOverlay.UseStudioShell);
             bool shell = UiV2Assets.Shared.TryDrawShell(g, bounds, s == "ring" ? "rings" : "bar",
-                false, curBadge, surfaceMode, opacityPercent, customBgHex, customTextHex);
+                false, curBadge, surfaceMode, opacityPercent, customBgHex, customTextHex, effStudioShell);
             bool darkInk = !shell && blend.DarkInk;
             var pal = MicroAnimPalette.For(!darkInk);
             Color chInk = MicroAnimationEngine.ChargeInk(pal, semMode, !darkInk);
@@ -1030,8 +1051,8 @@ namespace AtkBatteryTray {
                             string lTxt = "L" + (buds.Left.HasValue ? buds.Left.Value.ToString() : "—");
                             string rTxt = "R" + (buds.Right.HasValue ? buds.Right.Value.ToString() : "—");
                             if (ebMode == "stacked") {
-                                CompactRenderer.DrawLabel(g, lTxt + (buds.LeftCharging ? "⚡" : ""), new RectangleF(tx, topY + 1.5f, tw, 12.5f), 9.2f, true, MicroAnimationEngine.WithAlpha(leftCol, slotAlpha), StringAlignment.Center);
-                                CompactRenderer.DrawLabel(g, rTxt + (buds.RightCharging ? "⚡" : ""), new RectangleF(tx, topY + 13.5f, tw, 12.5f), 9.2f, true, MicroAnimationEngine.WithAlpha(rightCol, slotAlpha), StringAlignment.Center);
+                                DrawStackedTwsBudRow(g, lTxt, buds.LeftCharging, new RectangleF(tx, topY + 1.5f, tw, 12.5f), MicroAnimationEngine.WithAlpha(leftCol, slotAlpha), MicroAnimationEngine.WithAlpha(chInk, slotAlpha));
+                                DrawStackedTwsBudRow(g, rTxt, buds.RightCharging, new RectangleF(tx, topY + 13.5f, tw, 12.5f), MicroAnimationEngine.WithAlpha(rightCol, slotAlpha), MicroAnimationEngine.WithAlpha(chInk, slotAlpha));
                             } else {
                                 float halfW = tw / 2f;
                                 if (buds.LeftCharging) {

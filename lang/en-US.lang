@@ -1169,3 +1169,8 @@ devices.verification.title = Verification
 devices.verification.desc = Real-hardware verification level for this device's battery protocol
 tray.details_title = Device Battery & Audio Control
 tray.updated_notice = Updated to {0}
+
+# RC8-C: studio hardware shell toggle
+placement.studio_shell.title = Studio Hardware Shell
+placement.studio_shell.desc = On by default for Supporter tiers and above; turn off to return to solid or auto-blend styling (automatically yields to transparent mode or custom colors)
+placement.studio_shell.menu_supporter_only = Studio Hardware Shell (Supporters only)

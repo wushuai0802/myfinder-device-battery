@@ -11,10 +11,18 @@ namespace AtkBatteryTray {
     // One bounded cache for the UI thread and off-screen poster exports. Keep the lock through
     // painting so an LRU eviction cannot dispose an image still in use by the other renderer.
     internal sealed class UiV2Assets : IDisposable {
-        internal static readonly UiV2Assets Shared = new UiV2Assets(AppDomain.CurrentDomain.BaseDirectory);
+        internal static readonly UiV2Assets Shared = new UiV2Assets(ResolveSharedBaseDirectory());
         readonly ShellAssetCache cache = new ShellAssetCache(24, 6 * 1024 * 1024);
         readonly HashSet<string> missing = new HashSet<string>(StringComparer.Ordinal);
         readonly string directory;
+
+        static string ResolveSharedBaseDirectory() {
+            string baseDir = AppDomain.CurrentDomain.BaseDirectory;
+#if MYFINDER_TESTS
+            if (FindDirectory(baseDir) == null) return Directory.GetCurrentDirectory();
+#endif
+            return baseDir;
+        }
 
         static UiV2Assets() {
             AppDomain.CurrentDomain.ProcessExit += delegate { Shared.Dispose(); };
@@ -78,20 +86,53 @@ namespace AtkBatteryTray {
         }
 
         internal bool TryDraw(Graphics g, string stem, RectangleF bounds) {
-            return Draw(g, stem, bounds, false, false);
+            return Draw(g, stem, bounds, false, false, 100);
         }
 
         internal bool TryDrawShell(Graphics g, RectangleF bounds, string shape, bool vertical, SupporterBadgeInfo badge,
-            string surface, int opacity, string customBackground, string customText) {
-            if (VisualDesign.HighContrast || opacity != 100 || surface != "card" ||
+            string surface, int opacity, string customBackground, string customText, bool useStudioShell = true) {
+            if (VisualDesign.HighContrast || !useStudioShell || opacity <= 0 ||
+                String.Equals(surface, "transparent", StringComparison.OrdinalIgnoreCase) ||
                 !String.IsNullOrEmpty(customBackground) || !String.IsNullOrEmpty(customText)) return false;
             string material = ShellMaterial(badge);
             if (material == null) return false;
-            return Draw(g, "p1-" + shape + "-" + material + "-2x", bounds, true, vertical);
+            return Draw(g, "p1-" + shape + "-" + material + "-2x", bounds, true, vertical, opacity);
         }
 
-        bool Draw(Graphics g, string stem, RectangleF bounds, bool shell, bool vertical) {
-            if (directory == null || g == null || VisualDesign.HighContrast || bounds.Width < 1f || bounds.Height < 1f) return false;
+        static void DrawThreeSliceWithOpacity(Graphics g, Image image, Rectangle dest, ThreeSliceSpec spec, float alpha) {
+            if (g == null || image == null || dest.Width <= 0 || dest.Height <= 0 || alpha <= 0f) return;
+            int srcW = image.Width;
+            int srcH = image.Height;
+            int left = Math.Max(0, Math.Min(spec.LeftCap, srcW));
+            int right = Math.Max(0, Math.Min(spec.RightCap, srcW - left));
+            ThreeSlicePainter.Layout layout = ThreeSlicePainter.ComputeLayout(new Size(srcW, srcH), spec, dest);
+            Rectangle midSrc = new Rectangle(left, 0, Math.Max(1, srcW - left - right), srcH);
+            if (midSrc.Right > srcW) midSrc = new Rectangle(Math.Max(0, srcW - 1), 0, 1, srcH);
+
+            g.InterpolationMode = InterpolationMode.HighQualityBicubic;
+            g.PixelOffsetMode = PixelOffsetMode.HighQuality;
+            g.CompositingMode = CompositingMode.SourceOver;
+            g.CompositingQuality = CompositingQuality.HighQuality;
+            var matrix = new ColorMatrix();
+            matrix.Matrix33 = alpha;
+            using (var attrs = new ImageAttributes()) {
+                attrs.SetWrapMode(WrapMode.TileFlipXY);
+                attrs.SetColorMatrix(matrix, ColorMatrixFlag.Default, ColorAdjustType.Bitmap);
+                if (layout.MidDest.Width > 0) {
+                    g.DrawImage(image, layout.MidDest, midSrc.X, midSrc.Y, midSrc.Width, midSrc.Height, GraphicsUnit.Pixel, attrs);
+                }
+                if (layout.LeftDest.Width > 0 && left > 0) {
+                    g.DrawImage(image, layout.LeftDest, 0, 0, left, srcH, GraphicsUnit.Pixel, attrs);
+                }
+                if (layout.RightDest.Width > 0 && right > 0) {
+                    g.DrawImage(image, layout.RightDest, srcW - right, 0, right, srcH, GraphicsUnit.Pixel, attrs);
+                }
+            }
+        }
+
+        bool Draw(Graphics g, string stem, RectangleF bounds, bool shell, bool vertical, int opacity = 100) {
+            int clampedOpacity = Math.Max(0, Math.Min(100, opacity));
+            if (directory == null || g == null || VisualDesign.HighContrast || clampedOpacity <= 0 || bounds.Width < 1f || bounds.Height < 1f) return false;
             lock (cache) {
                 try {
                     Image image = Load(stem, shell);
@@ -105,11 +146,31 @@ namespace AtkBatteryTray {
                                 bounds = new RectangleF(0, 0, bounds.Height, bounds.Width);
                             }
                             int cap = Math.Min(image.Width / 3, (int)Math.Round(image.Height * 0.55));
-                            ThreeSlicePainter.Draw(g, image, Rectangle.Round(bounds), new ThreeSliceSpec(cap, cap));
+                            var spec = new ThreeSliceSpec(cap, cap);
+                            Rectangle dest = Rectangle.Round(bounds);
+                            if (clampedOpacity < 100) {
+                                DrawThreeSliceWithOpacity(g, image, dest, spec, clampedOpacity / 100f);
+                            } else {
+                                ThreeSlicePainter.Draw(g, image, dest, spec);
+                            }
                         } else {
                             g.InterpolationMode = InterpolationMode.HighQualityBicubic;
                             g.PixelOffsetMode = PixelOffsetMode.HighQuality;
-                            g.DrawImage(image, bounds);
+                            if (clampedOpacity < 100) {
+                                var matrix = new ColorMatrix();
+                                matrix.Matrix33 = clampedOpacity / 100f;
+                                using (var attrs = new ImageAttributes()) {
+                                    attrs.SetColorMatrix(matrix, ColorMatrixFlag.Default, ColorAdjustType.Bitmap);
+                                    PointF[] destPts = {
+                                        new PointF(bounds.Left, bounds.Top),
+                                        new PointF(bounds.Right, bounds.Top),
+                                        new PointF(bounds.Left, bounds.Bottom)
+                                    };
+                                    g.DrawImage(image, destPts, new RectangleF(0f, 0f, image.Width, image.Height), GraphicsUnit.Pixel, attrs);
+                                }
+                            } else {
+                                g.DrawImage(image, bounds);
+                            }
                         }
                         return true;
                     } finally { g.Restore(state); }

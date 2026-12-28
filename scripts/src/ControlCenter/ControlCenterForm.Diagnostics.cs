@@ -8,6 +8,7 @@ using System.Runtime.InteropServices;
 using System.Text;
 using System.Windows.Forms;
 using AtkBattery;
+using MyFinder.SharedUi;
 
 namespace AtkBatteryTray {
     internal sealed partial class ControlCenterForm : Form {
@@ -799,15 +800,16 @@ namespace AtkBatteryTray {
             Color coffeeAccent = VisualDesign.HighContrast ? palette.Accent : (dark ? Color.FromArgb(245, 166, 62) : Color.FromArgb(196, 104, 16));
             Color founderAccent = VisualDesign.HighContrast ? palette.Accent : (dark ? Color.FromArgb(245, 196, 81) : Color.FromArgb(186, 126, 16));
 
-            Func<string, string, string, string, string, Color, Color, Color, int, Control> makeTierBox = delegate(string name, string titleText, string amountTag, string extraTag, string descText, Color accent, Color bg, Color border, int bottomGap) {
+            Func<string, string, string, string, string, string, string, Color, Color, Color, int, Control> makeTierBox = delegate(string name, string tierKey, string fallbackIconId, string titleText, string amountTag, string extraTag, string descText, Color accent, Color bg, Color border, int bottomGap) {
                 bool isMetallicTier = accent != Color.Empty;
                 var box = new BufferedPanel {
                     Name = name,
                     Dock = DockStyle.Fill,
                     AutoSize = true,
                     AutoSizeMode = AutoSizeMode.GrowAndShrink,
+                    MinimumSize = new Size(0, S(38)),
                     BackColor = bg,
-                    Padding = Sp(11, 5, 11, 5),
+                    Padding = Sp(45, 5, 11, 5),
                     Margin = new Padding(0, 0, 0, S(bottomGap))
                 };
                 box.Paint += delegate(object sender, PaintEventArgs e) {
@@ -860,6 +862,13 @@ namespace AtkBatteryTray {
                                     using (var pen = new Pen(borderBrush, 1f)) g.DrawPath(pen, p);
                                 }
                             }
+                        }
+                        float badgeSize = 26f;
+                        float badgeY = Math.Max(5f, (lh - badgeSize) / 2f);
+                        var iconRect = new RectangleF(10f, badgeY, badgeSize, badgeSize);
+                        if (!UiV2Assets.Shared.TryDraw(g, "b1-titanium-18-" + tierKey + "-2x", iconRect)) {
+                            Color fallbackColor = VisualDesign.HighContrast ? SystemColors.WindowText : (isMetallicTier ? accent : palette.Foreground);
+                            VectorIconRegistry.Draw(g, fallbackIconId, RectangleF.Inflate(iconRect, -3f, -3f), fallbackColor, VisualDesign.HighContrast ? IconRenderMode.Outline : IconRenderMode.Duotone);
                         }
                     } finally { g.Restore(st); }
                 };
@@ -982,7 +991,7 @@ namespace AtkBatteryTray {
                     BackColor = bg,
                     UseMnemonic = false,
                     AutoSize = true,
-                    MaximumSize = new Size(availTierW, 0),
+                    MaximumSize = new Size(Math.Max(S(160), availTierW - S(40)), 0),
                     Margin = Padding.Empty
                 };
                 bool updatingBodyW = false;
@@ -1008,6 +1017,8 @@ namespace AtkBatteryTray {
 
             var freeBox = makeTierBox(
                 "SupportPerksFree",
+                "free",
+                "check-circle",
                 "✓ 永久免费核心功能",
                 "¥0",
                 "",
@@ -1030,6 +1041,8 @@ namespace AtkBatteryTray {
 
             supWrap.Controls.Add(makeTierBox(
                 "SupportTierSupporter",
+                "supporter",
+                "battery-ok",
                 "支持者",
                 "¥1 / ¥5 / ¥6.60",
                 "最多绑定 3 台设备",
@@ -1041,6 +1054,8 @@ namespace AtkBatteryTray {
 
             supWrap.Controls.Add(makeTierBox(
                 "SupportTierCoffee",
+                "coffee_tier",
+                "bolt",
                 "咖啡支持者（推荐）",
                 "¥9.90",
                 "最多绑定 3 台设备",
@@ -1052,6 +1067,8 @@ namespace AtkBatteryTray {
 
             supWrap.Controls.Add(makeTierBox(
                 "SupportTierFounder",
+                "founder",
+                "sun",
                 Localization.T("support.tier.founder.title", "核心赞助者（曜金顶配）"),
                 "¥19.90 / ¥50",
                 "最多绑定 5 台设备",

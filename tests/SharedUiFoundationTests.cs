@@ -6,6 +6,8 @@ using System.Drawing.Imaging;
 using System.IO;
 using System.Runtime.InteropServices;
 using System.Windows.Forms;
+using AtkBattery;
+using AtkBatteryTray;
 using MyFinder.SharedUi;
 
 // Standalone tests for scripts/src/Shared (v2.3 shared zero-DLL UI foundation).
@@ -52,6 +54,7 @@ internal static class SharedUiFoundationTests {
         sections.Add(new KeyValuePair<string, Action>("NoActivateMenuHost", TestMenuHost));
         sections.Add(new KeyValuePair<string, Action>("MotionPolicy", TestMotionPolicy));
         sections.Add(new KeyValuePair<string, Action>("UiV2Assets", TestAssets));
+        sections.Add(new KeyValuePair<string, Action>("StudioShellAndSettings", TestStudioShellAndSettings));
         foreach (KeyValuePair<string, Action> s in sections) {
             int before = passed + failed;
             try {
@@ -545,5 +548,84 @@ internal static class SharedUiFoundationTests {
         while ((idx = manifest.IndexOf("\"sourceSha256\"", idx, StringComparison.Ordinal)) >= 0) { listed++; idx++; }
         Check(listed == ExpectedUiV2Assets, "manifest lists 58 assets (" + listed + ")");
         Console.WriteLine("    ui-v2: " + primaryPng + " PNG-8 + " + jpgs.Length + " JPEG/alpha pairs, " + totalBytes + " B");
+    }
+
+    // ------------------------------------------------------------------ Studio shell + settings
+    static void TestStudioShellAndSettings() {
+        var bounds = new RectangleF(0, 0, 200, 36);
+        var prevHc = VisualDesign.HighContrastOverride;
+        string tempDir = Path.Combine(Path.GetTempPath(), "myfinder-shared-shell-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(tempDir);
+        try {
+            VisualDesign.HighContrastOverride = false;
+            using (var cache = new UiV2Assets(repoRoot))
+            using (var bmp = new Bitmap(216, 60, PixelFormat.Format32bppArgb))
+            using (var g = Graphics.FromImage(bmp)) {
+                string[] tiers = { "supporter", "coffee", "founder" };
+                foreach (string tier in tiers) {
+                    var badge = new SupporterBadgeInfo("test", "star", tier, tier, "2026-12-28");
+                    g.Clear(Color.Transparent);
+                    bool drawn = cache.TryDrawShell(g, bounds, "bar", false, badge, "auto_blend", 86, null, null);
+                    Check(drawn, "TryDrawShell allows auto_blend + opacity 86 for " + tier);
+                    Color center = bmp.GetPixel(100, 18);
+                    Check(center.A > 0 && center.A < 250, "TryDrawShell applies partial opacity for " + tier + " (A=" + center.A + ")");
+                    Check(bmp.GetPixel(210, 50).A == 0, "TryDrawShell stays inside bounds for " + tier);
+                    using (var matrix = g.Transform) Check(matrix.IsIdentity, "TryDrawShell restores transform for " + tier);
+
+                    Check(!cache.TryDrawShell(g, bounds, "bar", false, badge, "auto_blend", 86, null, null, false),
+                        "TryDrawShell respects useStudioShell=false for " + tier);
+                    Check(!cache.TryDrawShell(g, bounds, "bar", false, badge, "transparent", 86, null, null),
+                        "TryDrawShell yields to transparent mode for " + tier);
+                    Check(!cache.TryDrawShell(g, bounds, "bar", false, badge, "auto_blend", 0, null, null),
+                        "TryDrawShell yields to opacity 0 for " + tier);
+                    Check(!cache.TryDrawShell(g, bounds, "bar", false, badge, "auto_blend", 86, "#112233", null),
+                        "TryDrawShell yields to customBackground for " + tier);
+                    Check(!cache.TryDrawShell(g, bounds, "bar", false, badge, "auto_blend", 86, null, "#EEEEEE"),
+                        "TryDrawShell yields to customText for " + tier);
+                }
+                Check(!cache.TryDrawShell(g, bounds, "bar", false, null, "auto_blend", 86, null, null),
+                    "TryDrawShell returns false for free badge");
+
+                var paid = new SupporterBadgeInfo("test", "star", "founder", "founder", "2026-12-28");
+                VisualDesign.HighContrastOverride = true;
+                Check(!cache.TryDrawShell(g, bounds, "bar", false, paid, "auto_blend", 86, null, null),
+                    "TryDrawShell returns false in HighContrast");
+                VisualDesign.HighContrastOverride = false;
+            }
+
+            // Legacy JSON without DisableStudioShell defaults to UseStudioShell == true; false persists.
+            string cfgPath = Path.Combine(tempDir, "settings.json");
+            var defaults = new AudioBindings();
+            Check(defaults.DesktopWidget.UseStudioShell && !defaults.DesktopWidget.DisableStudioShell,
+                "DesktopWidgetSettings defaults to UseStudioShell=true");
+            Check(defaults.TaskbarOverlay.UseStudioShell && !defaults.TaskbarOverlay.DisableStudioShell,
+                "TaskbarOverlaySettings defaults to UseStudioShell=true");
+
+            File.WriteAllText(cfgPath, "{\"SchemaVersion\":1,\"DesktopWidget\":{\"Enabled\":true,\"Style\":\"capsule\"},\"TaskbarOverlay\":{\"Enabled\":true,\"MaxDevices\":2}}");
+            var legacyLoaded = DeviceSettings.LoadBindings(cfgPath);
+            Check(legacyLoaded.DesktopWidget.UseStudioShell && !legacyLoaded.DesktopWidget.DisableStudioShell,
+                "Legacy DesktopWidget JSON defaults UseStudioShell=true");
+            Check(legacyLoaded.TaskbarOverlay.UseStudioShell && !legacyLoaded.TaskbarOverlay.DisableStudioShell,
+                "Legacy TaskbarOverlay JSON defaults UseStudioShell=true");
+
+            legacyLoaded.DesktopWidget.UseStudioShell = false;
+            legacyLoaded.TaskbarOverlay.UseStudioShell = false;
+            Check(legacyLoaded.DesktopWidget.DisableStudioShell && legacyLoaded.TaskbarOverlay.DisableStudioShell,
+                "UseStudioShell setter updates DisableStudioShell");
+            var cloned = legacyLoaded.Clone();
+            Check(!cloned.DesktopWidget.UseStudioShell && cloned.DesktopWidget.DisableStudioShell
+                && !cloned.TaskbarOverlay.UseStudioShell && cloned.TaskbarOverlay.DisableStudioShell,
+                "Clone preserves DisableStudioShell");
+
+            DeviceSettings.SaveBindings(cfgPath, cloned);
+            var reloaded = DeviceSettings.LoadBindings(cfgPath);
+            Check(!reloaded.DesktopWidget.UseStudioShell && reloaded.DesktopWidget.DisableStudioShell,
+                "DesktopWidget DisableStudioShell persists across save/load");
+            Check(!reloaded.TaskbarOverlay.UseStudioShell && reloaded.TaskbarOverlay.DisableStudioShell,
+                "TaskbarOverlay DisableStudioShell persists across save/load");
+        } finally {
+            VisualDesign.HighContrastOverride = prevHc;
+            if (Directory.Exists(tempDir)) Directory.Delete(tempDir, true);
+        }
     }
 }

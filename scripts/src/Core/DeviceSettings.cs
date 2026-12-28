@@ -52,8 +52,10 @@ namespace AtkBattery {
         [DataMember(Order=16)] public string SurfaceMode = "auto_blend";
         [DataMember(Order=17, EmitDefaultValue=false)] public string CustomBackgroundColor;
         [DataMember(Order=18, EmitDefaultValue=false)] public string CustomTextColor;
+        [DataMember(Order=19, EmitDefaultValue=false)] public bool DisableStudioShell;
+        [IgnoreDataMember] internal bool UseStudioShell { get { return !DisableStudioShell; } set { DisableStudioShell = !value; } }
         [OnDeserializing] void Defaults(StreamingContext context) {
-            Style="capsule";DockEdge="none";AutoHideOnEdge=true;TopMost=true;FullscreenPolicy="hide";CompactOnMaximized=true;OpacityPercent=96;MaxDevices=3;AnchorXRatio=0.96;AnchorYRatio=0.08;HiddenStyle="handle";BackgroundOpacityPercent=100;TransparentTextTone="auto";SurfaceMode="auto_blend";
+            Style="capsule";DockEdge="none";AutoHideOnEdge=true;TopMost=true;FullscreenPolicy="hide";CompactOnMaximized=true;OpacityPercent=96;MaxDevices=3;AnchorXRatio=0.96;AnchorYRatio=0.08;HiddenStyle="handle";BackgroundOpacityPercent=100;TransparentTextTone="auto";SurfaceMode="auto_blend";DisableStudioShell=false;
         }
         public DesktopWidgetSettings Clone(){return (DesktopWidgetSettings)MemberwiseClone();}
         internal void Normalize() {
@@ -492,11 +494,13 @@ namespace AtkBattery {
         [DataMember(Order=19, EmitDefaultValue=false)] public bool ShowNetworkSpeed;
         [DataMember(Order=20, EmitDefaultValue=false)] public bool ShowDiskRead;
         [DataMember(Order=21, EmitDefaultValue=false)] public bool? PreferDevicePhoto;
+        [DataMember(Order=22, EmitDefaultValue=false)] public bool DisableStudioShell;
+        [IgnoreDataMember] internal bool UseStudioShell { get { return !DisableStudioShell; } set { DisableStudioShell = !value; } }
         [OnDeserializing] void Defaults(StreamingContext context) {
             ShowIcons=true;MaxDevices=3;HideOfflineDevices=true;SurfaceMode="auto_blend";OpacityPercent=100;ScaleMode="standard";
             LayoutMode="standard";AutoCrowdFallback=true;MirrorOtherMonitors=true;MonitorOverrides=new List<TaskbarMonitorOverride>();EarbudsDisplayMode="inline";
             DockSide="right";PrioritizeLowestBattery=false;OfflineDisplayMode="sleep_label";
-            ShowNetworkSpeed=false;ShowDiskRead=false;PreferDevicePhoto=null;
+            ShowNetworkSpeed=false;ShowDiskRead=false;PreferDevicePhoto=null;DisableStudioShell=false;
         }
         public TaskbarOverlaySettings Clone(){
             var copy=(TaskbarOverlaySettings)MemberwiseClone();
