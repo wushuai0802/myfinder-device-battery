@@ -47,7 +47,7 @@ namespace AtkBatteryTray {
         }
     }
 
-    // Wallpaper-like backdrop with one companion render centred at its real desktop size, or smaller when space is short.
+    // Wallpaper-like backdrop with one companion render scaled to fill the free area below the tier badge.
     internal sealed class CompanionStage : Control {
         // The embedded renders are drawn at 150% to fit all 32 previews inside the 10 MB budget.
         const float SourceScale = 1.5f;
@@ -181,6 +181,27 @@ namespace AtkBatteryTray {
             else { top = Color.FromArgb(52, 58, 74); bottom = Color.FromArgb(24, 27, 36); }
         }
 
+        // One rule for every companion: fill the area below the tier badge, enlarging by at most MaxUpscale so narrow
+        // free widgets do not look lost. visible is in source pixels, stage in logical pixels, the result in device pixels.
+        // Pixel art snaps to a whole-number zoom only when that is close to the fitted size and still fits.
+        internal static Rectangle FitImage(Size visible, SizeF stage, float scale, bool badge, bool pixelArt, out bool wholePixels) {
+            const float MaxUpscale = 1.22f, SnapRange = 0.08f, Side = 12f, Bottom = 8f;
+            float room = badge ? 26f : Bottom;
+            float maxW = Math.Max(1f, stage.Width - Side * 2f), maxH = Math.Max(1f, stage.Height - room - Bottom);
+            float fit = Math.Min(maxW * SourceScale / visible.Width, maxH * SourceScale / visible.Height);
+            float zoom = Math.Min(MaxUpscale, fit) * scale / SourceScale;
+            wholePixels = false;
+            if (pixelArt) {
+                float whole = (float)Math.Round(zoom);
+                if (whole >= 1f && Math.Abs(whole / zoom - 1f) <= SnapRange && whole <= fit * scale / SourceScale + 0.001f) {
+                    zoom = whole;
+                    wholePixels = true;
+                }
+            }
+            int w = Math.Max(1, (int)Math.Round(visible.Width * zoom)), h = Math.Max(1, (int)Math.Round(visible.Height * zoom));
+            return new Rectangle((int)Math.Round((stage.Width * scale - w) / 2f), (int)Math.Round(room * scale + (maxH * scale - h) / 2f), w, h);
+        }
+
         protected override void OnMouseEnter(EventArgs e) { hovered = true; Invalidate(); base.OnMouseEnter(e); }
         protected override void OnMouseLeave(EventArgs e) { hovered = false; Invalidate(); base.OnMouseLeave(e); }
         protected override void OnGotFocus(EventArgs e) { Invalidate(); base.OnGotFocus(e); }
@@ -217,39 +238,18 @@ namespace AtkBatteryTray {
                     using (var pen = new Pen(VisualDesign.HighContrast ? SystemColors.WindowText : Color.FromArgb(hovered && Interactive ? 150 : 70, hovered && Interactive ? palette.Accent : palette.Border), 1f)) g.DrawPath(pen, path);
                 }
                 if (image != null && visible.Width > 0 && visible.Height > 0) {
-                    float room = caption.Length > 0 ? 28f : 5f;
                     bool isPixel = currentLook != null && currentLook.IsPixelArt;
-                    int pw, ph;
-                    if (isPixel) {
-                        int maxPw = Math.Max(1, (int)Math.Floor((lw - 16f) * scale));
-                        int maxPh = Math.Max(1, (int)Math.Floor((lh - room - 5f) * scale));
-                        int baseW = Math.Max(1, (int)Math.Round(visible.Width / SourceScale));
-                        int baseH = Math.Max(1, (int)Math.Round(visible.Height / SourceScale));
-                        int fitMult = Math.Min(maxPw / baseW, maxPh / baseH);
-                        int capMult = Math.Max(1, (int)Math.Floor(scale + 0.01f));
-                        int mult = Math.Min(fitMult, capMult);
-                        if (mult >= 1) {
-                            pw = baseW * mult;
-                            ph = baseH * mult;
-                        } else {
-                            int div = Math.Max(2, (int)Math.Ceiling(Math.Max((double)baseW / maxPw, (double)baseH / maxPh)));
-                            pw = Math.Max(1, baseW / div);
-                            ph = Math.Max(1, baseH / div);
-                        }
-                    } else {
-                        float vw = visible.Width / SourceScale, vh = visible.Height / SourceScale;
-                        float k = Math.Min(1f, Math.Min((lw - 16f) / vw, (lh - room - 5f) / vh));
-                        pw = Math.Max(1, (int)Math.Round(vw * k * scale));
-                        ph = Math.Max(1, (int)Math.Round(vh * k * scale));
-                    }
-                    int px = (Width - pw) / 2, py = (int)Math.Round(room * scale + ((lh - room - 5f) * scale - ph) / 2f);
+                    bool wholePixels;
+                    Rectangle dest = FitImage(visible.Size, new SizeF(lw, lh), scale, caption.Length > 0, isPixel, out wholePixels);
+                    int px = dest.X, py = dest.Y, pw = dest.Width, ph = dest.Height;
 
-                    if (!VisualDesign.HighContrast) {
+                    // Pets stand on their own ground shadow, which is part of the render.
+                    if (!VisualDesign.HighContrast && !isPixel) {
                         float destLw = pw / scale, destLh = ph / scale;
                         float destLx = px / scale, destLy = py / scale;
                         float shCx = destLx + destLw / 2f;
-                        float shCy = destLy + destLh - (isPixel ? 1.5f : 2.5f);
-                        float shRx = Math.Max(16f, destLw * (isPixel ? 0.38f : 0.44f));
+                        float shCy = destLy + destLh - 2.5f;
+                        float shRx = Math.Max(16f, destLw * 0.44f);
                         float shRy = Math.Max(3.5f, Math.Min(9f, destLh * 0.065f));
                         using (var shPath = new GraphicsPath()) {
                             shPath.AddEllipse(shCx - shRx, shCy - shRy, shRx * 2f, shRy * 2f);
@@ -272,7 +272,7 @@ namespace AtkBatteryTray {
 
                     var inner = g.Save();
                     g.ResetTransform();
-                    if (isPixel) {
+                    if (wholePixels) {
                         g.SmoothingMode = SmoothingMode.None;
                         g.InterpolationMode = InterpolationMode.NearestNeighbor;
                         g.PixelOffsetMode = PixelOffsetMode.Half;

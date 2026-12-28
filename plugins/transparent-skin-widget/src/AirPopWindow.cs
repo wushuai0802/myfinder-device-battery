@@ -558,7 +558,8 @@ namespace MyFinderSkinWidget {
 
             // Header name & subtitle
             string title = SkinSecurity.SanitizeUntrustedText(payload.DeviceName ?? PluginText.T("无线外设"), 28);
-            string eventLabel = String.Equals(payload.EventType, "charging_started", StringComparison.OrdinalIgnoreCase) ? PluginText.T("⚡ 已接通电源 · 充电中")
+            bool pluggedIn = String.Equals(payload.EventType, "charging_started", StringComparison.OrdinalIgnoreCase);
+            string eventLabel = pluggedIn ? PluginText.T("已接通电源 · 充电中")
                 : String.Equals(payload.EventType, "battery_full", StringComparison.OrdinalIgnoreCase) ? PluginText.T("✓ 电量已充满")
                 : PluginText.T("● 设备已连接");
             float textX = layout.TextX;
@@ -568,7 +569,8 @@ namespace MyFinderSkinWidget {
             string plaqueText = FormatPlaqueLabel(payload);
             RectangleF plaqueRect = layout.Plaque;
             float subW = plaqueText.Length == 0 ? textW : plaqueRect.X - 6f - textX;
-            DrawText(g, eventLabel, new RectangleF(textX, layout.SubY, subW, 16f), 10.5f, false, subCol, StringAlignment.Near);
+            float boltW = pluggedIn && VectorIconRegistry.Draw(g, "bolt", new RectangleF(textX, layout.SubY + 2f, 12f, 12f), subCol, IconRenderMode.Duotone) ? 12f : 0f;
+            DrawText(g, eventLabel, new RectangleF(textX + boltW, layout.SubY, subW - boltW, 16f), 10.5f, false, subCol, StringAlignment.Near);
 
             // Battery content: TWS triple rings OR single progress bar + percent
             if (hasBuds) {
@@ -704,8 +706,12 @@ namespace MyFinderSkinWidget {
             }
             string center = percent.HasValue ? percent.Value.ToString(CultureInfo.InvariantCulture) : "--";
             DrawText(g, center, ringRect, 9f, true, ink, StringAlignment.Center);
-            string foot = charging ? (label + "⚡") : label;
-            DrawText(g, foot, new RectangleF(area.X, area.Y + 30f, area.Width, 14f), 9f, false, inkSoft, StringAlignment.Center);
+            DrawText(g, label, new RectangleF(area.X, area.Y + 30f, area.Width, 14f), 9f, false, inkSoft, StringAlignment.Center);
+            if (charging) {
+                float labelW;
+                using (var font = SkinRenderer.CreateFontSafe("Segoe UI", 9f, false)) labelW = g.MeasureString(label, font).Width;
+                VectorIconRegistry.Draw(g, "bolt", new RectangleF(area.X + (area.Width + labelW) / 2f - 1f, area.Y + 32f, 10f, 10f), LevelColor(day, true, 100, sky), IconRenderMode.Duotone);
+            }
         }
 
         internal static void DrawDeviceGlyph(Graphics g, string kind, RectangleF r, Color color) {

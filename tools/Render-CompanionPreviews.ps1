@@ -1,5 +1,5 @@
 # Renders the companion preview thumbnails in assets/companions from the plugin's own drawing code.
-# Every variant is written twice: <name>-light.png (day) and <name>-dark.png (night), 22 images in all.
+# Every variant is written twice: <name>-light.png (day) and <name>-dark.png (night), 32 images in all.
 # Output is deterministic: fixed time, fixed battery levels, embedded studio images, no user data.
 param([string]$OutputDirectory)
 $ErrorActionPreference = 'Stop'
@@ -29,12 +29,15 @@ static class CompanionPreviewGenerator {
             Connection = ApiConnectionState.Connected,
             Snapshot = new ApiSnapshot {
                 Schema = 1,
+                ContractVersion = 6,
+                Capabilities = new[] { "output_toggle" },
+                AudioControlAuthorized = true,
                 VisualPreferences = new ApiVisualPreferences(),
                 Devices = new List<ApiDeviceSnapshot> {
                     new ApiDeviceSnapshot { Id = "m", Name = "\u65e0\u7ebf\u9f20\u6807", Kind = "mouse", Capability = "battery", Percent = 82, Online = true },
                     new ApiDeviceSnapshot { Id = "k", Name = "\u65e0\u7ebf\u952e\u76d8", Kind = "keyboard", Capability = "battery", Percent = 64, Online = true }
                 },
-                Audio = new ApiAudioState { Available = true, OutputMuted = false, VolumePercent = 65, MicAvailable = true, MicMuted = false }
+                Audio = new ApiAudioState { Available = true, OutputMuted = false, VolumePercent = 65, MicAvailable = true, MicMuted = false, SpeakerAvailable = true, HeadsetAvailable = true, ActiveOutput = "headset" }
             }
         };
     }
@@ -104,7 +107,7 @@ static class CompanionPreviewGenerator {
     static void ConsolePanel(string dir, string name, int rank) {
         ShellSpec shell = ShellCatalog.Available(ShellCatalog.ConsoleFor(rank));
         ConsoleLayout layout = ConsoleLayout.For(rank, shell);
-        Save(dir, name, ConsoleRenderer.Measure(layout.VariantRank), delegate(Graphics g, SizeF s, PluginAppearance look) { ConsoleRenderer.Paint(g, s, State(), layout, null, ConsoleRegion.None, false, false, false, look, null); });
+        Save(dir, name, ConsoleRenderer.Measure(layout.VariantRank), delegate(Graphics g, SizeF s, PluginAppearance look) { ConsoleRenderer.Paint(g, s, State(), layout, null, ConsoleRegion.None, false, true, true, look, null); });
     }
 
     static void Pixel(string dir, string name, int rank, int character) {
@@ -128,6 +131,7 @@ static class CompanionPreviewGenerator {
         ConsolePanel(dir, "acoustic-console-supporter", 1);
         ConsolePanel(dir, "acoustic-console-coffee", 2);
         ConsolePanel(dir, "acoustic-console-founder", 3);
+        // Slime, dino, felikit and drakling: the pet each tier unlocks.
         Pixel(dir, "pixel-companion-free", 0, 0);
         Pixel(dir, "pixel-companion-supporter", 1, 3);
         Pixel(dir, "pixel-companion-coffee", 2, 4);
@@ -164,6 +168,45 @@ codec = runpy.run_path(sys.argv[1])
 previews = sorted(Path(sys.argv[2]).glob("*.png"))
 if len(previews) != 32:
     raise ValueError("Expected 32 day/night companion previews, got %d" % len(previews))
+
+def add_accents(w, h, pixels, palette, indices, count):
+    """Give small but meaningful colours (status LEDs, meter cells) their own slots; the quantizer averages them away."""
+    chosen = bytearray(indices)
+    palette = list(palette)
+    for _ in range(count):
+        buckets = {}
+        for i in range(w * h):
+            o = i * 4
+            if pixels[o + 3] != 255:
+                continue
+            c, q = pixels[o:o + 3], palette[chosen[i]]
+            # Hue error only: a lightness step on brushed metal is not an accent.
+            d = [c[k] - q[k] for k in range(3)]
+            hue = max(d) - min(d)
+            if hue < 40:
+                continue
+            b = buckets.setdefault((c[0] >> 5, c[1] >> 5, c[2] >> 5), [0, 0, 0, 0, 0])
+            b[0] += 1
+            b[1] += c[0]
+            b[2] += c[1]
+            b[3] += c[2]
+            b[4] += hue * hue
+        if not buckets:
+            break
+        n, r, g, b, _score = max(buckets.values(), key=lambda v: v[4])
+        accent = (r // n, g // n, b // n, 255)
+        palette.append(accent)
+        slot = len(palette) - 1
+        for i in range(w * h):
+            o = i * 4
+            if pixels[o + 3] == 255:
+                q = palette[chosen[i]]
+                old = sum((pixels[o + k] - q[k]) ** 2 for k in range(3))
+                if sum((pixels[o + k] - accent[k]) ** 2 for k in range(3)) < old:
+                    chosen[i] = slot
+    return palette, chosen
+
+
 total = 0
 for path in previews:
     w, h, pixels = codec["decode_png_rgba"](path.read_bytes())
@@ -174,7 +217,9 @@ for path in previews:
         colors = 32
     else:
         colors = 24
-    palette, indices = codec["quantize"](w, h, pixels, colors, iterations=5)
+    accents = 6 if path.name.startswith("acoustic-console-") else 0
+    palette, indices = codec["quantize"](w, h, pixels, colors - accents, iterations=5)
+    palette, indices = add_accents(w, h, pixels, palette, indices, accents)
     png = codec["encode_png8"](w, h, palette, indices)
     if not codec["corners_transparent_rgba"](*codec["decode_png_rgba"](png)):
         raise ValueError("Opaque corner in " + path.name)

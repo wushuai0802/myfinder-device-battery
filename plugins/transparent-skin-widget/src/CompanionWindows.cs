@@ -603,11 +603,11 @@ namespace MyFinderSkinWidget {
         protected override bool AlwaysInteractive { get { return true; } }
         internal int? PreviewVolume { get { return previewVolume; } }
         internal bool ShowsAudioDenied { get { return audioDenied && State.Connected; } }
-        // Geometry shared by painting and hit-testing: the vector desk or the v2.3 P6 five-cavity shell.
+        // Geometry shared by painting and hit-testing: the free console, the vector desk or the v2.3 P6 five-cavity shell.
         internal ConsoleLayout DeskLayout { get { return layout; } }
         internal override int LayoutRank { get { return layout.VariantRank; } }
-        // Mode 2 (broadcast desk) output switch: shown when the host can switch between two present outputs.
-        internal bool OutputSwitchOffered { get { return layout.Wide && State.Connected && ConsoleRenderer.OutputSwitchOffered(State.Snapshot); } }
+        // The round key always shows the active output; it is clickable at every tier when the host can switch between two present outputs.
+        internal bool OutputSwitchOffered { get { return State.Connected && ConsoleRenderer.OutputSwitchOffered(State.Snapshot); } }
         internal bool OutputSwitchEnabled { get { return OutputSwitchOffered && ConsoleRenderer.OutputSwitchEnabled(State.Snapshot); } }
 
         // Whether the main app withholds the audio-control grant; the panel then says why clicks have no effect.
@@ -856,7 +856,7 @@ namespace MyFinderSkinWidget {
         }
 
         protected override void PaintContent(Graphics g, SizeF size) {
-            PixelCompanionRenderer.Paint(g, size, State, Entitlement.VariantRank, EffectiveCharacter, Look, Chassis, AnimationFrame, reacting);
+            PixelCompanionRenderer.Paint(g, size, State, Entitlement.TierRank, EffectiveCharacter, Look, Chassis, AnimationFrame, reacting);
         }
 
         protected override void Dispose(bool disposing) {

@@ -222,7 +222,7 @@ namespace AtkBatteryTray {
             addButton("CompanionToggle_", toggleBtn);
             card.Controls.Add(buttons);
 
-            int stageHeight = S(174), gap = S(10), titleHeight = S(24), copyHeight = S(20);
+            int stageHeight = S(188), gap = S(10), titleHeight = S(24), copyHeight = S(20);
             heightFor = delegate(int width) {
                 int inner = Math.Max(1, width - card.Padding.Horizontal);
                 return card.Padding.Vertical + stageHeight + gap + chips.Height + gap + titleHeight + copyHeight + gap + buttons.GetPreferredSize(new Size(inner + S(8), 0)).Height;

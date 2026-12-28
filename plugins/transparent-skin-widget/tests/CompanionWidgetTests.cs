@@ -251,7 +251,7 @@ static partial class SkinWidgetTests {
                 int zoom = PixelCompanionRenderer.IntegerScale(scales[s]);
                 Color outline = Color.FromArgb(255, 44, 32, 40);
                 int run = 0, best = 0, first = -1;
-                int y0 = (int)Math.Round(58f * scales[s] - 8 * zoom) + zoom + zoom / 2;
+                int y0 = (int)Math.Round(PixelCompanionRenderer.GroundY * scales[s]) - 16 * zoom + zoom + zoom / 2;
                 for (int x = 0; x < shot.Width; x++) {
                     if (shot.GetPixel(x, y0).ToArgb() == outline.ToArgb()) { run++; best = Math.Max(best, run); if (first < 0) first = x; } else run = 0;
                 }
@@ -374,8 +374,10 @@ static partial class SkinWidgetTests {
         int[] ranks = { 0, 2 };
         for (int i = 0; i < ranks.Length; i++) {
             Size size = ConsoleRenderer.Measure(ranks[i]);
-            RectangleF strip = ConsoleRenderer.DeniedStripRect(ranks[i]);
+            ConsoleLayout grantLayout = ConsoleLayout.For(ranks[i], null);
+            RectangleF strip = ConsoleRenderer.DeniedStripRect(grantLayout);
             Check(!strip.IntersectsWith(ConsoleRenderer.Bounds(ConsoleRegion.MicMute, ranks[i])) && !strip.IntersectsWith(ConsoleRenderer.Bounds(ConsoleRegion.OutputMute, ranks[i])) && strip.Right < size.Width, "variant " + ranks[i] + " grant strip leaves the buttons clear");
+            Check(!strip.IntersectsWith(grantLayout.Circle) && !strip.IntersectsWith(grantLayout.Display) && strip.Bottom <= size.Height, "variant " + ranks[i] + " grant strip leaves the output key and display clear");
             if (ranks[i] == 2) Check(!strip.IntersectsWith(CompanionPaint.WatermarkRect(size)), "grant strip clears the trial watermark");
         }
 
@@ -574,9 +576,14 @@ static partial class SkinWidgetTests {
 
     static void CompanionConsoleInputAndClient() {
         ConsoleExplainsMissingGrant();
-        Check(ConsoleRenderer.HitTest(new PointF(40, 30), 0) == ConsoleRegion.OutputMute && ConsoleRenderer.HitTest(new PointF(120, 30), 0) == ConsoleRegion.MicMute
-            && ConsoleRenderer.HitTest(new PointF(60, 60), 2) == ConsoleRegion.MicMute && ConsoleRenderer.HitTest(new PointF(266, 36), 2) == ConsoleRegion.OutputMute
-            && ConsoleRenderer.HitTest(new PointF(200, 80), 2) == ConsoleRegion.Fader && ConsoleRenderer.HitTest(new PointF(200, 80), 0) == ConsoleRegion.None, "console hit regions match each variant");
+        ConsoleLayout freeDesk = ConsoleLayout.For(0, null), wideDesk = ConsoleLayout.For(2, null);
+        Check(ConsoleRenderer.HitTest(new PointF(40, 38), freeDesk, true) == ConsoleRegion.OutputSwitch && ConsoleRenderer.HitTest(new PointF(117, 38), freeDesk, true) == ConsoleRegion.OutputMute
+            && ConsoleRenderer.HitTest(new PointF(202, 38), freeDesk, true) == ConsoleRegion.MicMute && ConsoleRenderer.HitTest(new PointF(72, 38), freeDesk, true) == ConsoleRegion.None
+            && ConsoleRenderer.HitTest(new PointF(62, 61), wideDesk, true) == ConsoleRegion.OutputSwitch && ConsoleRenderer.HitTest(new PointF(229, 45), wideDesk, true) == ConsoleRegion.OutputMute
+            && ConsoleRenderer.HitTest(new PointF(267, 45), wideDesk, true) == ConsoleRegion.MicMute && ConsoleRenderer.HitTest(new PointF(200, 81), wideDesk, true) == ConsoleRegion.Fader, "console hit regions match each variant");
+        Check(ConsoleRenderer.HitTest(new PointF(40, 38), freeDesk, false) == ConsoleRegion.None && ConsoleRenderer.HitTest(new PointF(freeDesk.Circle.X + 2f, freeDesk.Circle.Y + 2f), freeDesk, true) == ConsoleRegion.None,
+            "the round key takes no click while switching is unavailable, and never in its corners");
+        Check(freeDesk.Speaker.Size == freeDesk.Mic.Size && wideDesk.Speaker.Size == wideDesk.Mic.Size && freeDesk.Bounds(ConsoleRegion.Fader).IsEmpty, "both mute keys are twins and the free console has no fader");
         Check(ConsoleRenderer.DetentStep == 1, "P6 ConsoleRenderer.DetentStep uses 1% precision");
         Check(ConsoleRenderer.VolumeAt(-50, 2) == 0 && ConsoleRenderer.VolumeAt(999, 2) == 100 && ConsoleRenderer.VolumeAt(203, 2) % ConsoleRenderer.DetentStep == 0, "fader clamps and snaps to detents");
         int residual = 0;
@@ -600,9 +607,10 @@ static partial class SkinWidgetTests {
                 SendMessage(console.Handle, 0x0200, new IntPtr(1), pos(x2, y2));
                 SendMessage(console.Handle, 0x0202, IntPtr.Zero, pos(x2, y2));
             };
-            click(60, 60, 60, 60);
-            click(266, 36, 266, 36);
-            click(60, 60, 200, 10);
+            click(267, 45, 267, 45);
+            click(229, 45, 229, 45);
+            click(267, 45, 200, 10);
+            click(62, 61, 62, 61);
             click(180, 80, 284, 80);
             Check(String.Join(",", actions.ToArray()) == "mic_mute_toggle,mute_toggle,set_volume:100", "clicks and one fader drag map to single whitelisted actions (" + String.Join(",", actions.ToArray()) + ")");
             Check(console.PreviewVolume == 100, "the fader holds its position until the main app confirms");
@@ -612,8 +620,9 @@ static partial class SkinWidgetTests {
             // P1-3: offline state disables acoustic-console mute/mic/volume controls
             actions.Clear();
             console.UpdateState(new CompanionViewState { Connection = ApiConnectionState.Offline, Snapshot = CompanionSnapshot("coffee", 60, false, true) });
-            click(40, 30, 40, 30);
-            click(120, 30, 120, 30);
+            click(40, 38, 40, 38);
+            click(117, 38, 117, 38);
+            click(202, 38, 202, 38);
             Check(actions.Count == 0, "P1-3 offline acoustic-console blocks mute/mic actions");
 
             // P2-4: tier downgrade mid-fader-drag cancels drag cleanly and NEVER submits 0% volume
@@ -843,6 +852,126 @@ static partial class SkinWidgetTests {
 
     static PointF Center(RectangleF r) { return new PointF(r.X + r.Width / 2f, r.Y + r.Height / 2f); }
 
+    // Samples a logical rectangle of a scaled render.
+    static int CountPixels(Bitmap bmp, RectangleF logical, float scale, Func<Color, bool> match) {
+        int hits = 0;
+        for (int y = Math.Max(0, (int)(logical.Y * scale)); y < Math.Min(bmp.Height, (int)(logical.Bottom * scale)); y++)
+            for (int x = Math.Max(0, (int)(logical.X * scale)); x < Math.Min(bmp.Width, (int)(logical.Right * scale)); x++)
+                if (match(bmp.GetPixel(x, y))) hits++;
+        return hits;
+    }
+
+    static Bitmap ConsoleShot(ApiSnapshot snapshot, ConsoleLayout layout, bool offered, bool enabled, bool dark) {
+        var state = new CompanionViewState { Connection = ApiConnectionState.Connected, Snapshot = snapshot };
+        return DibLayeredSurface.RenderToBitmap(ConsoleRenderer.Measure(layout.VariantRank), 2f, delegate(Graphics g, SizeF size) {
+            ConsoleRenderer.Paint(g, size, state, layout, null, ConsoleRegion.None, false, offered, enabled, new PluginAppearance(dark, false), null);
+        });
+    }
+
+    static void ConsoleModeOneAndPedestal() {
+        Func<Color, bool> bright = delegate(Color c) { return c.R > 190 && c.G > 170 && c.B > 130; };
+        for (int rank = 0; rank <= 3; rank++) {
+            ConsoleLayout layout = ConsoleLayout.For(rank, ShellCatalog.Available(ShellCatalog.ConsoleFor(rank)));
+            foreach (bool dark in new[] { false, true }) {
+                string name = "console rank " + rank + (dark ? " night" : " day");
+                var single = SwitchSnapshot("free", "speaker", false);
+                single.Audio.HeadsetAvailable = false;
+                var noAudio = SwitchSnapshot("free", null, false);
+                noAudio.Audio = new ApiAudioState();
+                var muted = SwitchSnapshot("free", "headset", false);
+                muted.Audio.OutputMuted = true;
+                muted.Audio.MicMuted = true;
+                using (var headset = ConsoleShot(SwitchSnapshot("free", "headset", false), layout, true, true, dark))
+                using (var speaker = ConsoleShot(SwitchSnapshot("free", "speaker", false), layout, true, true, dark))
+                using (var locked = ConsoleShot(single, layout, false, false, dark))
+                using (var empty = ConsoleShot(noAudio, layout, false, false, dark))
+                using (var latched = ConsoleShot(muted, layout, true, true, dark)) {
+                    RectangleF glyph = RectangleF.Inflate(layout.Circle, -layout.Circle.Width * 0.18f, -layout.Circle.Height * 0.18f);
+                    int lit = CountPixels(speaker, glyph, 2f, bright), dim = CountPixels(locked, glyph, 2f, bright);
+                    Check(lit > 60 && dim > lit / 3, name + " keeps the output key painted when switching is unavailable (" + dim + " of " + lit + " px)");
+                    Check(CountPixels(empty, glyph, 2f, bright) > 20, name + " never leaves the round cavity empty, even without audio devices");
+                    Check(CountDifferences(headset, speaker) > 120, name + " tells headset and speaker apart");
+                    RectangleF[] keys = { layout.Speaker, layout.Mic };
+                    foreach (RectangleF key in keys) {
+                        Func<Color, bool> coral = delegate(Color c) { return c.R > 160 && c.G < 110 && c.B < 90; };
+                        Func<Color, bool> green = delegate(Color c) { return c.G > 150 && c.G > c.R + 60 && c.G > c.B + 20; };
+                        Check(CountPixels(headset, key, 2f, green) > 10 && CountPixels(headset, key, 2f, coral) == 0 && CountPixels(latched, key, 2f, coral) > 400, name + " mute key shows green when live and coral when latched");
+                    }
+                }
+            }
+        }
+        bool alert;
+        var audio = SwitchSnapshot("free", "headset", false).Audio;
+        Check(ConsoleRenderer.StatusText(audio, out alert) == "输出：耳机 · 双路就绪" && !alert, "status names the headset output");
+        audio.ActiveOutput = "speaker";
+        Check(ConsoleRenderer.StatusText(audio, out alert) == "输出：扬声器 · 双路就绪" && !alert, "status names the speaker output");
+        audio.OutputMuted = true;
+        Check(ConsoleRenderer.StatusText(audio, out alert) == "系统已静音" && alert, "status reports a muted output");
+        audio.MicMuted = true;
+        Check(ConsoleRenderer.StatusText(audio, out alert) == "双路已静音" && alert, "status reports both muted");
+        audio.OutputMuted = false;
+        Check(ConsoleRenderer.StatusText(audio, out alert) == "麦克风已静音" && alert, "status reports a muted microphone");
+
+        // P5: no status dot left of the name. An offline device has no level colour anywhere on the plate either.
+        for (int rank = 0; rank <= 3; rank++) {
+            ShellSpec shell = ShellCatalog.Available(ShellCatalog.PedestalFor(rank));
+            foreach (bool dark in new[] { false, true }) {
+                var look = new PluginAppearance(dark, false);
+                using (var cache = new PedestalCache())
+                using (var shot = DibLayeredSurface.RenderToBitmap(PedestalRenderer.LogicalSize, 2f, delegate(Graphics g, SizeF size) {
+                    PedestalRenderer.Paint(g, cache.Get(PedestalRenderer.LogicalSize, 2f, rank, "mouse", null, "", 4, look, shell, rank), CompanionState("free", 80).Primary, rank, look, shell);
+                })) {
+                    RectangleF plate = shell == null ? new RectangleF(14f, 171.5f, 208f, 50f) : shell.Cavity(ShellCatalog.PedestalLower, PedestalRenderer.ShellRect(shell));
+                    int dot = CountPixels(shot, new RectangleF(plate.X + 3f, plate.Y + 4f, plate.Width * 0.6f, plate.Height * 0.5f), 2f, delegate(Color c) { return c.G > c.R + 30 && c.G > c.B + 15; });
+                    Check(dot == 0, "pedestal rank " + rank + " draws no green status dot, dark=" + dark + " (" + dot + " px)");
+                }
+            }
+        }
+        using (var small = new Bitmap(60, 60, PixelFormat.Format32bppPArgb))
+        using (var large = new Bitmap(60, 60, PixelFormat.Format32bppPArgb)) {
+            using (var g = Graphics.FromImage(small)) ShellCatalog.DrawBadge(g, 3, new RectangleF(0, 0, 60, 60), 6f, true);
+            using (var g = Graphics.FromImage(large)) ShellCatalog.DrawBadge(g, 3, new RectangleF(0, 0, 60, 60), 6f, true, 22f);
+            Func<Color, bool> any = delegate(Color c) { return c.A > 40; };
+            var beyond = new RectangleF(24.5f, 6f, 10f, 22f);
+            Check(CountPixels(small, beyond, 1f, any) == 0 && CountPixels(large, beyond, 1f, any) > 10, "the pedestal badge is drawn at 22 px, the default stays 18 px");
+        }
+    }
+
+    static void PixelPetPresentation() {
+        Size size = PixelCompanionRenderer.LogicalSize;
+        Check(PixelCompanionRenderer.Pill.Bottom <= CompanionPaint.WatermarkRect(size).Y, "the status pill clears the trial watermark");
+        for (int c = 0; c <= CompanionSettings.MaxCharacterIndex; c++) {
+            var sheet = (Bitmap)PixelCompanionRenderer.Sheet(c);
+            int feet = 0;
+            for (int y = 0; y < 64; y++) for (int x = 0; x < 64; x++) if (sheet.GetPixel(x, y).A > 16) feet = Math.Max(feet, y + 1);
+            Check(feet == PixelCompanionRenderer.SheetFeet[c], ShellCatalog.PetIds[c] + " stands on its own lowest row (" + feet + ")");
+        }
+        string[] tiers = { "free", "supporter", "coffee", "founder" };
+        foreach (bool dark in new[] { false, true }) {
+            var look = new PluginAppearance(dark, false);
+            var shots = new List<Bitmap>();
+            try {
+                foreach (string tier in tiers) {
+                    using (var window = CompanionHost.Create(null, new CompanionSettings { Id = CompanionIds.Pixel, Character = 0 })) {
+                        window.AppearanceSource = delegate { return look; };
+                        window.UpdateState(CompanionState(tier, 82));
+                        shots.Add(window.RenderPreview(2f));
+                    }
+                }
+                for (int a = 0; a < shots.Count; a++) {
+                    for (int b = a + 1; b < shots.Count; b++) Check(CountDifferences(shots[a], shots[b]) > 400, tiers[a] + " and " + tiers[b] + " pets are styled differently, dark=" + dark);
+                    // No housing: everything around the pet and beside the pill is see-through.
+                    Func<Color, bool> painted = delegate(Color c) { return c.A > 24; };
+                    int cage = CountPixels(shots[a], new RectangleF(0, 0, size.Width, 8), 2f, painted) + CountPixels(shots[a], new RectangleF(0, 0, 14, 84), 2f, painted)
+                        + CountPixels(shots[a], new RectangleF(size.Width - 14, 0, 14, 84), 2f, painted) + CountPixels(shots[a], new RectangleF(0, 130, size.Width, 18), 2f, painted);
+                    Check(cage == 0, tiers[a] + " pet has no housing around it, dark=" + dark + " (" + cage + " px)");
+                }
+            } finally {
+                foreach (Bitmap b in shots) b.Dispose();
+            }
+        }
+    }
+
     static void SharedUiFoundationWiring() {
         // 1. ThemeTokens6: the six frozen themes, legacy migration, donor gate and day/night parity.
         var snap = CompanionSnapshot("free", 60, false, true);
@@ -1005,6 +1134,11 @@ static partial class SkinWidgetTests {
                             Check(shellRect.Bottom <= FlipClockRenderer.Measure(2).Height - FlipClockRenderer.TrialClearancePx + 0.5f, tiers[t] + " clock shell stays clear of the trial watermark band");
                             Check(PedestalRenderer.ShellRect(figurine.Shell).Bottom <= CompanionPaint.WatermarkRect(PedestalRenderer.LogicalSize).Y, tiers[t] + " card frame stays clear of the trial watermark");
                             ConsoleLayout desk = console.DeskLayout;
+                            RectangleF plate = desk.ShellRect;
+                            Check(desk.Bounds(ConsoleRegion.OutputSwitch) == desk.Shell.Cavity(0, plate) && desk.Display == desk.Shell.Cavity(1, plate) && desk.Bounds(ConsoleRegion.OutputMute) == desk.Shell.Cavity(2, plate)
+                                && desk.Bounds(ConsoleRegion.MicMute) == desk.Shell.Cavity(3, plate) && desk.Slot == desk.Shell.Cavity(4, plate), tiers[t] + " maps switch, display, output mute, mic mute and fader to cavities 0-4");
+                            Check(Math.Abs(desk.Circle.Width - desk.Circle.Height) < 0.1f && Math.Abs(plate.Width / plate.Height - desk.Shell.Aspect) < 0.01f && plate.Bottom <= CompanionPaint.WatermarkRect(ConsoleRenderer.Measure(2)).Y,
+                                tiers[t] + " shell keeps its proportions, a round key and the watermark clearance");
                             ConsoleRegion[] regions = { ConsoleRegion.MicMute, ConsoleRegion.OutputMute, ConsoleRegion.OutputSwitch, ConsoleRegion.Fader };
                             for (int a = 0; a < regions.Length; a++) {
                                 for (int b = a + 1; b < regions.Length; b++) Check(!desk.Bounds(regions[a]).IntersectsWith(desk.Bounds(regions[b])), tiers[t] + " shell cavities " + regions[a] + "/" + regions[b] + " never overlap");
@@ -1032,14 +1166,17 @@ static partial class SkinWidgetTests {
                 foreach (Bitmap b in shots) b.Dispose();
             }
 
-            // 6. P6 Mode 2 output switch and 1% wheel detents, in the shell desk and the vector desk.
+            ConsoleModeOneAndPedestal();
+            PixelPetPresentation();
+
+            // 6. P6 output switch and 1% wheel detents, in the shell desk, the vector desk and the free console.
             using (var console = new AcousticConsoleWindow(null, new CompanionSettings { Id = CompanionIds.AcousticConsole, AnchorXRatio = 0.02, AnchorYRatio = 0.02 })) {
                 var actions = new List<string>();
                 console.ActionRequested += delegate(string action, int? volume) { actions.Add(action + (volume.HasValue ? ":" + volume.Value : "")); };
                 console.UpdateState(new CompanionViewState { Connection = ApiConnectionState.Connected, Snapshot = SwitchSnapshot("supporter", "speaker", false) });
                 console.ApplyOptions(false, false, 100);
                 console.Show();
-                Check(console.DeskLayout.Shell != null && console.OutputSwitchOffered && console.OutputSwitchEnabled, "a supporter desk offers the output switch in the silver shell's spare cavity");
+                Check(console.DeskLayout.Shell != null && console.OutputSwitchOffered && console.OutputSwitchEnabled, "a supporter desk offers the output switch in the silver shell's round cavity");
                 ClickLogical(console, console.DpiScale, Center(console.DeskLayout.Bounds(ConsoleRegion.OutputSwitch)));
                 Wheel(console, 120);
                 Wheel(console, -120);
@@ -1057,8 +1194,8 @@ static partial class SkinWidgetTests {
                 console.UpdateState(new CompanionViewState { Connection = ApiConnectionState.Connected, Snapshot = headsetSnap });
                 ClickLogical(console, console.DpiScale, Center(console.DeskLayout.Bounds(ConsoleRegion.OutputSwitch)));
                 Check(actions.Count == 0 && console.OutputSwitchOffered && !console.OutputSwitchEnabled, "a pending switch cannot be repeated");
-                Check(ConsoleRenderer.OutputSwitchCaption(headsetSnap) == "切换中" && ConsoleRenderer.OutputSwitchCaption(SwitchSnapshot("supporter", "headset", false)) == "耳机 40%"
-                    && ConsoleRenderer.OutputSwitchCaption(SwitchSnapshot("supporter", "speaker", false)) == "扬声器", "the switch names the active output and the headset battery");
+                Check(ConsoleRenderer.ActiveOutputLabel(headsetSnap.Audio) == "切换中" && ConsoleRenderer.ActiveOutputLabel(SwitchSnapshot("supporter", "headset", false).Audio) == "耳机"
+                    && ConsoleRenderer.ActiveOutputLabel(SwitchSnapshot("supporter", "speaker", false).Audio) == "扬声器", "the key names the active output and shows no battery");
                 var older = SwitchSnapshot("supporter", "speaker", false);
                 older.ContractVersion = 5;
                 older.Capabilities = null;
@@ -1077,7 +1214,7 @@ static partial class SkinWidgetTests {
                 console.Show();
                 RectangleF sw = ConsoleRenderer.Bounds(ConsoleRegion.OutputSwitch, 2);
                 Check(console.DeskLayout.Shell == null && !sw.IntersectsWith(ConsoleRenderer.Bounds(ConsoleRegion.OutputMute, 2)) && !sw.IntersectsWith(ConsoleRenderer.Bounds(ConsoleRegion.MicMute, 2))
-                    && !sw.IntersectsWith(ConsoleRenderer.Bounds(ConsoleRegion.Fader, 2)), "the vector desk's switch pill clears every other control");
+                    && !sw.IntersectsWith(ConsoleRenderer.Bounds(ConsoleRegion.Fader, 2)), "the vector desk's round switch clears every other control");
                 ClickLogical(console, console.DpiScale, Center(sw));
                 Wheel(console, 120);
                 Check(String.Join(",", actions.ToArray()) == "output_toggle,set_volume:41", "the vector desk wires the same switch and wheel (" + String.Join(",", actions.ToArray()) + ")");
@@ -1085,7 +1222,20 @@ static partial class SkinWidgetTests {
                 console.UpdateState(CompanionState("free"));
                 actions.Clear();
                 Wheel(console, 120);
-                Check(actions.Count == 1 && actions[0] == "set_volume:41" && !console.OutputSwitchOffered, "the intercom still takes wheel detents but never shows the Mode 2 switch");
+                ClickLogical(console, console.DpiScale, Center(console.DeskLayout.Circle));
+                Check(actions.Count == 1 && actions[0] == "set_volume:41" && !console.OutputSwitchOffered, "the free console takes wheel detents, and its round key is inert without two outputs");
+                actions.Clear();
+                console.UpdateState(new CompanionViewState { Connection = ApiConnectionState.Connected, Snapshot = SwitchSnapshot("free", "speaker", false) });
+                ClickLogical(console, console.DpiScale, Center(console.DeskLayout.Bounds(ConsoleRegion.OutputSwitch)));
+                ClickLogical(console, console.DpiScale, Center(console.DeskLayout.Bounds(ConsoleRegion.OutputMute)));
+                ClickLogical(console, console.DpiScale, Center(console.DeskLayout.Bounds(ConsoleRegion.MicMute)));
+                Check(String.Join(",", actions.ToArray()) == "output_toggle,mute_toggle,mic_mute_toggle", "all three free keys raise their own action (" + String.Join(",", actions.ToArray()) + ")");
+                actions.Clear();
+                var revoked = SwitchSnapshot("free", "speaker", false);
+                revoked.AudioControlAuthorized = false;
+                console.UpdateState(new CompanionViewState { Connection = ApiConnectionState.Connected, Snapshot = revoked });
+                ClickLogical(console, console.DpiScale, Center(console.DeskLayout.Circle));
+                Check(actions.Count == 0 && console.OutputSwitchOffered, "a revoked audio grant blocks the output switch");
                 console.AllowClose();
             }
             UiV2Assets.SetDirectoryOverride(uiV2Dir);
@@ -1093,10 +1243,10 @@ static partial class SkinWidgetTests {
             // 7. P7 baked voxel sheets: crisp nearest-neighbour cells, event-driven animation that stops by itself.
             Image panda = PixelCompanionRenderer.Sheet(1);
             using (var crisp = DibLayeredSurface.RenderToBitmap(PixelCompanionRenderer.LogicalSize, 2f, delegate(Graphics g, SizeF size) {
-                PixelCompanionRenderer.BlitSheet(g, panda, 0, 0, 69f);
+                PixelCompanionRenderer.BlitSheet(g, panda, 1, 0, 0);
             })) {
-                int zoom = PixelCompanionRenderer.SheetZoom(2f), side = PixelCompanionRenderer.SheetCell * zoom;
-                int x0 = (int)Math.Round((PixelCompanionRenderer.LogicalSize.Width * 2f - side) / 2f), y0 = (int)Math.Round(69f * 2f - side / 2f);
+                int side = PixelCompanionRenderer.SheetSide(2f), zoom = side / PixelCompanionRenderer.SheetCell;
+                int x0 = (int)Math.Round((PixelCompanionRenderer.LogicalSize.Width * 2f - side) / 2f), y0 = (int)Math.Round(PixelCompanionRenderer.GroundY * 2f - PixelCompanionRenderer.SheetFeet[1] * zoom);
                 int blocks = 0, broken = 0, opaque = 0;
                 for (int y = y0; y < y0 + side; y += zoom) {
                     for (int x = x0; x < x0 + side; x += zoom) {
@@ -1106,7 +1256,7 @@ static partial class SkinWidgetTests {
                         if (crisp.GetPixel(x + 1, y) != c || crisp.GetPixel(x, y + 1) != c || crisp.GetPixel(x + 1, y + 1) != c) broken++;
                     }
                 }
-                Check(zoom == 2 && opaque > 200 && broken == 0, "voxel cells stay whole 2 x 2 blocks at 200% (" + broken + "/" + blocks + " broken, " + opaque + " opaque)");
+                Check(zoom == 3 && opaque > 200 && broken == 0, "voxel cells stay whole 3 x 3 blocks at 200% (" + broken + "/" + blocks + " broken, " + opaque + " opaque)");
             }
             using (var slimeShot = CompanionShot(CompanionIds.Pixel, CompanionState("founder"), 0))
             using (var drakShot = CompanionShot(CompanionIds.Pixel, CompanionState("founder"), 5))
@@ -1163,6 +1313,22 @@ static partial class SkinWidgetTests {
                 Check(popShot.GetPixel(popSize.Width / 2, popSize.Height / 2).A > 200 && CountDifferences(popShot, freeDay) > 1500, "the titanium shell replaces the vector card");
                 Check(CountDifferences(freeDay, freeRetro) > 400 && CountDifferences(freeRetro, freeNight) > 1500, "free Air-Pop follows the ThemeTokens6 theme and tone");
             }
+            // The charging bolt is a vector icon in the charge colour, beside the status line and under a charging bud.
+            Check(PluginText.T("已接通电源 · 充电中").IndexOf('\u26A1') < 0, "the plugged-in line carries no emoji");
+            var plugged = new AirPopPayload { EventType = "charging_started", DeviceId = "g", DeviceName = "DualSense", DeviceKind = "gamepad", Percent = 72, Charging = true, EntitlementTier = "free" };
+            var plugLayout = AirPopRenderer.ComputeLayout(popSize, plugged);
+            var caseIdle = new AirPopPayload { EventType = "device_connected", DeviceId = "b", DeviceName = "Buds", DeviceKind = "earbuds", EntitlementTier = "free", Buds = new ApiBudsSnapshot { Left = 80, Right = 70, Case = 50 } };
+            var caseCharging = new AirPopPayload { EventType = "device_connected", DeviceId = "b", DeviceName = "Buds", DeviceKind = "earbuds", EntitlementTier = "free", Buds = new ApiBudsSnapshot { Left = 80, Right = 70, Case = 50, LeftCharging = true } };
+            Size budSize = AirPopRenderer.ComputeLogicalSize(caseIdle);
+            var budLayout = AirPopRenderer.ComputeLayout(budSize, caseIdle);
+            using (var shot = DibLayeredSurface.RenderToBitmap(popSize, 2f, delegate(Graphics g, SizeF size) { AirPopRenderer.Paint(g, size, plugged, false, 0f, PluginAppearance.Night); }))
+            using (var idle = DibLayeredSurface.RenderToBitmap(budSize, 2f, delegate(Graphics g, SizeF size) { AirPopRenderer.Paint(g, size, caseIdle, false, 0f, PluginAppearance.Night); }))
+            using (var charge = DibLayeredSurface.RenderToBitmap(budSize, 2f, delegate(Graphics g, SizeF size) { AirPopRenderer.Paint(g, size, caseCharging, false, 0f, PluginAppearance.Night); })) {
+                Func<Color, bool> green = delegate(Color c) { return c.G > 150 && c.G > c.R + 60 && c.G > c.B + 20; };
+                Check(CountPixels(shot, new RectangleF(plugLayout.TextX, plugLayout.SubY + 1f, 12f, 14f), 2f, green) > 12, "the plugged-in card draws the vector bolt");
+                var foot = new RectangleF(budLayout.TextX + 29f, budLayout.RingY + 31f, 16f, 12f);
+                Check(CountPixels(charge, foot, 2f, green) > 8 && CountPixels(idle, foot, 2f, green) == 0, "only a charging bud draws the bolt beside its label");
+            }
             var gallery = new List<Bitmap>();
             try {
                 string[] popTiers = { "supporter", "coffee", "founder" };
@@ -1177,7 +1343,7 @@ static partial class SkinWidgetTests {
                 }
                 for (int c = 0; c <= CompanionSettings.MaxCharacterIndex; c++) {
                     int character = c;
-                    gallery.Add(DibLayeredSurface.RenderToBitmap(PixelCompanionRenderer.LogicalSize, 1f, delegate(Graphics g, SizeF size) { PixelCompanionRenderer.Paint(g, size, CompanionState("founder", 60 + character * 7, character == 2), character % 2 == 0 ? 3 : 0, character, new PluginAppearance(character % 2 == 1, false, "nordic"), null, 0, false); }));
+                    gallery.Add(DibLayeredSurface.RenderToBitmap(PixelCompanionRenderer.LogicalSize, 1f, delegate(Graphics g, SizeF size) { PixelCompanionRenderer.Paint(g, size, CompanionState("founder", 60 + character * 7, character == 2), character % 4, character, new PluginAppearance(character % 2 == 1, false, "nordic"), null, 0, false); }));
                 }
                 int cellW = 0, cellH = 0;
                 foreach (Bitmap b in gallery) { cellW = Math.Max(cellW, b.Width); cellH = Math.Max(cellH, b.Height); }
