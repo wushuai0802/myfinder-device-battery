@@ -1169,3 +1169,8 @@ devices.verification.title = 适配验证
 devices.verification.desc = 设备电量协议的实机校验等级
 tray.details_title = 设备电量与音频控制
 tray.updated_notice = 已更新到 {0}
+
+# RC8-C: studio hardware shell toggle
+placement.studio_shell.title = 实体棚拍表壳
+placement.studio_shell.desc = 支持者及以上档位默认开启，关闭后恢复纯色 / 自动融合样式；切换全透明或自定义配色时自动让位
+placement.studio_shell.menu_supporter_only = 实体棚拍表壳（支持者专享）

@@ -1155,6 +1155,9 @@ namespace AtkBatteryTray {
                 { "devices.verification.desc", "设备电量协议的实机校验等级" },
                 { "tray.details_title", "设备电量与音频控制" },
                 { "tray.updated_notice", "已更新到 {0}" },
+                { "placement.studio_shell.title", "实体棚拍表壳" },
+                { "placement.studio_shell.desc", "支持者及以上档位默认开启，关闭后恢复纯色 / 自动融合样式；切换全透明或自定义配色时自动让位" },
+                { "placement.studio_shell.menu_supporter_only", "实体棚拍表壳（支持者专享）" },
             };
         }
 
@@ -2306,6 +2309,9 @@ namespace AtkBatteryTray {
                 { "devices.verification.desc", "Real-hardware verification level for this device's battery protocol" },
                 { "tray.details_title", "Device Battery & Audio Control" },
                 { "tray.updated_notice", "Updated to {0}" },
+                { "placement.studio_shell.title", "Studio Hardware Shell" },
+                { "placement.studio_shell.desc", "On by default for Supporter tiers and above; turn off to return to solid or auto-blend styling (automatically yields to transparent mode or custom colors)" },
+                { "placement.studio_shell.menu_supporter_only", "Studio Hardware Shell (Supporters only)" },
             };
         }
     }

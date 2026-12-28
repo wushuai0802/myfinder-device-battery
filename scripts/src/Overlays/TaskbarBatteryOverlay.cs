@@ -1799,7 +1799,7 @@ namespace AtkBatteryTray {
             }
         }
 
-        internal static void Paint(Graphics g, SizeF size, List<Item> items, bool showIcons, ThemePalette palette, bool dark, bool vertical, BackdropSample backdrop, string surfaceMode, int opacityPercent, string semanticColorMode, string customBgHex = null, string customTextHex = null, string offlineDisplayMode = "sleep_label", string style = "native") {
+        internal static void Paint(Graphics g, SizeF size, List<Item> items, bool showIcons, ThemePalette palette, bool dark, bool vertical, BackdropSample backdrop, string surfaceMode, int opacityPercent, string semanticColorMode, string customBgHex = null, string customTextHex = null, string offlineDisplayMode = "sleep_label", string style = "native", bool? useStudioShell = null) {
             if (g == null || Single.IsNaN(size.Width) || Single.IsNaN(size.Height) || Single.IsInfinity(size.Width) || Single.IsInfinity(size.Height) || size.Width < 10f || size.Height < 4f) return;
             float effectiveDpiScale = 1f;
             using (var mat = g.Transform) {
@@ -1809,8 +1809,10 @@ namespace AtkBatteryTray {
             var pill = AlignHairlineRectForDpi(size, effectiveDpiScale);
             BackdropSample effectiveBackdrop = backdrop ?? BackdropColorSampler.FromSolidColor(dark ? Color.FromArgb(24, 25, 29) : Color.FromArgb(246, 247, 249));
             SurfaceBlendColors blend = BackdropColorSampler.ComputeBlendedPlate(effectiveBackdrop, surfaceMode, opacityPercent, VisualDesign.HighContrast, customBgHex);
+            var curPref = DeviceSettings.Current;
+            bool effStudioShell = useStudioShell.HasValue ? useStudioShell.Value : (curPref == null || curPref.TaskbarOverlay == null || curPref.TaskbarOverlay.UseStudioShell);
             bool shell = UiV2Assets.Shared.TryDrawShell(g, pill, vertical ? "strip" : style == "ring" ? "rings" : "bar",
-                vertical, SupporterBadgeVerifier.ResolveActive(DeviceSettings.Current), surfaceMode, opacityPercent, customBgHex, customTextHex);
+                vertical, SupporterBadgeVerifier.ResolveActive(curPref), surfaceMode, opacityPercent, customBgHex, customTextHex, effStudioShell);
             bool effectiveDark = shell || !blend.DarkInk;
             var flatPal = MicroAnimPalette.For(effectiveDark);
             string semMode = MicroAnimationEngine.NormalizeSemanticMode(semanticColorMode);
@@ -3026,6 +3028,7 @@ namespace AtkBatteryTray {
             var curPref = DeviceSettings.Current;
             sb.Append(curPref != null ? (curPref.PopupDeviceVisualMode ?? "photo") : "photo").Append('|');
             sb.Append(curPref != null && curPref.TaskbarOverlay != null ? (curPref.TaskbarOverlay.PreferDevicePhoto.HasValue ? (curPref.TaskbarOverlay.PreferDevicePhoto.Value ? "1" : "0") : "f") : "f").Append('|');
+            sb.Append(curPref == null || curPref.TaskbarOverlay == null || curPref.TaskbarOverlay.UseStudioShell).Append('|');
             if (list != null) {
                 for (int i = 0; i < list.Count; i++) {
                     var it = list[i];
@@ -3275,7 +3278,7 @@ namespace AtkBatteryTray {
 
             string renderKey = BuildRenderKey(physicalLocation, logicalSize, dpiScale, dark, pref.ThemeStyle, cfg.ShowIcons, VisualDesign.HighContrast, vertical, flatStyle, semanticMode, surfaceMode, cfg.OpacityPercent, currentBackdrop, cfg.CustomBackgroundColor, cfg.CustomTextColor, effectiveLayoutMode, ebMode, effectiveDockSide, offlineMode, items);
             if (microAnim.IsAnimating) renderKey = null;
-            else renderKey += "|" + UiV2Assets.ShellMaterial(SupporterBadgeVerifier.ResolveActive(pref));
+            else renderKey += "|" + UiV2Assets.ShellMaterial(SupporterBadgeVerifier.ResolveActive(pref)) + "|" + cfg.UseStudioShell;
 
             IntPtr currentHandle = IsHandleCreated ? Handle : IntPtr.Zero;
             bool nativeVisible = currentHandle != IntPtr.Zero && IsWindowVisible(currentHandle);
@@ -3307,9 +3310,9 @@ namespace AtkBatteryTray {
                 });
             bool committed = CommitPixels(commitHandle, physicalLocation, logicalSize, dpiScale, 255, delegate(Graphics g, SizeF sz) {
                 if (!vertical && !usePrecisionHorizontal) {
-                    microAnim.PaintHorizontalTaskbarPill(g, new RectangleF(0f, 0f, sz.Width, sz.Height), flatStyle, semanticMode, cfg.ShowIcons, currentBackdrop, surfaceMode, cfg.OpacityPercent, nowMs, lastSpotP, lastEventT, cfg.CustomBackgroundColor, cfg.CustomTextColor, effectiveLayoutMode, ebMode, offlineMode);
+                    microAnim.PaintHorizontalTaskbarPill(g, new RectangleF(0f, 0f, sz.Width, sz.Height), flatStyle, semanticMode, cfg.ShowIcons, currentBackdrop, surfaceMode, cfg.OpacityPercent, nowMs, lastSpotP, lastEventT, cfg.CustomBackgroundColor, cfg.CustomTextColor, effectiveLayoutMode, ebMode, offlineMode, cfg.UseStudioShell);
                 } else {
-                    TaskbarOverlayRenderer.Paint(g, sz, items, cfg.ShowIcons, palette, dark, vertical, currentBackdrop, surfaceMode, cfg.OpacityPercent, semanticMode, cfg.CustomBackgroundColor, cfg.CustomTextColor, offlineMode, flatStyle);
+                    TaskbarOverlayRenderer.Paint(g, sz, items, cfg.ShowIcons, palette, dark, vertical, currentBackdrop, surfaceMode, cfg.OpacityPercent, semanticMode, cfg.CustomBackgroundColor, cfg.CustomTextColor, offlineMode, flatStyle, cfg.UseStudioShell);
                 }
             }, out commitErr);
             if (IsDisposed || Disposing) return;
@@ -3340,9 +3343,9 @@ namespace AtkBatteryTray {
                 int retryErr;
                 bool retryCommitted = CommitPixels(commitHandle, physicalLocation, logicalSize, dpiScale, 255, delegate(Graphics g, SizeF sz) {
                     if (!vertical && !usePrecisionHorizontal) {
-                        microAnim.PaintHorizontalTaskbarPill(g, new RectangleF(0f, 0f, sz.Width, sz.Height), flatStyle, semanticMode, cfg.ShowIcons, currentBackdrop, surfaceMode, cfg.OpacityPercent, nowMs, lastSpotP, lastEventT, cfg.CustomBackgroundColor, cfg.CustomTextColor, effectiveLayoutMode, ebMode, offlineMode);
+                        microAnim.PaintHorizontalTaskbarPill(g, new RectangleF(0f, 0f, sz.Width, sz.Height), flatStyle, semanticMode, cfg.ShowIcons, currentBackdrop, surfaceMode, cfg.OpacityPercent, nowMs, lastSpotP, lastEventT, cfg.CustomBackgroundColor, cfg.CustomTextColor, effectiveLayoutMode, ebMode, offlineMode, cfg.UseStudioShell);
                     } else {
-                        TaskbarOverlayRenderer.Paint(g, sz, items, cfg.ShowIcons, palette, dark, vertical, currentBackdrop, surfaceMode, cfg.OpacityPercent, semanticMode, cfg.CustomBackgroundColor, cfg.CustomTextColor, offlineMode, flatStyle);
+                        TaskbarOverlayRenderer.Paint(g, sz, items, cfg.ShowIcons, palette, dark, vertical, currentBackdrop, surfaceMode, cfg.OpacityPercent, semanticMode, cfg.CustomBackgroundColor, cfg.CustomTextColor, offlineMode, flatStyle, cfg.UseStudioShell);
                     }
                 }, out retryErr);
                 if (IsDisposed || Disposing) return;

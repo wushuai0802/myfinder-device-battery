@@ -545,7 +545,14 @@ namespace AtkBatteryTray {
                 || String.Equals(pref.Theme, "dark", StringComparison.OrdinalIgnoreCase);
         }
 
-        static void ResolveTransparentInk(ThemePalette palette, bool dark, DesktopWidgetSettings cfg, int bgOpacity, BackdropSample backdrop, out Color fg, out Color muted, out Color halo, out bool useHalo) {
+        static void ResolveTransparentInk(ThemePalette palette, bool dark, DesktopWidgetSettings cfg, int bgOpacity, BackdropSample backdrop, out Color fg, out Color muted, out Color halo, out bool useHalo, bool shellDrawn = false) {
+            if (shellDrawn && !VisualDesign.HighContrast) {
+                fg = Color.FromArgb(248, 250, 252);
+                muted = Color.FromArgb(216, 224, 234);
+                useHalo = bgOpacity <= 45;
+                halo = useHalo ? Color.FromArgb(178, 8, 12, 20) : Color.Transparent;
+                return;
+            }
             string surfaceMode = cfg != null ? BackdropColorSampler.NormalizeSurfaceMode(cfg.SurfaceMode) : "card";
             bool autoBlend = surfaceMode == "auto_blend" && bgOpacity > 0;
             bool themeLocked = HasExplicitThemeLock();
@@ -675,14 +682,14 @@ namespace AtkBatteryTray {
             Color customBg = Color.Empty;
             bool hasCustomBg = !VisualDesign.HighContrast && cfg != null && BackdropColorSampler.TryParseHexColor(cfg.CustomBackgroundColor, out customBg);
             bool shell = !expanded && cfg != null && UiV2Assets.Shared.TryDrawShell(g, rect, shellShape, false,
-                SupporterBadgeVerifier.ResolveActive(DeviceSettings.Current), surfaceMode, clampedBg, cfg.CustomBackgroundColor, cfg.CustomTextColor);
+                SupporterBadgeVerifier.ResolveActive(DeviceSettings.Current), surfaceMode, clampedBg, cfg.CustomBackgroundColor, cfg.CustomTextColor, cfg.UseStudioShell);
             if (clampedBg <= 0 || (!expanded && surfaceMode == "transparent" && !VisualDesign.HighContrast)) {
                 // True transparent background (0%): no card plate, shadow, or border.
                 // When unlocked (!clickThrough), an invisible alpha=1 hit-test film lets users drag/right-click anywhere inside the capsule.
                 if (!clickThrough) {
                     CompactRenderer.Fill(g, rect, Color.FromArgb(1, 0, 0, 0), radius);
                 }
-            } else if (!expanded && surfaceMode == "auto_blend" && !VisualDesign.HighContrast && (backdrop != null || hasCustomBg) && (hasCustomBg || !HasExplicitThemeLock())) {
+            } else if (!shell && !expanded && surfaceMode == "auto_blend" && !VisualDesign.HighContrast && (backdrop != null || hasCustomBg) && (hasCustomBg || !HasExplicitThemeLock())) {
                 BackdropSample effSample = backdrop ?? BackdropColorSampler.FromSolidColor(dark ? Color.FromArgb(24, 25, 29) : Color.FromArgb(246, 247, 249));
                 SurfaceBlendColors blend = BackdropColorSampler.ComputeBlendedPlate(effSample, "auto_blend", clampedBg, false, hasCustomBg ? cfg.CustomBackgroundColor : null);
                 MicroAnimationEngine.DrawPrecisionSurface(g, rect.X, rect.Y, rect.Width, rect.Height, radius, blend.PlateFill, blend.PlateBorder, blend.TopRim, true);
@@ -1125,11 +1132,12 @@ namespace AtkBatteryTray {
 
         static void PaintCapsule(Graphics g, SizeF size, List<DesktopWidgetEntry> entries, ThemePalette palette, bool dark, DesktopWidgetSettings cfg, int bgOpacity, bool clickThrough, bool tempUnlocked, BackdropSample backdrop, string semanticMode, DesktopWidgetMicroAnimState microAnim, long animNowMs) {
             entries = NonNullEntries(entries);
-            if (PaintSurface(g, size, Math.Max(2f, size.Height / 2f), palette, dark, bgOpacity, clickThrough, tempUnlocked, cfg, backdrop, "bar"))
+            bool drewShell = PaintSurface(g, size, Math.Max(2f, size.Height / 2f), palette, dark, bgOpacity, clickThrough, tempUnlocked, cfg, backdrop, "bar");
+            if (drewShell)
                 palette = ThemePalette.For(palette.StyleKey, true);
             if (size.Width < 36f || size.Height < 16f) return;
             Color inkFg, inkMuted, halo; bool useHalo;
-            ResolveTransparentInk(palette, dark, cfg, bgOpacity, backdrop, out inkFg, out inkMuted, out halo, out useHalo);
+            ResolveTransparentInk(palette, dark, cfg, bgOpacity, backdrop, out inkFg, out inkMuted, out halo, out useHalo, drewShell);
             bool lightText = inkFg.R > 128;
             var flatPal = MicroAnimPalette.For(lightText);
             if (entries.Count == 0) {
@@ -1190,11 +1198,12 @@ namespace AtkBatteryTray {
 
         static void PaintRings(Graphics g, SizeF size, List<DesktopWidgetEntry> entries, ThemePalette palette, bool dark, DesktopWidgetSettings cfg, int bgOpacity, bool clickThrough, bool tempUnlocked, BackdropSample backdrop, string semanticMode, DesktopWidgetMicroAnimState microAnim, long animNowMs) {
             entries = NonNullEntries(entries);
-            if (PaintSurface(g, size, 12f, palette, dark, bgOpacity, clickThrough, tempUnlocked, cfg, backdrop, "rings"))
+            bool drewShell = PaintSurface(g, size, 12f, palette, dark, bgOpacity, clickThrough, tempUnlocked, cfg, backdrop, "rings");
+            if (drewShell)
                 palette = ThemePalette.For(palette.StyleKey, true);
             if (size.Width < 28f || size.Height < 20f) return;
             Color inkFg, inkMuted, halo; bool useHalo;
-            ResolveTransparentInk(palette, dark, cfg, bgOpacity, backdrop, out inkFg, out inkMuted, out halo, out useHalo);
+            ResolveTransparentInk(palette, dark, cfg, bgOpacity, backdrop, out inkFg, out inkMuted, out halo, out useHalo, drewShell);
             bool lightText = inkFg.R > 128;
             var flatPal = MicroAnimPalette.For(lightText);
             if (entries.Count == 0) {
@@ -1247,11 +1256,12 @@ namespace AtkBatteryTray {
         static void PaintStrip(Graphics g, SizeF size, List<DesktopWidgetEntry> entries, ThemePalette palette, bool dark, DesktopWidgetSettings cfg, int bgOpacity, bool clickThrough, bool tempUnlocked, BackdropSample backdrop, string semanticMode, DesktopWidgetMicroAnimState microAnim, long animNowMs) {
             entries = NonNullEntries(entries);
             float outerRadius = Math.Min(10f, Math.Max(4f, size.Height / 2f));
-            if (PaintSurface(g, size, outerRadius, palette, dark, bgOpacity, clickThrough, tempUnlocked, cfg, backdrop, "strip"))
+            bool drewShell = PaintSurface(g, size, outerRadius, palette, dark, bgOpacity, clickThrough, tempUnlocked, cfg, backdrop, "strip");
+            if (drewShell)
                 palette = ThemePalette.For(palette.StyleKey, true);
             if (size.Width < 36f || size.Height < 14f) return;
             Color inkFg, inkMuted, halo; bool useHalo;
-            ResolveTransparentInk(palette, dark, cfg, bgOpacity, backdrop, out inkFg, out inkMuted, out halo, out useHalo);
+            ResolveTransparentInk(palette, dark, cfg, bgOpacity, backdrop, out inkFg, out inkMuted, out halo, out useHalo, drewShell);
             bool lightText = inkFg.R > 128;
             var flatPal = MicroAnimPalette.For(lightText);
             if (entries.Count == 0) {
@@ -2163,6 +2173,15 @@ namespace AtkBatteryTray {
                 }
                 menu.Items.Add(surfaceMenu);
 
+                bool hasShellEntitlement = UiV2Assets.ShellMaterial(SupporterBadgeVerifier.ResolveActive(DeviceSettings.Current)) != null;
+                var studioShellItem = new ToolStripMenuItem(hasShellEntitlement ? Localization.T("placement.studio_shell.title", "实体棚拍表壳") : Localization.T("placement.studio_shell.menu_supporter_only", "实体棚拍表壳（支持者专享）")) {
+                    Name = "WidgetMenuStudioShell",
+                    Enabled = hasShellEntitlement,
+                    Checked = hasShellEntitlement && cfg.UseStudioShell
+                };
+                studioShellItem.Click += delegate { UpdateWidgetConfig(delegate(DesktopWidgetSettings w) { w.UseStudioShell = !w.UseStudioShell; }); };
+                menu.Items.Add(studioShellItem);
+
                 var edgeMenu = new ToolStripMenuItem("贴边位置");
                 for (int i = 0; i < DesktopWidgetGeometry.EdgeKeys.Length; i++) {
                     string key = DesktopWidgetGeometry.EdgeKeys[i];
@@ -2857,7 +2876,7 @@ namespace AtkBatteryTray {
             var curPref = DeviceSettings.Current;
             var sb = new StringBuilder();
             sb.Append(dark).Append('|').Append(curPref != null ? (curPref.Theme ?? "") : "").Append('|').Append(curPref != null ? (curPref.ThemeStyle ?? "") : "").Append('|').Append(curPref != null ? (curPref.TaskbarOverlayStyle ?? "") : "").Append('|').Append(curPref != null ? (curPref.BatterySemanticColorMode ?? "") : "").Append('|').Append(curPref != null ? (curPref.PopupDeviceVisualMode ?? "photo") : "photo").Append('|').Append(VisualDesign.LargeFont).Append('|').Append(VisualDesign.HighContrast).Append('|').Append(CustomDeviceIconStore.CacheRevision).Append('|').Append(CustomDeviceCardImageStore.CacheRevision).Append('|');
-            sb.Append(UiV2Assets.ShellMaterial(SupporterBadgeVerifier.ResolveActive(curPref))).Append('|');
+            sb.Append(UiV2Assets.ShellMaterial(SupporterBadgeVerifier.ResolveActive(curPref))).Append('|').Append(cfg.UseStudioShell).Append('|');
             sb.Append(cfg.Style).Append('|').Append(cfg.SurfaceMode).Append('|').Append(cfg.DockEdge).Append('|').Append(cfg.HiddenStyle).Append('|').Append(cfg.OpacityPercent).Append('|').Append(cfg.BackgroundOpacityPercent).Append('|').Append(cfg.ClickThrough).Append('|').Append(cfg.TransparentTextTone ?? "").Append('|').Append(cfg.CustomBackgroundColor ?? "").Append('|').Append(cfg.CustomTextColor ?? "").Append('|').Append(currentBackdrop != null ? currentBackdrop.AverageColor.ToArgb() : 0).Append(':').Append(currentBackdrop != null && currentBackdrop.IsHighVariance).Append('|').Append(tempUnlockActive).Append('|').Append(expanded).Append('|').Append(hiddenTab).Append('|').Append(stripMode).Append('|');
             sb.Append((int)hoverHit.Kind).Append(':').Append(hoverHit.RowIndex).Append(':').Append(hoverHit.StageIndex).Append('|').Append(pos.X).Append(',').Append(pos.Y).Append('|').Append(size.Width).Append('x').Append(size.Height).Append('|');
             if (cachedEntries != null) {

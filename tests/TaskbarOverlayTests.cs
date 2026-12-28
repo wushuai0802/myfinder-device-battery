@@ -1859,6 +1859,7 @@ static class TaskbarOverlayTests {
         Run("#4106 overlay form applies the selected style on a vertical taskbar", VerticalStyleReachesOverlayForm4106);
         Run("Control Center Placement null, save-failure, and monitor label guards", ControlCenterPlacementNullSaveAndMonitorGuards);
         Run("Showcase devices strictly excluded from taskbar overlay", ShowcaseIsolationFromTaskbarOverlay);
+        Run("RC8-C studio shell toggle and TWS vector bolt rendering", StudioShellToggleAndTwsVectorBoltRendering);
         Run("Taskbar overlay visual showcase render", RenderShowcasePng);
 
         Console.WriteLine(checks + " checks, " + failures + " failed groups");
@@ -2787,6 +2788,139 @@ static class TaskbarOverlayTests {
             })) {
                 Check(bmp != null && bmp.Width > 76 && bmp.Height > 28, "fractional DPI " + scale + " renders dual-channel low-charging pill cleanly");
             }
+        }
+    }
+
+    static string SignTestSupporterToken(System.Security.Cryptography.RSACryptoServiceProvider rsa, string tier) {
+        string json = "{\"v\":1,\"app\":\"myfinder-device-battery\",\"nick\":\"RC8CTest\",\"badge\":\"star\",\"tier\":\"" + tier + "\",\"issued\":\"2026-12-28\",\"key_id\":\"primary\"}";
+        byte[] payload = System.Text.Encoding.UTF8.GetBytes(json);
+        byte[] sig = rsa.SignData(payload, System.Security.Cryptography.CryptoConfig.MapNameToOID("SHA256"));
+        string p = Convert.ToBase64String(payload).TrimEnd('=').Replace('+', '-').Replace('/', '_');
+        string s = Convert.ToBase64String(sig).TrimEnd('=').Replace('+', '-').Replace('/', '_');
+        return SupporterBadgeVerifier.TokenPrefix + p + "." + s;
+    }
+
+    static void StudioShellToggleAndTwsVectorBoltRendering() {
+        var prevPref = DeviceSettings.Current;
+        var prevPub = SupporterBadgeVerifier.PublicKeyOverride;
+        var prevHc = VisualDesign.HighContrastOverride;
+        var prevLabelObserver = CompactRenderer.LabelObserver;
+        try {
+            VisualDesign.HighContrastOverride = false;
+            // 1. Settings persistence and legacy default
+            string path = Path.Combine(output, "taskbar-studio-shell.json");
+            File.WriteAllText(path, "{\"SchemaVersion\":1,\"TaskbarOverlay\":{\"Enabled\":true,\"MaxDevices\":3}}");
+            var legacy = DeviceSettings.LoadBindings(path);
+            Check(legacy.TaskbarOverlay.UseStudioShell && !legacy.TaskbarOverlay.DisableStudioShell,
+                "legacy taskbar settings default UseStudioShell=true");
+            legacy.TaskbarOverlay.UseStudioShell = false;
+            DeviceSettings.SaveBindings(path, legacy);
+            var reloaded = DeviceSettings.LoadBindings(path);
+            Check(!reloaded.TaskbarOverlay.UseStudioShell && reloaded.TaskbarOverlay.DisableStudioShell,
+                "TaskbarOverlay DisableStudioShell survives save/load");
+
+            using (var rsa = new System.Security.Cryptography.RSACryptoServiceProvider(2048)) {
+                rsa.PersistKeyInCsp = false;
+                SupporterBadgeVerifier.PublicKeyOverride = rsa.ToXmlString(false);
+                string token = SignTestSupporterToken(rsa, "coffee");
+
+                var pref = new AudioBindings { Theme = "dark", ThemeStyle = "nordic", RememberReadings = false, SupporterToken = token };
+                pref.TaskbarOverlay.Enabled = true;
+                pref.TaskbarOverlay.SurfaceMode = "auto_blend";
+                pref.TaskbarOverlay.OpacityPercent = 86;
+                pref.TaskbarOverlay.UseStudioShell = true;
+                DeviceSettings.UseTransientConfiguration(pref);
+
+                var sampleItems = new List<TaskbarOverlayRenderer.Item> {
+                    new TaskbarOverlayRenderer.Item { Id = "m1", Name = "ATK", Kind = "mouse", Percent = 80, Fresh = true, Charging = false }
+                };
+                var backdrop = BackdropColorSampler.FromSolidColor(Color.FromArgb(24, 28, 36));
+                var pal = ThemePalette.For("nordic", true);
+                using (var shellOn = LayeredSurface.RenderToBitmap(new Size(86, 28), 1f, delegate(Graphics g, SizeF sz) {
+                    TaskbarOverlayRenderer.Paint(g, sz, sampleItems, true, pal, true, false, backdrop, "auto_blend", 86, "neutral", null, null, "sleep_label", "native", true);
+                }))
+                using (var shellOff = LayeredSurface.RenderToBitmap(new Size(86, 28), 1f, delegate(Graphics g, SizeF sz) {
+                    TaskbarOverlayRenderer.Paint(g, sz, sampleItems, true, pal, true, false, backdrop, "auto_blend", 86, "neutral", null, null, "sleep_label", "native", false);
+                })) {
+                    Check(BitmapsDiffer(shellOn, shellOff), "TaskbarOverlayRenderer.Paint differentiates UseStudioShell true vs false");
+                }
+
+                var ctrl = new MicroAnimationController();
+                ctrl.ResetImmediate(sampleItems, "native", true, "standard", "inline");
+                using (var pillOn = LayeredSurface.RenderToBitmap(new Size(90, 28), 1f, delegate(Graphics g, SizeF sz) {
+                    ctrl.PaintHorizontalTaskbarPill(g, new RectangleF(0, 0, sz.Width, sz.Height), "native", "neutral", true, backdrop, "auto_blend", 86, 0.0, 0f, 0f, null, null, "standard", "inline", "sleep_label", true);
+                }))
+                using (var pillOff = LayeredSurface.RenderToBitmap(new Size(90, 28), 1f, delegate(Graphics g, SizeF sz) {
+                    ctrl.PaintHorizontalTaskbarPill(g, new RectangleF(0, 0, sz.Width, sz.Height), "native", "neutral", true, backdrop, "auto_blend", 86, 0.0, 0f, 0f, null, null, "standard", "inline", "sleep_label", false);
+                })) {
+                    Check(BitmapsDiffer(pillOn, pillOff), "PaintHorizontalTaskbarPill differentiates UseStudioShell true vs false");
+                }
+
+                // 2. Control Center TaskbarStudioShellToggle persists setting
+                using (var owner = new TrayContext(false, delegate(bool b) { return new MouseSnapshot(); }, delegate(int s) { return null; },
+                    null, null, false, null, null, null, delegate { return false; },
+                    null, null, null, null, delegate(AudioBindings s) { DeviceSettings.UseTransientConfiguration(s); }))
+                using (var form = new ControlCenterForm(owner, ControlCenterPage.Taskbar, delegate { }, delegate { })) {
+                    form.Opacity = 0;
+                    form.Show();
+                    Application.DoEvents();
+                    var found = form.Controls.Find("TaskbarStudioShellToggle", true);
+                    Check(found.Length == 1, "Taskbar page exposes TaskbarStudioShellToggle");
+                    var toggle = (ControlCenterToggle)found[0];
+                    Check(toggle.Checked, "TaskbarStudioShellToggle defaults checked");
+                    typeof(ControlCenterToggle).GetMethod("Flip", Private).Invoke(toggle, null);
+                    Application.DoEvents();
+                    Check(!DeviceSettings.Current.TaskbarOverlay.UseStudioShell && DeviceSettings.Current.TaskbarOverlay.DisableStudioShell,
+                        "flipping TaskbarStudioShellToggle persists DisableStudioShell=true");
+                    form.Close();
+                    owner.ExitThread();
+                }
+            }
+
+            // 3. TWS stacked charging renders vector bolt instead of Unicode lightning emoji
+            var budsCharging = new List<TaskbarOverlayRenderer.Item> {
+                new TaskbarOverlayRenderer.Item {
+                    Id = "tws1", Name = "Buds", Kind = "earbuds", Percent = 80, Fresh = true, Charging = true,
+                    Buds = new WirelessBudsInfo { Left = 80, Right = 75, LeftCharging = true, RightCharging = true }
+                }
+            };
+            var budsIdle = new List<TaskbarOverlayRenderer.Item> {
+                new TaskbarOverlayRenderer.Item {
+                    Id = "tws1", Name = "Buds", Kind = "earbuds", Percent = 80, Fresh = true, Charging = false,
+                    Buds = new WirelessBudsInfo { Left = 80, Right = 75, LeftCharging = false, RightCharging = false }
+                }
+            };
+            var observedLabels = new List<string>();
+            CompactRenderer.LabelObserver = delegate(DrawnLabel label) {
+                if (label != null && label.Text != null) observedLabels.Add(label.Text);
+            };
+            var twsBackdrop = BackdropColorSampler.FromSolidColor(Color.FromArgb(24, 28, 36));
+            var twsCtrlCharging = new MicroAnimationController();
+            twsCtrlCharging.ResetImmediate(budsCharging, "native", true, "standard", "stacked");
+            var twsCtrlIdle = new MicroAnimationController();
+            twsCtrlIdle.ResetImmediate(budsIdle, "native", true, "standard", "stacked");
+            using (var chgBmp = LayeredSurface.RenderToBitmap(new Size(96, 28), 1f, delegate(Graphics g, SizeF sz) {
+                twsCtrlCharging.PaintHorizontalTaskbarPill(g, new RectangleF(0, 0, sz.Width, sz.Height), "native", "neutral", true, twsBackdrop, "card", 100, 0.0, 0f, 0f, null, null, "standard", "stacked", "sleep_label", false);
+            }))
+            using (var idleBmp = LayeredSurface.RenderToBitmap(new Size(96, 28), 1f, delegate(Graphics g, SizeF sz) {
+                twsCtrlIdle.PaintHorizontalTaskbarPill(g, new RectangleF(0, 0, sz.Width, sz.Height), "native", "neutral", true, twsBackdrop, "card", 100, 0.0, 0f, 0f, null, null, "standard", "stacked", "sleep_label", false);
+            })) {
+                bool foundEmoji = false;
+                bool sawL80 = false, sawR75 = false;
+                for (int i = 0; i < observedLabels.Count; i++) {
+                    if (observedLabels[i].IndexOf('\u26A1') >= 0) foundEmoji = true;
+                    if (observedLabels[i] == "L80") sawL80 = true;
+                    if (observedLabels[i] == "R75") sawR75 = true;
+                }
+                Check(!foundEmoji, "TWS stacked charging labels contain no Unicode lightning emoji");
+                Check(sawL80 && sawR75, "TWS stacked charging labels preserve L80 and R75");
+                Check(BitmapsDiffer(chgBmp, idleBmp), "TWS stacked charging renders vector bolt distinct from idle state");
+            }
+        } finally {
+            CompactRenderer.LabelObserver = prevLabelObserver;
+            VisualDesign.HighContrastOverride = prevHc;
+            SupporterBadgeVerifier.PublicKeyOverride = prevPub;
+            DeviceSettings.UseTransientConfiguration(prevPref);
         }
     }
 }

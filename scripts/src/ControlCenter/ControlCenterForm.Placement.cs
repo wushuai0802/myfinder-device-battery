@@ -340,6 +340,14 @@ namespace AtkBatteryTray {
                 dwSurfaceSeg.Name = "WidgetSurfaceModeSegments";
                 rows.Add(CreateSettingRow(Localization.T("placement.widget.surface.title", "外观融合模式"), "自动融合根据背后壁纸明暗自适应文字与轻柔底板，花纹壁纸下自动加保护幕", dwSurfaceSeg, true));
 
+                var dwShellToggle = new ControlCenterToggle(palette, dark, uiScale) { Name = "WidgetStudioShellToggle", Checked = w.UseStudioShell };
+                dwShellToggle.Toggled += delegate {
+                    UpdatePreferenceInPlace(delegate(AudioBindings p) { p.DesktopWidget.UseStudioShell = dwShellToggle.Checked; }, refreshPreview);
+                };
+                var dwShellRow = CreateSettingRow(Localization.T("placement.studio_shell.title", "实体棚拍表壳"), Localization.T("placement.studio_shell.desc", "支持者及以上档位默认开启，关闭后恢复纯色 / 自动融合样式；切换全透明或自定义配色时自动让位"), dwShellToggle, true);
+                dwShellRow.Name = "WidgetStudioShellRow";
+                rows.Add(dwShellRow);
+
                 if (dwSurface != "transparent") {
                     int bgOpIdx = DesktopWidgetGeometry.NearestBackgroundOpacityIndex(w.BackgroundOpacityPercent);
                     var bgOpRow = CreateSettingRow(Localization.T("placement.widget.opacity.title", "背景不透明度"), "调节底板透明度；全透明时隐藏卡片并自动加文字反差描边", CreateSegmentedChoices(DesktopWidgetGeometry.BackgroundOpacityNames, bgOpIdx, delegate(int idx) {
@@ -517,6 +525,14 @@ namespace AtkBatteryTray {
                 });
                 tbSurfaceSeg.Name = "TaskbarSurfaceModeSegments";
                 rows.Add(CreateSettingRow(Localization.T("placement.widget.surface.title", "外观融合模式"), Localization.T("placement.taskbar.surface.desc", "自动融合实时贴合任务栏主题色与明暗，全透明隐藏底板，纯平卡片可自定义不透明度"), tbSurfaceSeg, true));
+
+                var tbShellToggle = new ControlCenterToggle(palette, dark, uiScale) { Name = "TaskbarStudioShellToggle", Checked = tb.UseStudioShell };
+                tbShellToggle.Toggled += delegate {
+                    UpdatePreferenceInPlace(delegate(AudioBindings p) { p.TaskbarOverlay.UseStudioShell = tbShellToggle.Checked; }, refreshPreview);
+                };
+                var tbShellRow = CreateSettingRow(Localization.T("placement.studio_shell.title", "实体棚拍表壳"), Localization.T("placement.studio_shell.desc", "支持者及以上档位默认开启，关闭后恢复纯色 / 自动融合样式；切换全透明或自定义配色时自动让位"), tbShellToggle, true);
+                tbShellRow.Name = "TaskbarStudioShellRow";
+                rows.Add(tbShellRow);
 
                 if (tbSurface == "card") {
                     int tbOpIdx = DesktopWidgetGeometry.NearestBackgroundOpacityIndex(tb.OpacityPercent);
