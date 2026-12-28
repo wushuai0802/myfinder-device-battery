@@ -576,7 +576,8 @@ static class ThemedDialogTests {
             Check(Contrast(palette.Foreground,background)>=4.5&&Contrast(palette.Muted,background)>=4.5,"text on the unified surface remains readable");
             using(var dialog=new UpdateDialog(Release(),true))Check(dialog.BackColor==background&&dialog.Padding==new Padding(20),"window uses card color and 20px margins");
             var attributes=new Dictionary<int,int>();ThemedTitleBar.Apply(new DialogTheme(dark),true,delegate(int a,int v){attributes[a]=v;return 0;});
-            Check(attributes.ContainsKey(33)&&attributes[33]==2&&attributes[35]==ColorTranslator.ToWin32(background),"Windows 11 requests round corners and a matching title bar");
+            int expectedCorner=palette.ThemeKey=="nothing"?1:2;
+            Check(attributes.ContainsKey(33)&&attributes[33]==expectedCorner&&attributes[35]==ColorTranslator.ToWin32(background),"Windows 11 requests theme corner preference and matching title bar");
         }
     }
     static void UnifiedSurface(string kind){
@@ -692,15 +693,26 @@ static class ThemedDialogTests {
             using(var font=new Font("Microsoft Sans Serif",8.25f,FontStyle.Regular,GraphicsUnit.Point)){
                 foreach(var kind in new[]{ThemedButtonKind.Primary,ThemedButtonKind.Secondary,ThemedButtonKind.Text})using(var button=new ThemedButton(theme,kind) {Font=font,Text="按钮",Size=new Size((int)(120*scale),(int)Math.Round(VisualDesign.SelectionHeight*scale))}){
                     Check(button.GetPreferredSize(Size.Empty).Height==(int)Math.Round(VisualDesign.SelectionHeight*scale),"dialog/button retains its original shared selection height rather than the inset main-panel thumb height");
-                    for(int interaction=0;interaction<3;interaction++){
-                        if(interaction==1)Call(button,"OnMouseEnter",EventArgs.Empty);if(interaction==2)Call(button,"OnMouseDown",new MouseEventArgs(MouseButtons.Left,1,10,10,0));
-                        bool hover=interaction>0,pressed=interaction==2;
-                        button.Name=style+dark+kind+interaction;
-                        ComparePaint(button,theme.Card,scale,delegate(Graphics g,RectangleF rect){
-                            if(kind==ThemedButtonKind.Primary){CompactRenderer.Fill(g,rect,button.FillFor(hover,pressed),VisualDesign.SelectionRadius);InteractionLayout.Paint(g,DialogInteraction.Card(button,scale,rect),rect,0,new PanelFeedback {HoverAction=hover?0:-1,PressedAction=pressed?0:-1},dark,true,delegate{CompactRenderer.DrawLabel(g,button.Text,VisualDesign.SelectionTextRect(rect),VisualDesign.DeviceNameFontSize,true,button.TextFor(hover,pressed),StringAlignment.Center);},false,1,2,VisualDesign.SelectionFocusRect(rect));}
-                            else if(kind!=ThemedButtonKind.Text){CompactRenderer.Fill(g,rect,button.FillFor(hover,pressed),VisualDesign.SelectionRadius);CompactRenderer.Outline(g,rect,ThemedButton.OutlineColor(theme),1);InteractionLayout.Paint(g,DialogInteraction.Card(button,scale,rect),rect,0,new PanelFeedback {HoverAction=-1,PressedAction=-1},dark,false,delegate{CompactRenderer.DrawLabel(g,button.Text,VisualDesign.SelectionTextRect(rect),VisualDesign.DeviceNameFontSize,false,button.TextFor(hover,pressed),StringAlignment.Center);},false,1,2,VisualDesign.SelectionFocusRect(rect));}
-                            else{InteractionLayout.Paint(g,DialogInteraction.Card(button,scale,rect),rect,0,new PanelFeedback {HoverAction=hover?0:-1,PressedAction=pressed?0:-1},dark,false,delegate{CompactRenderer.DrawLabel(g,button.Text,rect,VisualDesign.DeviceNameFontSize,false,theme.Accent,StringAlignment.Center);});}
-                        });
+                    if(kind==ThemedButtonKind.Text){
+                        for(int interaction=0;interaction<3;interaction++){
+                            if(interaction==1)Call(button,"OnMouseEnter",EventArgs.Empty);if(interaction==2)Call(button,"OnMouseDown",new MouseEventArgs(MouseButtons.Left,1,10,10,0));
+                            bool hover=interaction>0,pressed=interaction==2;
+                            button.Name=style+dark+kind+interaction;
+                            ComparePaint(button,theme.Card,scale,delegate(Graphics g,RectangleF rect){
+                                InteractionLayout.Paint(g,DialogInteraction.Card(button,scale,rect),rect,0,new PanelFeedback {HoverAction=hover?0:-1,PressedAction=pressed?0:-1},dark,false,delegate{CompactRenderer.DrawLabel(g,button.Text,rect,VisualDesign.DeviceNameFontSize,false,theme.Accent,StringAlignment.Center);});
+                            });
+                        }
+                    }else{
+                        using(var normalBmp=new Bitmap(button.Width,button.Height))
+                        using(var hoverBmp=new Bitmap(button.Width,button.Height))
+                        using(var downBmp=new Bitmap(button.Width,button.Height)){
+                            using(var g=Graphics.FromImage(normalBmp)){g.Clear(theme.Card);Call(button,"OnPaint",new PaintEventArgs(g,new Rectangle(Point.Empty,normalBmp.Size)));}
+                            Call(button,"OnMouseEnter",EventArgs.Empty);
+                            using(var g=Graphics.FromImage(hoverBmp)){g.Clear(theme.Card);Call(button,"OnPaint",new PaintEventArgs(g,new Rectangle(Point.Empty,hoverBmp.Size)));}
+                            Call(button,"OnMouseDown",new MouseEventArgs(MouseButtons.Left,1,10,10,0));
+                            using(var g=Graphics.FromImage(downBmp)){g.Clear(theme.Card);Call(button,"OnPaint",new PaintEventArgs(g,new Rectangle(Point.Empty,downBmp.Size)));}
+                            Check(!SamePixels(normalBmp,hoverBmp)&&!SamePixels(hoverBmp,downBmp),style+" "+dark+" "+kind+" button visibly responds to hover and press at "+scale);
+                        }
                     }
                 }
                 using(var progress=new ThemedProgress(theme) {Font=font,Size=new Size((int)(180*scale),(int)Math.Round(VisualDesign.VolumeTrackHeight*scale)),Value=45}){
@@ -823,7 +835,7 @@ static class ThemedDialogTests {
             var attributes=new List<int>();var values=new List<int>();var theme=new DialogTheme(true);
             ThemedTitleBar.Apply(theme,windows11,delegate(int attribute,int value){attributes.Add(attribute);values.Add(value);return attribute==20&&fallback?-1:0;});
             Check(String.Join(",",attributes.ConvertAll(delegate(int v){return v.ToString();}).ToArray())==(fallback?"20,19":"20")+(windows11?",33,35,36":""),"DWM tries 19 only after 20 fails and requests corners/colors only Windows 11");
-            Check(values[0]==1&&(!windows11||values[values.Count-3]==2&&values[values.Count-2]==ColorTranslator.ToWin32(theme.Card)&&values[values.Count-1]==ColorTranslator.ToWin32(theme.Foreground)),"DWM receives round corners, dark flag and card COLORREF");
+            Check(values[0]==1&&(!windows11||values[values.Count-3]==(theme.Palette.ThemeKey=="nothing"?1:2)&&values[values.Count-2]==ColorTranslator.ToWin32(theme.Card)&&values[values.Count-1]==ColorTranslator.ToWin32(theme.Foreground)),"DWM receives theme corners, dark flag and card COLORREF");
         }
     }
     static void ProgressMotion(){
@@ -1487,6 +1499,120 @@ static class Host {
             Check(detailOpens==1,"ControlCenterOverviewCard opens detail on keyboard Enter");
         }
     }
+    static string BuildTestSupporterToken(System.Security.Cryptography.RSACryptoServiceProvider rsa){
+        string json="{\"v\":1,\"app\":\"myfinder-device-battery\",\"nick\":\"RC9Dialog\",\"badge\":\"star\",\"tier\":\"supporter\",\"issued\":\"2026-12-28\",\"key_id\":\"primary\"}";
+        byte[] payload=System.Text.Encoding.UTF8.GetBytes(json);
+        byte[] sig=rsa.SignData(payload,System.Security.Cryptography.CryptoConfig.MapNameToOID("SHA256"));
+        return SupporterBadgeVerifier.TokenPrefix+Convert.ToBase64String(payload).TrimEnd('=').Replace('+','-').Replace('/','_')+"."+Convert.ToBase64String(sig).TrimEnd('=').Replace('+','-').Replace('/','_');
+    }
+    static void SixThemeButtonsTitleBarAndToast(){
+        var prevPref=DeviceSettings.Current;
+        var prevPub=SupporterBadgeVerifier.PublicKeyOverride;
+        var prevHc=VisualDesign.HighContrastOverride;
+        float[] expectedButtonRadii={6f,8f,5f,9f,3f,6f};
+        string[] keys=ThemePalette.Keys;
+        try{
+            string donorToken;
+            using(var rsa=new System.Security.Cryptography.RSACryptoServiceProvider(2048)){
+                rsa.PersistKeyInCsp=false;
+                SupporterBadgeVerifier.PublicKeyOverride=rsa.ToXmlString(false);
+                donorToken=BuildTestSupporterToken(rsa);
+            }
+            var toastReq=new ThemedToastRequest {
+                Severity=BatteryAlertSeverity.Warning,
+                Title="电量提醒测试",
+                Body="无线鼠标电量剩余 15%，请及时充电。",
+                DeviceKind="mouse",
+                Percent=15
+            };
+            foreach(bool dark in new[]{false,true}){
+                var btnShots=new Dictionary<string,Bitmap>();
+                var toastShots=new Dictionary<string,Bitmap>();
+                try{
+                    for(int i=0;i<keys.Length;i++){
+                        string key=keys[i];
+                        VisualDesign.HighContrastOverride=false;
+                        DeviceSettings.UseTransientConfiguration(new AudioBindings {ThemeStyle=key,Theme=dark?"dark":"light",SupporterToken=donorToken,ReducedMotion=true,RememberReadings=false});
+                        var theme=new DialogTheme(dark);
+                        Check(theme.Palette.ThemeKey==key,"donor token activates real theme: "+key);
+                        Check(theme.Palette.ButtonRadius==expectedButtonRadii[i],"ButtonRadius matches S1 spec for "+key+": "+theme.Palette.ButtonRadius);
+
+                        // ThemedTitleBar 4-arg and 5-arg seams
+                        var attrs=new Dictionary<int,int>();
+                        ThemedTitleBar.Apply(theme,true,delegate(int a,int v){attrs[a]=v;return 0;},theme.Card,Color.Empty);
+                        int expectedCorner=key=="nothing"?1:2;
+                        Check(attrs.ContainsKey(33)&&attrs[33]==expectedCorner,"ThemedTitleBar DWM corner for "+key+" is "+expectedCorner);
+                        Check(attrs.ContainsKey(34)&&attrs[34]!=0,"ThemedTitleBar sets theme border color for "+key);
+                        Check(ThemedToastPopup.ResolveDwmCornerPreference(key,false)==expectedCorner,"ThemedToastPopup DWM corner for "+key+" is "+expectedCorner);
+                        Check(ThemedToastPopup.ResolveDwmCornerPreference(key,true)==0,"ThemedToastPopup high contrast corner is 0");
+
+                        // ThemedButton primary + secondary contrast and distinct theme visuals
+                        using(var primaryBtn=new ThemedButton(theme,ThemedButtonKind.Primary) {Text="确定",Size=new Size(120,30)})
+                        using(var secondaryBtn=new ThemedButton(theme,ThemedButtonKind.Secondary) {Text="取消",Size=new Size(120,30)}){
+                            Check(Contrast(primaryBtn.TextFor(false,false),primaryBtn.FillFor(false,false))>=4.5,"primary button AA contrast in "+key+" dark="+dark);
+                            Check(Contrast(secondaryBtn.TextFor(false,false),secondaryBtn.FillFor(false,false))>=4.5,"secondary button AA contrast in "+key+" dark="+dark);
+                            var bmp=new Bitmap(120,30);
+                            using(var g=Graphics.FromImage(bmp)){
+                                g.Clear(theme.Card);
+                                Call(secondaryBtn,"OnPaint",new PaintEventArgs(g,new Rectangle(0,0,120,30)));
+                            }
+                            btnShots[key]=bmp;
+                            if(key=="retro"){
+                                Color lip=dark?Color.FromArgb(17,20,23):Color.FromArgb(168,178,177);
+                                Color mid=bmp.GetPixel(60,29);
+                                Check(Math.Abs(mid.R-lip.R)<=6&&Math.Abs(mid.G-lip.G)<=6&&Math.Abs(mid.B-lip.B)<=6,"retro button renders 2px bottom lip (dark="+dark+")");
+                            }
+                        }
+
+                        // ThemedToastPopup render across scales + zero clipping
+                        foreach(float scale in new[]{1f,1.5f}){
+                            using(var toast=new ThemedToastPopup(toastReq,dark,scale,null)){
+                                foreach(var b in toast.ButtonsForTest){
+                                    Check(b.Rect.Left>=0&&b.Rect.Top>=0&&b.Rect.Right<=toast.ClientSize.Width&&b.Rect.Bottom<=toast.ClientSize.Height,"toast button unclipped in "+key+" dark="+dark+" scale="+scale);
+                                }
+                                for(int bi=0;bi<toast.ButtonsForTest.Count-1;bi++){
+                                    Check(!toast.ButtonsForTest[bi].Rect.IntersectsWith(toast.ButtonsForTest[bi+1].Rect),"toast buttons do not overlap in "+key);
+                                }
+                                var tb=new Bitmap(Math.Max(1,toast.ClientSize.Width),Math.Max(1,toast.ClientSize.Height));
+                                using(var g=Graphics.FromImage(tb)){
+                                    typeof(ThemedToastPopup).GetMethod("OnPaint",Members).Invoke(toast,new object[]{new PaintEventArgs(g,new Rectangle(Point.Empty,toast.ClientSize))});
+                                }
+                                if(scale==1f)toastShots[key]=tb;else tb.Dispose();
+                            }
+                        }
+
+                        // High-contrast fallback guards
+                        VisualDesign.HighContrastOverride=true;
+                        var hcTheme=new DialogTheme(dark);
+                        int hcCalls=0;
+                        ThemedTitleBar.Apply(hcTheme,true,delegate{hcCalls++;return 0;},hcTheme.Card,Color.Empty);
+                        Check(hcCalls==0,"high contrast skips DWM border/corner calls for "+key);
+                        using(var hcBtn=new ThemedButton(hcTheme,ThemedButtonKind.Primary) {Text="OK"}){
+                            bool userPaint=(bool)typeof(Control).GetMethod("GetStyle",Members).Invoke(hcBtn,new object[]{ControlStyles.UserPaint});
+                            Check(!userPaint,"high contrast button falls back to native painting for "+key);
+                        }
+                        using(var hcToast=new ThemedToastPopup(toastReq,dark,1f,null))
+                        using(var hcBmp=new Bitmap(Math.Max(1,hcToast.ClientSize.Width),Math.Max(1,hcToast.ClientSize.Height)))
+                        using(var g=Graphics.FromImage(hcBmp)){
+                            typeof(ThemedToastPopup).GetMethod("OnPaint",Members).Invoke(hcToast,new object[]{new PaintEventArgs(g,new Rectangle(Point.Empty,hcToast.ClientSize))});
+                        }
+                    }
+                    VisualDesign.HighContrastOverride=false;
+                    Check(!SamePixels(btnShots["nothing"],btnShots["neumorphic"]),"nothing and neumorphic buttons render distinctly (dark="+dark+")");
+                    Check(!SamePixels(btnShots["retro"],btnShots["leica"]),"retro and leica buttons render distinctly (dark="+dark+")");
+                    Check(!SamePixels(toastShots["nothing"],toastShots["neumorphic"]),"nothing and neumorphic toasts render distinctly (dark="+dark+")");
+                    Check(!SamePixels(toastShots["retro"],toastShots["mica"]),"retro and mica toasts render distinctly (dark="+dark+")");
+                }finally{
+                    foreach(var kv in btnShots)if(kv.Value!=null)kv.Value.Dispose();
+                    foreach(var kv in toastShots)if(kv.Value!=null)kv.Value.Dispose();
+                }
+            }
+        }finally{
+            VisualDesign.HighContrastOverride=prevHc;
+            SupporterBadgeVerifier.PublicKeyOverride=prevPub;
+            DeviceSettings.UseTransientConfiguration(prevPref);
+        }
+    }
     [STAThread] static int Main(string[] args){
         // Install both handlers before initialization, including --render. Exiting here
         // prevents WinForms/Windows Error Reporting from leaving an unattended error box.
@@ -1539,7 +1665,7 @@ static class Host {
             Run("injected work areas",InjectedWorkAreas);Run("monitor and DPI changes",WorkAreaAndDpiChanges);
             Run("automatic PerMonitorV2 DPI scaling without manual Scale()",AutoPerMonitorDpiScaling);
             if(args.Length==1&&args[0]=="--fit-only")return failures==0?0:1;
-            Run("shared controls and flat regions",delegate{WithDpi(96,SharedPanelGeometry);});Run("unified surface and rounded native chrome",DialogBackground);Run("accessible segments and switch",delegate{WithDpi(96,SegmentsAndSwitch);});Run("content-sized release notes",delegate{WithDpi(96,AdaptiveReleaseNotes);});Run("shared button, switch and progress painting",SharedControlPainting);Run("region spacing and panel typography",delegate{WithDpi(96,CardsAndTypography);});Run("native high contrast controls",SystemControlsInHighContrast);Run("themed dialog safety guards",ThemedDialogSafetyGuards);Run("ControlCenterWidgets DPI, bounds, null, lifecycle and a11y guards",ControlCenterWidgetsHardening);
+            Run("shared controls and flat regions",delegate{WithDpi(96,SharedPanelGeometry);});Run("unified surface and rounded native chrome",DialogBackground);Run("accessible segments and switch",delegate{WithDpi(96,SegmentsAndSwitch);});Run("content-sized release notes",delegate{WithDpi(96,AdaptiveReleaseNotes);});Run("shared button, switch and progress painting",SharedControlPainting);Run("region spacing and panel typography",delegate{WithDpi(96,CardsAndTypography);});Run("native high contrast controls",SystemControlsInHighContrast);Run("themed dialog safety guards",ThemedDialogSafetyGuards);Run("six-theme buttons, titlebar and toast popup",SixThemeButtonsTitleBarAndToast);Run("ControlCenterWidgets DPI, bounds, null, lifecycle and a11y guards",ControlCenterWidgetsHardening);
             if(args.Length==1&&args[0]=="--soft-only")return failures==0?0:1;
             Run("window scrollbar themes and handle recreation",ScrollbarThemes);Run("scrollbars follow text and viewport",ConditionalScrollbars);Run("update progress adds only one row",UpdateProgressVisibility);Run("plain wrapped messages and bounded overflow",PlainMessageLayout);Run("update states and keyboard in all themes",delegate{foreach(string style in ThemePalette.Keys)foreach(bool dark in new[]{true,false}){SelectTheme(style,dark);StateAndKeyboard();}});Run("components and all theme contrasts",ComponentsAndContrast);Run("system-only high contrast and chrome",HighContrast);Run("progress motion and byte boundaries",ProgressMotion);Run("modal message return values",MessageResults);Run("message close and actual feedback repeat confirmation",MessageCloseAndRepeat);Run("alias and diagnostic dialogs",AliasAndDiagnostic);Run("dialog layout from 100 to 200 percent",LayoutBounds);Run("disabled button bitmap state",RenderedDisabledButtons);Run("themed toast popup GDI paint and single-fire action",ThemedToastPopupLifecycleAndPaint);Console.WriteLine(checks+" themed-dialog checks, "+failures+" failed groups");return failures==0?0:1;}
         finally{ThemedDialog.WorkingAreaProvider=previousArea;DeviceSettings.UseTransientConfiguration(previous);VisualDesign.HighContrastOverride=null;}

@@ -478,6 +478,7 @@ namespace AtkBatteryTray {
                     };
                     menu.Items.Add(mi);
                 }
+                ThemedContextMenu.Apply(menu);
                 ThemedDropdownHelper.ShowToggleMenu(this, inputPickBtn, menu, "cc_input_menu");
             });
             inputPickBtn.Name = "AudioDefaultInputButton";
@@ -616,6 +617,7 @@ namespace AtkBatteryTray {
                             };
                             menu.Items.Add(mi);
                         }
+                        ThemedContextMenu.Apply(menu);
                         ThemedDropdownHelper.ShowToggleMenu(this, pickBtn, menu, "cc_route_menu");
                     });
                     pickBtn.Name = "AudioAppRoutePickButton_" + sIdx;

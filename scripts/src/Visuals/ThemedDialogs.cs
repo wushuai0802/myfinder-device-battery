@@ -5,6 +5,7 @@ using System.Drawing.Drawing2D;
 using System.Runtime.InteropServices;
 using System.Windows.Forms;
 using AtkBattery;
+using MyFinder.SharedUi;
 
 namespace AtkBatteryTray {
     internal static class DialogVisibility {
@@ -117,6 +118,17 @@ namespace AtkBatteryTray {
         [DllImport("ntdll.dll",CharSet=CharSet.Unicode,ExactSpelling=true)]
         [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
         static extern int RtlGetVersion(ref NativeVersion version);
+        internal static int CornerPreferenceFor(DialogTheme theme){
+            if(theme==null||VisualDesign.HighContrast||theme.HighContrast)return 0; // DWMWCP_DEFAULT
+            if(theme.Palette!=null)return ThemedContextMenu.ResolveDwmCornerPreference(theme.Palette.ThemeKey,false);
+            return 2;
+        }
+        internal static Color BorderColorFor(DialogTheme theme,Color borderColor){
+            if(!borderColor.IsEmpty)return borderColor;
+            if(theme!=null&&theme.Palette!=null&&theme.Palette.Tokens!=null)
+                return ThemedContextMenu.ResolveMenuBorderColor(theme.Palette.Tokens,VisualDesign.HighContrast||theme.HighContrast);
+            return theme==null?SystemColors.WindowText:ThemePalette.Blend(theme.Card,theme.Border,theme.Dark?185:160);
+        }
         internal static void Apply(IntPtr window,DialogTheme theme){
             Apply(window,theme,theme==null?Color.Empty:theme.Card);
         }
@@ -128,12 +140,7 @@ namespace AtkBatteryTray {
             try{
                 var version=new NativeVersion {Size=(uint)Marshal.SizeOf(typeof(NativeVersion)),ServicePack=String.Empty};
                 bool windows11=RtlGetVersion(ref version)==0&&version.Major>=10&&version.Build>=22000;
-                Apply(theme,windows11,delegate(int attribute,int value){return DwmSetWindowAttribute(window,attribute,ref value,4);},captionColor);
-                if(windows11){
-                    Color bCol=borderColor.IsEmpty?ThemePalette.Blend(theme.Card,theme.Border,theme.Dark?185:160):borderColor;
-                    int bRef=ColorTranslator.ToWin32(bCol);
-                    DwmSetWindowAttribute(window,34,ref bRef,4);
-                }
+                Apply(theme,windows11,delegate(int attribute,int value){return DwmSetWindowAttribute(window,attribute,ref value,4);},captionColor,borderColor);
             }catch(DllNotFoundException ex){SafeDiagnostic.Transition("themed_titlebar",ex.GetType().Name);}catch(EntryPointNotFoundException ex){SafeDiagnostic.Transition("themed_titlebar",ex.GetType().Name);}
         }
         internal static void Apply(DialogTheme theme,bool windows11,Func<int,int,int> set){
@@ -143,7 +150,12 @@ namespace AtkBatteryTray {
             if(theme==null||set==null||VisualDesign.HighContrast||theme.HighContrast)return;
             int dark=theme.Dark?1:0;if(set(20,dark)!=0)set(19,dark);
             Color cap=captionColor.IsEmpty?theme.Card:captionColor;
-            if(windows11){set(33,2);set(35,ColorTranslator.ToWin32(cap));set(36,ColorTranslator.ToWin32(theme.Foreground));}
+            if(windows11){set(33,CornerPreferenceFor(theme));set(35,ColorTranslator.ToWin32(cap));set(36,ColorTranslator.ToWin32(theme.Foreground));}
+        }
+        internal static void Apply(DialogTheme theme,bool windows11,Func<int,int,int> set,Color captionColor,Color borderColor){
+            if(theme==null||set==null||VisualDesign.HighContrast||theme.HighContrast)return;
+            Apply(theme,windows11,set,captionColor);
+            if(windows11)set(34,ColorTranslator.ToWin32(BorderColorFor(theme,borderColor)));
         }
     }
 
@@ -458,8 +470,8 @@ namespace AtkBatteryTray {
         internal Label Caption(string text,bool title=false,bool description=false,bool cardTitle=false){
             return new Label {Text=text,AutoSize=true,UseMnemonic=false,BackColor=Theme.Card,ForeColor=description?Theme.Muted:Theme.Foreground,Font=title?titleFont:cardTitle?cardTitleFont:description?descriptionFont:bodyFont,Margin=new Padding(0,0,0,4)};
         }
-        protected override void OnHandleCreated(EventArgs e){base.OnHandleCreated(e);ThemedTitleBar.Apply(Handle,Theme,BackColor,Theme.Border);}
-        protected override void OnBackColorChanged(EventArgs e){base.OnBackColorChanged(e);if(IsHandleCreated&&Theme!=null)ThemedTitleBar.Apply(Handle,Theme,BackColor,Theme.Border);}
+        protected override void OnHandleCreated(EventArgs e){base.OnHandleCreated(e);ThemedTitleBar.Apply(Handle,Theme,BackColor,Color.Empty);}
+        protected override void OnBackColorChanged(EventArgs e){base.OnBackColorChanged(e);if(IsHandleCreated&&Theme!=null)ThemedTitleBar.Apply(Handle,Theme,BackColor,Color.Empty);}
         protected override void Dispose(bool disposing){
             base.Dispose(disposing);
             if(disposing){
@@ -513,22 +525,104 @@ namespace AtkBatteryTray {
             if(theme.HighContrast&&(hover||down))return theme.SelectedForeground;
             return kind==ThemedButtonKind.Primary?theme.SelectedForeground:kind==ThemedButtonKind.Text?theme.Accent:theme.Foreground;
         }
+        static void DrawRoundedOutline(Graphics g,RectangleF r,Color color,float width,float radius){
+            if(r.Width<2f||r.Height<2f)return;
+            using(var path=VisualDesign.RoundRect(r.X+.5f,r.Y+.5f,r.Width-1f,r.Height-1f,Math.Max(0f,radius-.5f)))
+            using(var pen=new Pen(color,width)){
+                g.DrawPath(pen,path);
+            }
+        }
+        static void DrawTopHighlight(Graphics g,RectangleF face,float radius,int alpha){
+            if(face.Width<=radius*2f+2f||face.Height<4f)return;
+            float y=face.Top+1f;
+            using(var hi=new Pen(Color.FromArgb(alpha,Color.White),1f)){
+                g.DrawLine(hi,face.Left+radius,y,face.Right-radius,y);
+            }
+        }
+        void DrawStyledButtonFace(Graphics g,RectangleF rect,Color fill,bool primary,float radius,out RectangleF face){
+            string key=theme.Palette!=null?theme.Palette.ThemeKey:ThemeTokens6.Nordic;
+            bool dark=theme.Dark;
+            face=rect;
+            if(key==ThemeTokens6.Retro&&rect.Height>=10f){
+                float lip=2f;
+                face=new RectangleF(rect.X,rect.Y,rect.Width,rect.Height-lip);
+                var lipRect=new RectangleF(rect.X,rect.Y+lip,rect.Width,face.Height);
+                Color lipColor=primary
+                    ?ThemePalette.Blend(fill,Color.Black,dark?115:82)
+                    :(dark?Color.FromArgb(17,20,23):Color.FromArgb(168,178,177));
+                Color edge=primary
+                    ?ThemePalette.Blend(fill,Color.Black,dark?95:64)
+                    :(dark?Color.FromArgb(64,72,83):Color.FromArgb(174,183,182));
+                CompactRenderer.Fill(g,lipRect,lipColor,radius);
+                CompactRenderer.Fill(g,face,fill,radius);
+                DrawTopHighlight(g,face,radius,primary?(dark?44:72):(dark?24:225));
+                DrawRoundedOutline(g,face,edge,1f,radius);
+            }else if(key==ThemeTokens6.Leica){
+                CompactRenderer.Fill(g,face,fill,radius);
+                DrawTopHighlight(g,face,radius,primary?(dark?42:82):(dark?26:235));
+                Color edge=primary
+                    ?ThemePalette.Blend(fill,dark?Color.White:Color.Black,dark?36:48)
+                    :OutlineColor(theme);
+                DrawRoundedOutline(g,face,edge,1f,radius);
+            }else if(key==ThemeTokens6.Neumorphic){
+                CompactRenderer.Fill(g,face,fill,radius);
+                if(face.Width>=6f&&face.Height>=6f){
+                    var saved=g.Save();
+                    try{
+                        using(var clip=VisualDesign.RoundRect(face.X,face.Y,face.Width,face.Height,radius)){
+                            g.SetClip(clip,CombineMode.Intersect);
+                            Color hiEdge=primary
+                                ?Color.FromArgb(dark?52:90,Color.White)
+                                :Color.FromArgb(dark?44:210,Color.White);
+                            Color shEdge=primary
+                                ?Color.FromArgb(dark?95:62,Color.Black)
+                                :Color.FromArgb(dark?98:68,dark?Color.Black:Color.FromArgb(148,162,182));
+                            using(var pHi=new Pen(hiEdge,1.1f))
+                            using(var pSh=new Pen(shEdge,1.1f)){
+                                g.DrawLine(pHi,face.X+1f,face.Y+.5f,face.Right-2f,face.Y+.5f);
+                                g.DrawLine(pHi,face.X+.5f,face.Y+1f,face.X+.5f,face.Bottom-2f);
+                                g.DrawLine(pSh,face.X+2f,face.Bottom-.5f,face.Right-1f,face.Bottom-.5f);
+                                g.DrawLine(pSh,face.Right-.5f,face.Y+2f,face.Right-.5f,face.Bottom-1f);
+                            }
+                        }
+                    }finally{g.Restore(saved);}
+                }
+            }else if(key==ThemeTokens6.Nothing){
+                CompactRenderer.Fill(g,face,fill,radius);
+                Color edge=primary
+                    ?ThemePalette.Blend(fill,theme.Foreground,dark?56:44)
+                    :(dark?Color.FromArgb(72,82,96):Color.FromArgb(148,158,172));
+                DrawRoundedOutline(g,face,edge,1f,radius);
+            }else if(key==ThemeTokens6.Mica){
+                CompactRenderer.Fill(g,face,fill,radius);
+                DrawTopHighlight(g,face,radius,primary?(dark?48:92):(dark?42:220));
+                if(!primary){
+                    Color edge=ThemePalette.Blend(fill,theme.Foreground,dark?52:40);
+                    DrawRoundedOutline(g,face,edge,1f,radius);
+                }
+            }else{
+                CompactRenderer.Fill(g,face,fill,radius);
+                if(!primary)DrawRoundedOutline(g,face,OutlineColor(theme),1f,radius);
+            }
+        }
         protected override void OnPaint(PaintEventArgs e){
             if(Width<=0||Height<=0)return;
             if(theme.HighContrast){base.OnPaint(e);return;}
             float scale=ScaleFactor;var state=e.Graphics.Save();e.Graphics.ScaleTransform(scale,scale);e.Graphics.SmoothingMode=SmoothingMode.AntiAlias;e.Graphics.TextRenderingHint=System.Drawing.Text.TextRenderingHint.ClearTypeGridFit;
             var rect=new RectangleF(0,0,Width/scale,Height/scale);
+            float radius=theme.Palette!=null?theme.Palette.ButtonRadius:VisualDesign.SelectionRadius;
             if(kind==ThemedButtonKind.Primary){
                 // Solid accent call-to-action: Selected fill with SelectedForeground text; hover/pressed tint the fill, disabled falls back to the track.
-                CompactRenderer.Fill(e.Graphics,rect,FillFor(hovered,pressed),VisualDesign.SelectionRadius);
-                if(rect.Width>=12f&&rect.Height>4f)InteractionLayout.Paint(e.Graphics,DialogInteraction.Card(this,scale,rect),rect,0,Enabled?new PanelFeedback {HoverAction=hovered?0:-1,PressedAction=pressed?0:-1,KeyboardFocus=Focused&&ShowFocusCues?0:-1}:null,theme.Dark,true,delegate{CompactRenderer.DrawLabel(e.Graphics,Text,VisualDesign.SelectionTextRect(rect),VisualDesign.DeviceNameFontSize,true,TextFor(hovered,pressed),StringAlignment.Center);},false,1,2,VisualDesign.SelectionFocusRect(rect));
+                RectangleF face;
+                DrawStyledButtonFace(e.Graphics,rect,FillFor(hovered,pressed),true,radius,out face);
+                if(face.Width>=12f&&face.Height>4f)InteractionLayout.Paint(e.Graphics,DialogInteraction.Card(this,scale,rect),face,0,Enabled?new PanelFeedback {HoverAction=hovered?0:-1,PressedAction=pressed?0:-1,KeyboardFocus=Focused&&ShowFocusCues?0:-1}:null,theme.Dark,true,delegate{CompactRenderer.DrawLabel(e.Graphics,Text,VisualDesign.SelectionTextRect(face),VisualDesign.DeviceNameFontSize,true,TextFor(hovered,pressed),StringAlignment.Center);},false,1,2,VisualDesign.SelectionFocusRect(face));
             }else if(kind==ThemedButtonKind.Secondary&&Enabled){
-                // Enabled: outlined with full-strength text. Disabled falls through to the flat, muted track below.
-                CompactRenderer.Fill(e.Graphics,rect,FillFor(hovered,pressed),VisualDesign.SelectionRadius);
-                CompactRenderer.Outline(e.Graphics,rect,OutlineColor(theme),1);
-                if(rect.Width>=12f&&rect.Height>4f)InteractionLayout.Paint(e.Graphics,DialogInteraction.Card(this,scale,rect),rect,0,new PanelFeedback {HoverAction=-1,PressedAction=-1,KeyboardFocus=Focused&&ShowFocusCues?0:-1},theme.Dark,false,delegate{CompactRenderer.DrawLabel(e.Graphics,Text,VisualDesign.SelectionTextRect(rect),VisualDesign.DeviceNameFontSize,false,TextFor(hovered,pressed),StringAlignment.Center);},false,1,2,VisualDesign.SelectionFocusRect(rect));
+                // Enabled: theme-styled surface/edge with full-strength text. Disabled falls through to the flat, muted track below.
+                RectangleF face;
+                DrawStyledButtonFace(e.Graphics,rect,FillFor(hovered,pressed),false,radius,out face);
+                if(face.Width>=12f&&face.Height>4f)InteractionLayout.Paint(e.Graphics,DialogInteraction.Card(this,scale,rect),face,0,new PanelFeedback {HoverAction=-1,PressedAction=-1,KeyboardFocus=Focused&&ShowFocusCues?0:-1},theme.Dark,false,delegate{CompactRenderer.DrawLabel(e.Graphics,Text,VisualDesign.SelectionTextRect(face),VisualDesign.DeviceNameFontSize,false,TextFor(hovered,pressed),StringAlignment.Center);},false,1,2,VisualDesign.SelectionFocusRect(face));
             }else if(kind!=ThemedButtonKind.Text){
-                CompactRenderer.Fill(e.Graphics,rect,theme.Track,VisualDesign.SelectionRadius);
+                CompactRenderer.Fill(e.Graphics,rect,theme.Track,radius);
                 if(rect.Width>=12f&&rect.Height>4f)CompactRenderer.Selection(e.Graphics,rect,Text,null,kind==ThemedButtonKind.Primary,Enabled,hovered,pressed,false,theme.Dark,Focused&&ShowFocusCues,DialogInteraction.Card(this,scale,rect));
             }else if(rect.Width>=1f&&rect.Height>=1f){
                 InteractionLayout.Paint(e.Graphics,DialogInteraction.Card(this,scale,rect),rect,0,Enabled?new PanelFeedback {HoverAction=hovered?0:-1,PressedAction=pressed?0:-1,KeyboardFocus=Focused&&ShowFocusCues?0:-1}:null,theme.Dark,false,delegate{CompactRenderer.DrawLabel(e.Graphics,Text,rect,VisualDesign.DeviceNameFontSize,false,TextFor(hovered,pressed),StringAlignment.Center);});
