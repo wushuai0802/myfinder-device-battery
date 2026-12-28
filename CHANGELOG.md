@@ -1,15 +1,16 @@
 # Changelog
 
-## v2.3.0（2026-12-27）
+## v2.3.0（2026-12-28）
 
-本版基于全栈三模型盲审与两轮进化合议完成架构收口、共享零 DLL 基础层接线、全档位拟物壳体实装、旧资产原生 PNG-8 / Vista ICO 瘦身（包预算调整为 `13.5 MB` 预警 / `16.0 MB` 硬上限，当前候选包仍低于 `10.0 MB`）及大批近期设备适配与安全性加固。内置 **134 个读取器、70 个声明式方案族**，双语词典扩展至 **1,146 键**，素材库为 **V2.3（481 张）**。
+本版基于全栈三模型盲审与两轮进化合议完成架构收口、共享零 DLL 基础层接线、全档位拟物壳体实装、旧资产原生 PNG-8 / Vista ICO 瘦身（包预算调整为 `13.5 MB` 预警 / `16.0 MB` 硬上限，当前成品约 `10.01 MB`）及大批近期设备适配与安全性加固。内置 **134 个读取器、70 个声明式方案族**，双语词典扩展至 **1,149 键**，素材库为 **V2.3（481 张）**。
 
 ### 共享 UI 基础层、主题体系与资产升级
 
 - **零额外 DLL 的 `MyFinder.SharedUi` 基础层**：主程序与 `MyFinderSkinWidget.exe` 共用 `ThemeTokens6`（`nordic` / `mica` / `leica` / `neumorphic` / `nothing` / `retro` 6 套冻结主题 × 昼夜自适应，旧 5 键无损迁移）、`VectorIconRegistry`（60 枚 `20×20` 纯矢量图标）、`ThreeSlicePainter`（含 `JPEG + PNG-8 Alpha` 合成与有界 LRU 缓存）以及 `NoActivateMenuHost`（`WS_EX_NOACTIVATE` 外部点击关闭 + MyDockFinder 顶栏安全避让）。
 - **单份 `assets/ui-v2/` 实拍壳体与 6 角色体素宠**：P1–P7 全量接入钛银 / 胡桃木 / 黑曜石拟物壳体与 `b1` 徽章 / `b3` 火漆印章（`Package.ps1` 单份松散打包、无 WebP、`.NET 4.x System.Drawing` 原生解码）；P6 声学控台支持 1% 精密滚轮步进与 `output_toggle` 一键切源；P7 像素伙伴升级为 6 角色 `voxel64`（免费：史莱姆 / 熊猫 / 螃蟹；支持者：小恐龙；咖啡：小猫；曜金：小龙）。
 - **P3 24 套 Schema v1.3 皮肤重构与控制中心对齐**：消除同质化克隆与彩虹/花瓣杂色，`carbon` 纹理降为 `supporter`（rank 1）供黑曜碳纤卡启用；控制中心 4 款伴生摆件权益与 32 张昼夜预览图全面同步四档实装效果；清理 UI 残余 `★ / ✦ / ☕` 字符并补充 `MyFinderSkinWidget.exe` 版本号（`2.3.0.0`）与应用图标。
-- **待机 `0%` CPU、D2 窄窗与 D3 信号条**：收口主程序展卡流光、任务栏浮层与桌面小组件至事件驱动停表；控制中心支持 `560×500` 分屏窄窗折叠 `64px` 侧栏与视口内搜索下拉框；修复插件开启鼠标穿透后 `Ctrl + 左 Alt` 临时解锁唤醒（静止穿透态 `250ms` 低频位检，唤醒后 `50ms` 跟手）。
+- **待机 `0%` CPU、D2 窄窗与 D3 信号条**：控制中心支持 `560×500` 分屏窄窗折叠 `64px` 侧栏与视口内搜索下拉框；事件驱动停表收敛待机 CPU；修复插件开启鼠标穿透后 `Ctrl + 左 Alt` 临时解锁唤醒（静止穿透态 `250ms` 低频位检，唤醒后 `50ms` 跟手）。
+- **六套主题视觉定稿与全链路联动（RC8–RC9）**：内嵌 12 张实拍日/夜主题预览图（无松散 PNG 文件），外观页首屏置顶无裁切；控制中心与插件全部右键菜单、弹窗、Toast、搜索栏及皮肤画廊卡完整联动六套主题（含莱卡黄铜竖条、复古 `2px` 键帽底唇、无界直角方角 `DWM=1` + 朱红勾、新拟态双层软斜切、云母渐变高亮）；声学微控台采用形态 1，体素伙伴升级为无框四档区分，主界面采用裸嵌钛金徽章并默认启用实体棚拍表壳（支持手动切换）。
 
 ### 设备适配、安全松绑与核心可靠性（新增与调整项标 C 级待实机验证）
 
@@ -21,7 +22,7 @@
 
 - **私密领码与全链路脱敏**：赞赏登记迁入私密 R2 Claim Vault 并标记 `triage:supporter`（公开 Issue 零明文感谢码）；中继支持 `device-pack-v2-latest.json`；QQ 群发包校验与客户端本地诊断摘要补齐 `MF-SUP1.` / `MFQQ-` / `MF2F-` 脱敏及 `highlights[]` 过滤；修复发布运维脚本 `$repoRoot` 路径兼容与 `V2.3` `01..09` 真机图匹配器（`0/481` 误分类）。
 - **更新安全与包门禁升级**：移除非直连镜像源，修复 `304` 过期缓存复活与解压目录校验，`Sign-Release.ps1` 支持主启动器签名与 `-CreateOfflineSignedZip` 并对在线/离线双包统一执行终检；原位量化 `companions`、`wechat-qr.png`、`app-icon.ico`（Vista PNG 帧）与插件 `default-*.png` 并清理 `python314.zip` 4 个开发辅助文件，发布门禁定为 **`13.5 MB` 预警 / `16.0 MB` 硬上限**；打包与签名产出不可变 `build-lock.json` / `release-lock.json`。
-- **阶段一信任闭环加固（RC3–RC6）**：封死 `TrayApp` 热插拔/定向/settle 全屏旁路并在 Python Worker 实现跨进程全屏硬冻结（RC4–RC6 补齐：轮询中途进入全屏时在拓扑前与每个读取器派发前复查并整轮 `fullscreenDeferred` 延后、不计错误；RC5 独立 `StdinCommandPump` 读线程实时响应 `set_fullscreen_freeze` 且旧请求自带 `fullscreenFrozen=false` 不覆盖实时冻结，RC6 随非手动命令附带 `freezeGeneration` 实现 500ms 超时丢包自动自愈解冻，后台读取命令携带 `fullscreenFrozen`，`set_dpi` / `set_control` 与手动刷新不受影响；`GuardedHidDevice` 冻结期间拦截 Output / Feature 写入与 `get_feature_report` / `get_input_report` 主动控制传输，仅保留被动 `read()` 消费系统已缓冲的输入报告；Kraken V3 Pro / N9 串口、Misiom / Saitek IOCTL、Sony INZONE H9 串口及 StandardHID 原始通道冻结时零 I/O 早退）；`hid_guard.py` 为全部 59 个 `_PollFloor` 策略（62 通道）注入全局 Tier-0 危险命令黑名单、收紧单作用域上限 `40 → 24` 并固化 CI 棘轮门禁；`GenericBattery.ReadyCore` 拒绝未加载、版本不符或含任意非空 `Rejected` 行的设备包（合法空包即 `0` 条目且 `0` 条拒绝仍可加载，用于撤销）；新增跨语言 `contracts/redaction-vectors.json`（144 条正负黄金向量），`AdaptationEvidence.RedactSensitiveTokens` 改为 ASCII 边界并覆盖中文紧邻令牌、通用认证头、`MF-LEASE1.`、PEM 私钥与预签名 URL 参数（`VID:PID` 保留不被误伤），RC6 同步接入本地诊断摘要、`diagnostics.log`、反馈复制与浏览器直跳兜底；`CardImagePackMatcher` 改为后台可取消逐层有界扫盘（先拦重解析点与 2500 上限）；更新弹窗与 `MyFinderSkinWidget.exe` 接入中英双语（`1,146` 键，RC4/RC5 补齐设备详情验证等级与适配验证行、停止读取确认与托盘更新提示）并补齐高精度滚轮余数累加器。
+- **阶段一信任闭环加固（RC3–RC6）**：封死 `TrayApp` 热插拔/定向/settle 全屏旁路并在 Python Worker 实现跨进程全屏硬冻结（RC4–RC6 补齐：轮询中途进入全屏时在拓扑前与每个读取器派发前复查并整轮 `fullscreenDeferred` 延后、不计错误；RC5 独立 `StdinCommandPump` 读线程实时响应 `set_fullscreen_freeze` 且旧请求自带 `fullscreenFrozen=false` 不覆盖实时冻结，RC6 随非手动命令附带 `freezeGeneration` 实现 500ms 超时丢包自动自愈解冻，后台读取命令携带 `fullscreenFrozen`，`set_dpi` / `set_control` 与手动刷新不受影响；`GuardedHidDevice` 冻结期间拦截 Output / Feature 写入与 `get_feature_report` / `get_input_report` 主动控制传输，仅保留被动 `read()` 消费系统已缓冲的输入报告；Kraken V3 Pro / N9 串口、Misiom / Saitek IOCTL、Sony INZONE H9 串口及 StandardHID 原始通道冻结时零 I/O 早退）；`hid_guard.py` 为全部 59 个 `_PollFloor` 策略（62 通道）注入全局 Tier-0 危险命令黑名单、收紧单作用域上限 `40 → 24` 并固化 CI 棘轮门禁；`GenericBattery.ReadyCore` 拒绝未加载、版本不符或含任意非空 `Rejected` 行的设备包（合法空包即 `0` 条目且 `0` 条拒绝仍可加载，用于撤销）；新增跨语言 `contracts/redaction-vectors.json`（144 条正负黄金向量），`AdaptationEvidence.RedactSensitiveTokens` 改为 ASCII 边界并覆盖中文紧邻令牌、通用认证头、`MF-LEASE1.`、PEM 私钥与预签名 URL 参数（`VID:PID` 保留不被误伤），RC6 同步接入本地诊断摘要、`diagnostics.log`、反馈复制与浏览器直跳兜底；`CardImagePackMatcher` 改为后台可取消逐层有界扫盘（先拦重解析点与 2500 上限）；更新弹窗与 `MyFinderSkinWidget.exe` 接入中英双语（`1,149` 键，RC4/RC5 补齐设备详情验证等级与适配验证行、停止读取确认与托盘更新提示）并补齐高精度滚轮余数累加器。
 
 ## v2.2.0（2026-12-26）
 
