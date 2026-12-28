@@ -30,8 +30,8 @@ namespace AtkBatteryTray {
             leftCard.Dock = DockStyle.Top;
             leftCard.Margin = Sp(0, 0, 14, 0);
 
-            var swatchSection = new Panel { Dock = DockStyle.Top, Height = S(196), BackColor = palette.Card, Padding = Sp(10, 4, 10, 6) };
-            var swatchTitle = new Label { Text = Localization.T("appearance.palette", "主题配色"), Font = bodyFont, ForeColor = palette.Foreground, BackColor = palette.Card, AutoSize = true, Dock = DockStyle.Top, Padding = Sp(0, 0, 0, 8) };
+            var swatchSection = new Panel { Dock = DockStyle.Top, Height = S(292), BackColor = palette.Card, Padding = Sp(10, 8, 10, 8) };
+            var swatchTitle = new Label { Name = "SwatchTitle", Text = Localization.T("appearance.palette", "主题配色"), Font = bodyFont, ForeColor = palette.Foreground, BackColor = palette.Card, AutoSize = true, Dock = DockStyle.Top, Padding = Sp(0, 2, 0, 10) };
             var swatchGrid = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 3, RowCount = 2, BackColor = palette.Card, Margin = Padding.Empty };
             for (int c = 0; c < 3; c++) swatchGrid.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100f / 3f));
             for (int r = 0; r < 2; r++) swatchGrid.RowStyles.Add(new RowStyle(SizeType.Percent, 50f));
@@ -41,7 +41,7 @@ namespace AtkBatteryTray {
                 var card = new ControlCenterSwatchCard(k, ThemePalette.Name(k), locked, palette, dark, uiScale);
                 card.Dock = DockStyle.Fill;
                 card.UpdateState(palette, dark, currentStyle == k);
-                card.Margin = Sp(0, 0, i % 3 < 2 ? 6 : 0, 5);
+                card.Margin = Sp(3, 0, 3, 5);
                 card.Chosen += delegate {
                     if (ThemeTokens6.IsDonorOnly(k) && SupporterBadgeVerifier.ResolveActive(DeviceSettings.Current) == null) {
                         ShowNotice(ThemePalette.Name(k) + " · " + Localization.T("appearance.palette.supporter", "Supporters only"));
@@ -121,6 +121,13 @@ namespace AtkBatteryTray {
                 Localization.T("appearance.reduced_motion.desc", "减少面板展开、切换与进度条过渡动画"),
                 motionToggle, true);
 
+            // Docking requires reverse insertion order. Keyboard focus should start at the top.
+            swatchSection.TabIndex = 0;
+            themeRow.TabIndex = 1;
+            layoutRow.TabIndex = 2;
+            visualModeRow.TabIndex = 3;
+            fontRow.TabIndex = 4;
+            motionRow.TabIndex = 5;
             leftCard.Controls.Add(motionRow);
             leftCard.Controls.Add(fontRow);
             leftCard.Controls.Add(visualModeRow);
@@ -137,7 +144,16 @@ namespace AtkBatteryTray {
             grid.Controls.Add(rightWrap, 1, 0);
             // Keep all six swatches reachable alongside the compact navigation rail.
             grid.SizeChanged += delegate {
-                bool stack = grid.ClientSize.Width < S(680);
+                bool stack = grid.ClientSize.Width < S(736);
+                // Size the section before docking its grid. Changing a parent's height from
+                // a docked child's SizeChanged leaves that child at the previous height.
+                int contentWidth = grid.ClientSize.Width - (stack ? 0 : S(294) + S(14))
+                    - leftCard.Padding.Horizontal - swatchSection.Padding.Horizontal;
+                // Allow 6px between cards, 10px around the image and 5px below each row.
+                int imageWidth = Math.Max(0, contentWidth / 3 - S(16));
+                int rowHeight = (int)Math.Ceiling(imageWidth / ControlCenterSwatchCard.PreviewAspect) + S(35);
+                int height = swatchSection.Padding.Vertical + swatchTitle.PreferredHeight + 2 * rowHeight;
+                swatchSection.Height = Math.Max(S(292), Math.Min(S(420), height));
                 if (stack == (grid.RowCount == 2)) return;
                 grid.SuspendLayout();
                 try {

@@ -67,6 +67,12 @@ foreach ($preview in $companionPreviews) {
     $uiSources += ('/resource:' + $preview.FullName + ',CompanionPreview.' + $preview.Name)
     $donateExtraSources += [pscustomobject]@{path=('assets/companions/' + $preview.Name);sha256=(Get-FileHash -LiteralPath $preview.FullName -Algorithm SHA256).Hash.ToLowerInvariant()}
 }
+$themePreviews = @(Get-ChildItem -LiteralPath (Join-Path $projectRoot 'assets\themes') -Filter '*.png' -File | Sort-Object Name)
+if ($themePreviews.Count -ne 12) { throw ('Expected 12 theme previews in assets/themes, found ' + $themePreviews.Count + '. Run tools/Render-ThemePreviews.ps1.') }
+foreach ($preview in $themePreviews) {
+    $uiSources += ('/resource:' + $preview.FullName + ',ThemePreview.' + $preview.Name)
+    $donateExtraSources += [pscustomobject]@{path=('assets/themes/' + $preview.Name);sha256=(Get-FileHash -LiteralPath $preview.FullName -Algorithm SHA256).Hash.ToLowerInvariant()}
+}
 & $compiler /nologo /target:winexe /platform:x64 /optimize+ /debug:pdbonly "/win32icon:$iconPath" "/win32manifest:$manifestPath" /reference:System.Windows.Forms.dll /reference:System.Drawing.dll /reference:Accessibility.dll /reference:System.Runtime.Serialization.dll "/out:$(Join-Path $buildOutput 'AtkMouseBattery.exe')" $uiSources $assembly
 if ($LASTEXITCODE -ne 0) { throw 'Tray build failed.' }
 $launcherSource = Join-Path $PSScriptRoot 'launcher\MyFinderLauncher.cs'

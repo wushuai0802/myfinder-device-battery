@@ -532,6 +532,34 @@ namespace AtkBatteryTray {
                 border ?? p.Tokens[ThemeColor.ButtonBorder], fill, tint);
         }
 
+        internal static float SearchRadius(ThemePalette p) {
+            return VisualDesign.HighContrast ? 4f : p.Tokens.Metric(ThemeMetric.SearchRadius);
+        }
+
+        // Native TextBox children require the same opaque fill as their painted surround.
+        internal static Color SearchFill(ThemePalette p) {
+            return VisualDesign.HighContrast ? SystemColors.Window
+                : ThemeTokens6.Composite(p.Tokens[ThemeColor.SearchBackground], p.WindowBackground);
+        }
+
+        internal static RectangleF DrawSearch(Graphics g, RectangleF bounds, ThemePalette p,
+            bool hovered = false, float focus = 0f, bool dropdown = false) {
+            Color border = p.Tokens[ThemeColor.SearchBorder];
+            if (hovered) border = SharedMotionDriver.LerpColor(border, p.Muted, .55f);
+            if (focus > 0f) border = SharedMotionDriver.LerpColor(border, p.Accent, focus);
+            float radius = SearchRadius(p);
+            var face = Draw(g, bounds, p, ThemeColor.SearchBackground, radius, border, dropdown ? p.Card : SearchFill(p));
+            if (!face.IsEmpty && focus > .04f) {
+                bool hc = VisualDesign.HighContrast;
+                float grow = hc ? 0f : 1f;
+                var ring = RectangleF.Inflate(face, grow, grow);
+                using (var path = VisualDesign.RoundRect(ring.X, ring.Y, ring.Width, ring.Height, radius + grow))
+                using (var pen = new Pen(hc ? SystemColors.Highlight : Color.FromArgb((int)(48 * focus), p.Accent), 2f))
+                    g.DrawPath(pen, path);
+            }
+            return face;
+        }
+
         internal static void DrawWell(Graphics g, RectangleF bounds, ThemePalette p) {
             Draw(g, bounds, p, ThemeColor.WellBackground, p.SegmentRadius, p.Tokens[ThemeColor.WellBorder]);
         }
@@ -1466,7 +1494,6 @@ namespace AtkBatteryTray {
     // Hybrid Fluent owner-drawn rounded TextBox container wrapping a borderless native TextBox for full IME/accessibility.
     internal sealed class ControlCenterTextBox : Panel {
         readonly ThemePalette palette;
-        readonly bool dark;
         readonly TextBox inner;
         float dpi;
         bool hovered, focused;
@@ -1483,7 +1510,6 @@ namespace AtkBatteryTray {
 
         internal ControlCenterTextBox(string initialText, ThemePalette palette, bool dark, Font font, int width = 196, float dpi = 1f) {
             this.palette = palette;
-            this.dark = dark;
             this.dpi = ControlCenterTokens.ScaleFor(null, dpi);
             Size = ControlCenterTokens.Sz(width, 32, this.dpi);
             BackColor = palette.Card;
@@ -1495,19 +1521,18 @@ namespace AtkBatteryTray {
                 Text = initialText ?? "",
                 Font = font,
                 ShortcutsEnabled = true,
-                BackColor = FieldFill(false),
+                BackColor = ThemeSurfaceRenderer.SearchFill(palette),
                 ForeColor = VisualDesign.HighContrast ? SystemColors.WindowText : palette.Foreground,
                 Location = new Point(ControlCenterTokens.Px(10, this.dpi), ControlCenterTokens.Px(7, this.dpi)),
                 Width = Math.Max(ControlCenterTokens.Px(40, this.dpi), Width - ControlCenterTokens.Px(20, this.dpi))
             };
             inner.GotFocus += delegate {
                 if (IsDisposed || Disposing || inner.IsDisposed || inner.Disposing) return;
-                focused = true; SyncInnerBack(); Invalidate();
+                focused = true; Invalidate();
             };
             inner.LostFocus += delegate {
                 focused = false;
                 if (IsDisposed || Disposing || inner.IsDisposed || inner.Disposing) return;
-                SyncInnerBack();
                 Invalidate();
                 if (!committingOnEnter && Committed != null) Committed(this, EventArgs.Empty);
             };
@@ -1551,18 +1576,6 @@ namespace AtkBatteryTray {
             }
         }
 
-        Color FieldFill(bool isFocused) {
-            if (VisualDesign.HighContrast) return SystemColors.Window;
-            if (dark) return isFocused ? ThemePalette.Blend(palette.RaisedSurface, Color.White, 10) : palette.RaisedSurface;
-            return Color.White;
-        }
-
-        void SyncInnerBack() {
-            if (IsDisposed || Disposing || inner == null || inner.IsDisposed || inner.Disposing) return;
-            Color c = FieldFill(focused);
-            if (inner.BackColor != c) inner.BackColor = c;
-        }
-
         internal string ValueText { get { return inner.Text; } }
         internal void SetFontAndScale(Font font, int logicalWidth, float nextDpi) {
             dpi = ControlCenterTokens.ScaleFor(null, nextDpi);
@@ -1590,8 +1603,7 @@ namespace AtkBatteryTray {
 
         protected override void OnPaint(PaintEventArgs e) {
             var g = e.Graphics;
-            Color hostBg = ControlCenterTokens.OpaqueHostColor(this, palette.Card);
-            g.Clear(hostBg);
+            ThemeSurfaceRenderer.PaintHost(g, this, palette);
             float scale = ControlCenterTokens.ScaleFor(this, dpi);
             var st = g.Save();
             g.ScaleTransform(scale, scale);
@@ -1601,20 +1613,14 @@ namespace AtkBatteryTray {
                 float lw = Width / scale, lh = Height / scale;
                 if (lw <= 4f || lh <= 4f) return;
 
-                var rect = new RectangleF(1f, 1f, lw - 2f, lh - 2f);
-                Color fill = FieldFill(focused);
-                CompactRenderer.Fill(g, rect, fill, ControlCenterTokens.RadiusControl);
-
-                Color border = VisualDesign.HighContrast
-                    ? (focused ? SystemColors.Highlight : SystemColors.WindowText)
-                    : (focused ? palette.Selected : hovered ? palette.Muted : Color.FromArgb(dark ? 190 : 180, palette.Border));
-                using (var path = VisualDesign.RoundRect(rect.X, rect.Y, rect.Width, rect.Height, ControlCenterTokens.RadiusControl))
-                using (var pen = new Pen(border, focused ? 1.4f : 1f)) g.DrawPath(pen, path);
+                var rect = ThemeSurfaceRenderer.DrawSearch(g, new RectangleF(1f, 1f, lw - 2f, lh - 2f),
+                    palette, hovered, focused ? 1f : 0f);
 
                 // Fluent bottom accent bar when focused
-                if (focused && !VisualDesign.HighContrast) {
+                float pad = ThemeSurfaceRenderer.SearchRadius(palette);
+                if (focused && !VisualDesign.HighContrast && rect.Width > 2f * pad) {
                     using (var accentPen = new Pen(palette.Selected, 2f) { StartCap = LineCap.Round, EndCap = LineCap.Round }) {
-                        g.DrawLine(accentPen, rect.Left + 5f, rect.Bottom - 0.5f, rect.Right - 5f, rect.Bottom - 0.5f);
+                        g.DrawLine(accentPen, rect.Left + pad, rect.Bottom - 0.5f, rect.Right - pad, rect.Bottom - 0.5f);
                     }
                 }
             } finally { g.Restore(st); }
@@ -4650,6 +4656,48 @@ namespace AtkBatteryTray {
     }
 
     internal sealed class ControlCenterSwatchCard : Control {
+        internal const float PreviewAspect = 360f / 202f;
+        // One detached bitmap per canonical theme/tone, shared by successive page builds.
+        static readonly Dictionary<string, Bitmap> previews = new Dictionary<string, Bitmap>(StringComparer.Ordinal);
+
+        static ControlCenterSwatchCard() {
+            AppDomain.CurrentDomain.ProcessExit += DisposePreviews;
+            AppDomain.CurrentDomain.DomainUnload += DisposePreviews;
+        }
+
+        static void DisposePreviews(object sender, EventArgs e) {
+            lock (previews) {
+                foreach (var image in previews.Values) if (image != null) image.Dispose();
+                previews.Clear();
+            }
+        }
+
+        static Bitmap LoadPreview(string resource) {
+            using (var stream = typeof(ControlCenterSwatchCard).Assembly.GetManifestResourceStream(resource)) {
+                if (stream == null) return null;
+                try {
+                    using (var decoded = new Bitmap(stream)) return new Bitmap(decoded);
+                } catch (ArgumentException) { return null; }
+                catch (ExternalException) { return null; }
+            }
+        }
+
+        static bool DrawPreview(Graphics g, RectangleF scene, ThemePalette p) {
+            string resource = "ThemePreview.theme-" + p.ThemeKey + (p.Tokens.IsNight ? "-dark.png" : "-light.png");
+            lock (previews) {
+                Bitmap image;
+                if (!previews.TryGetValue(resource, out image)) previews[resource] = image = LoadPreview(resource);
+                if (image == null) return false;
+                g.InterpolationMode = InterpolationMode.HighQualityBicubic;
+                using (var wrap = new ImageAttributes()) {
+                    wrap.SetWrapMode(WrapMode.TileFlipXY);
+                    g.DrawImage(image, new[] { new PointF(scene.X, scene.Y), new PointF(scene.Right, scene.Y),
+                        new PointF(scene.X, scene.Bottom) }, new RectangleF(0, 0, image.Width, image.Height), GraphicsUnit.Pixel, wrap);
+                }
+                return true;
+            }
+        }
+
         readonly string styleKey;
         readonly string styleName;
         readonly bool locked;
@@ -4671,7 +4719,7 @@ namespace AtkBatteryTray {
             Cursor = NativeCursors.Hand;
             AccessibleName = styleName + (locked ? " · " + Localization.T("appearance.palette.supporter", "Supporters only") : "");
             AccessibleRole = AccessibleRole.RadioButton;
-            Size = ControlCenterTokens.Sz(92, 76, this.dpi);
+            Size = ControlCenterTokens.Sz(160, 114, this.dpi);
             SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw, true);
             SetStyle(ControlStyles.Opaque | ControlStyles.SupportsTransparentBackColor, false);
             BackColor = hostPalette.Card;
@@ -4679,12 +4727,23 @@ namespace AtkBatteryTray {
 
         internal string StyleKey { get { return styleKey; } }
 
+        void DrawAccessBadge(Graphics g, RectangleF badge, ThemePalette p) {
+            Color fill = VisualDesign.HighContrast ? SystemColors.Window : p.Foreground;
+            Color ink = VisualDesign.HighContrast ? SystemColors.WindowText : p.Card;
+            CompactRenderer.Fill(g, badge, fill, 8f);
+            using (var path = VisualDesign.RoundRect(badge.X, badge.Y, badge.Width, badge.Height, 8f))
+            using (var pen = new Pen(ink)) g.DrawPath(pen, path);
+            VectorIconRegistry.Draw(g, locked ? "lock" : "unlock", RectangleF.Inflate(badge, -4f, -1f), ink, IconRenderMode.Outline);
+        }
+
         void DrawThumbnail(Graphics g, RectangleF scene, ThemePalette p) {
             var state = g.Save();
             try {
                 g.PixelOffsetMode = PixelOffsetMode.Half;
                 using (var clip = VisualDesign.RoundRect(scene.X, scene.Y, scene.Width, scene.Height, 4f))
                     g.SetClip(clip, CombineMode.Intersect);
+                if (!VisualDesign.HighContrast && DrawPreview(g, scene, p)) return;
+                // System-color wireframe for high contrast and a safe fallback for missing resources.
                 ThemeSurfaceRenderer.DrawCanvas(g, scene, p);
                 float railW = Math.Min(32f, Math.Max(14f, (float)Math.Round(scene.Width * .21f)));
                 float railRight = scene.Left + railW;
@@ -4698,11 +4757,6 @@ namespace AtkBatteryTray {
                 CompactRenderer.Fill(g, new RectangleF(pill.X, pill.Y + 2f, 2f, pillH - 4f), indicator, .5f);
                 CompactRenderer.Fill(g, new RectangleF(pill.X + 4f, pill.Y + pillH / 2f - 1f, pill.Width - 6f, 2f), indicator, 1f);
                 CompactRenderer.Fill(g, new RectangleF(pill.X + 2f, pill.Bottom + 4f, pill.Width - 4f, 2f), p.Muted, 1f);
-                if (ThemeTokens6.IsDonorOnly(styleKey)) {
-                    float side = Math.Min(17f, railW - 1f);
-                    var marker = new RectangleF(scene.X + (railW - side) / 2f, scene.Bottom - side - 1f, side, side);
-                    VectorIconRegistry.Draw(g, locked ? "lock" : "unlock", marker, p.Foreground, IconRenderMode.Outline);
-                }
 
                 float x = railRight + 3f, w = scene.Right - x - 3f;
                 if (w < 16f || scene.Height < 22f) return;
@@ -4772,9 +4826,21 @@ namespace AtkBatteryTray {
 
                 var preview = ThemePalette.For(styleKey, dark);
                 float titleH = Math.Min(23f, lh * .34f);
-                var scene = new RectangleF(5f, 5f, lw - 10f, lh - titleH - 7f);
+                // Fit the frame to the image, including when the live preview stacks below the grid.
+                float imageH = Math.Max(0f, Math.Min((lw - 10f) / PreviewAspect, lh - titleH - 7f));
+                float imageW = imageH * PreviewAspect;
+                var scene = new RectangleF((lw - imageW) / 2f, (lh - titleH + 3f - imageH) / 2f, imageW, imageH);
                 if (scene.Width >= 26f && scene.Height >= 12f) DrawThumbnail(g, scene, preview);
-                CompactRenderer.DrawLabel(g, styleName, new RectangleF(3, lh - titleH - 2f, lw - 6f, titleH),
+                var title = new RectangleF(3, scene.Bottom, lw - 6f, titleH);
+                if (ThemeTokens6.IsDonorOnly(styleKey) && lw >= 52f && titleH >= 16f) {
+                    var badge = new RectangleF(lw - 28f, title.Y + (titleH - 16f) / 2f, 22f, 16f);
+                    DrawAccessBadge(g, badge, hostPalette);
+                    float right = badge.Left - 3f;
+                    float textWidth = CompactRenderer.MeasureSingleLineWidth(g, styleName, 12f, selected) + 4f;
+                    title.X = Math.Max(title.X, Math.Min(lw - right, right - textWidth));
+                    title.Width = right - title.Left;
+                }
+                CompactRenderer.DrawLabel(g, styleName, title,
                     12f, selected, selected ? hostPalette.Foreground : ControlCenterTokens.SecondaryText(hostPalette, dark), StringAlignment.Center);
                 if (Focused && ShowFocusCues) CompactRenderer.Outline(g, card, hostPalette.Accent, 1);
                 }
@@ -4935,7 +5001,7 @@ namespace AtkBatteryTray {
 
         protected override void OnPaint(PaintEventArgs e) {
             var g = e.Graphics;
-            g.Clear(palette.WindowBackground);
+            ThemeSurfaceRenderer.PaintHost(g, this, palette);
             float scale = ControlCenterTokens.ScaleFor(this, dpi);
             var st = g.Save();
             g.ScaleTransform(scale, scale);
@@ -4945,49 +5011,41 @@ namespace AtkBatteryTray {
                 g.TextRenderingHint = TextRenderingHint.ClearTypeGridFit;
                 float lw = Width / scale, lh = Height / scale;
 
-                var card = new RectangleF(1f, 1f, Math.Max(20f, lw - 2f), Math.Max(20f, lh - 2f));
-                Color surface = VisualDesign.HighContrast
-                    ? (selected ? palette.Selected : palette.Card)
-                    : (hovered ? palette.RaisedSurface : palette.Card);
-                CompactRenderer.Fill(g, card, surface, 11f);
-
-                Color emerald = ThemePalette.LevelColor(90, dark);
-                if (selected && !VisualDesign.HighContrast) {
-                    Color tint = pluginRunning ? emerald : palette.Accent;
-                    CompactRenderer.Fill(g, card, Color.FromArgb(dark ? 20 : 12, tint), 11f);
-                }
-
-                Color borderColor = selected
-                    ? (VisualDesign.HighContrast ? palette.SelectedForeground : (pluginRunning ? Color.FromArgb(dark ? 195 : 210, emerald) : Color.FromArgb(dark ? 175 : 190, palette.Accent)))
-                    : (VisualDesign.HighContrast ? palette.Foreground : Color.FromArgb(hovered ? (dark ? 96 : 112) : (dark ? 54 : 68), palette.Border));
-                using (var borderPath = VisualDesign.RoundRect(card.X, card.Y, card.Width, card.Height, 11f))
-                using (var borderPen = new Pen(borderColor, selected ? 1.6f : 1f)) {
-                    g.DrawPath(borderPen, borderPath);
-                }
+                Color emerald = ThemePalette.LevelColorFor(palette.ThemeKey, 90, dark);
+                Color accent = pluginRunning ? emerald : palette.Accent;
+                Color? tint = hovered ? palette.Interaction(false) : (Color?)null;
+                if (selected) tint = Color.FromArgb((dark ? 20 : 12) + (hovered ? 12 : 0), accent);
+                var card = ThemeSurfaceRenderer.DrawCard(g, new RectangleF(1.5f, 1.5f, lw - 3f, lh - 3f),
+                    palette, prominent: true, selected: selected, accent: selected ? (Color?)accent : null, tint: tint);
+                if (card.IsEmpty) return;
+                if (VisualDesign.HighContrast && selected)
+                    CompactRenderer.Fill(g, card, SystemColors.Highlight, ThemeSurfaceRenderer.CardRadius(palette));
 
                 var thumbRect = ComputeThumbRect(lh);
+                float thumbRadius = ThemeSurfaceRenderer.SearchRadius(palette);
                 previewBtnRect = ComputePreviewBtnRect(thumbRect);
                 bool showPreviewButton = (hovered || (Focused && ShowFocusCues)) && PreviewRequested != null;
                 if (VisualDesign.HighContrast) {
-                    using (var p = VisualDesign.RoundRect(thumbRect.X, thumbRect.Y, thumbRect.Width, thumbRect.Height, 8f))
-                    using (var pen = new Pen(palette.Foreground, 1f)) {
+                    Color ink = selected ? SystemColors.HighlightText : SystemColors.WindowText;
+                    using (var p = VisualDesign.RoundRect(thumbRect.X, thumbRect.Y, thumbRect.Width, thumbRect.Height, thumbRadius))
+                    using (var pen = new Pen(ink, 1f)) {
                         g.DrawPath(pen, p);
                     }
                     using (CompactRenderer.BeginControlTextSurface(g)) {
-                        CompactRenderer.DrawLabel(g, "UI", thumbRect, 12f, true, palette.Foreground, StringAlignment.Center);
+                        CompactRenderer.DrawLabel(g, "UI", thumbRect, 12f, true, ink, StringAlignment.Center);
                     }
                 } else {
                     string previewWallpaper = previewDark ? "dark" : "light";
-                    if (!SkinJsonLivePreviewRenderer.DrawCachedPreview(g, thumbRect, entry.FullPath, previewWallpaper, liveDevices, entry.FileName, 8f, previewDark, scale)) {
+                    if (!SkinJsonLivePreviewRenderer.DrawCachedPreview(g, thumbRect, entry.FullPath, previewWallpaper, liveDevices, entry.FileName, thumbRadius, previewDark, scale)) {
                         Color fbTop = previewDark ? ThemePalette.Blend(palette.RaisedSurface, Color.Black, 34) : ThemePalette.Blend(palette.RaisedSurface, Color.White, 90);
                         Color fbBot = previewDark ? ThemePalette.Blend(palette.Card, Color.Black, 74) : ThemePalette.Blend(palette.RaisedSurface, palette.Border, 68);
                         using (var bg = new LinearGradientBrush(thumbRect, fbTop, fbBot, 135f)) {
-                            using (var clip = VisualDesign.RoundRect(thumbRect.X, thumbRect.Y, thumbRect.Width, thumbRect.Height, 8f)) {
+                            using (var clip = VisualDesign.RoundRect(thumbRect.X, thumbRect.Y, thumbRect.Width, thumbRect.Height, thumbRadius)) {
                                 g.FillPath(bg, clip);
                             }
                         }
                     }
-                    using (var borderPath = VisualDesign.RoundRect(thumbRect.X, thumbRect.Y, thumbRect.Width, thumbRect.Height, 8f))
+                    using (var borderPath = VisualDesign.RoundRect(thumbRect.X, thumbRect.Y, thumbRect.Width, thumbRect.Height, thumbRadius))
                     using (var pen = new Pen(Color.FromArgb(dark ? 56 : 36, palette.Foreground), 1f)) {
                         g.DrawPath(pen, borderPath);
                     }
@@ -4995,8 +5053,8 @@ namespace AtkBatteryTray {
                         Color pFill = previewDark
                             ? Color.FromArgb(previewHovered ? 235 : 196, 15, 23, 42)
                             : Color.FromArgb(previewHovered ? 238 : 206, 24, 30, 42);
-                        CompactRenderer.Fill(g, previewBtnRect, pFill, 6f);
-                        using (var pp = VisualDesign.RoundRect(previewBtnRect.X, previewBtnRect.Y, previewBtnRect.Width, previewBtnRect.Height, 6f))
+                        CompactRenderer.Fill(g, previewBtnRect, pFill, palette.ButtonRadius);
+                        using (var pp = VisualDesign.RoundRect(previewBtnRect.X, previewBtnRect.Y, previewBtnRect.Width, previewBtnRect.Height, palette.ButtonRadius))
                         using (var ppen = new Pen(Color.FromArgb(previewHovered ? 170 : 95, 255, 255, 255), 0.8f)) {
                             g.DrawPath(ppen, pp);
                         }
@@ -5018,11 +5076,12 @@ namespace AtkBatteryTray {
                 float badgeW = 0f;
                 tierBadgeRect = RectangleF.Empty;
                 using (CompactRenderer.BeginControlTextSurface(g)) {
-                    if (showPreviewButton && !VisualDesign.HighContrast) {
+                    if (showPreviewButton) {
                         string prevLbl = lockedCollector
                             ? Localization.T("plugins.btn.try_preview", "试看")
                             : Localization.T("plugins.btn.preview", "预览");
-                        CompactRenderer.DrawLabel(g, prevLbl, previewBtnRect, 10.5f, true, Color.FromArgb(248, 250, 252), StringAlignment.Center, StringTrimming.None);
+                        if (VisualDesign.HighContrast) ThemeSurfaceRenderer.DrawButton(g, previewBtnRect, palette);
+                        CompactRenderer.DrawLabel(g, prevLbl, previewBtnRect, 10.5f, true, VisualDesign.HighContrast ? SystemColors.WindowText : Color.FromArgb(248, 250, 252), StringAlignment.Center, StringTrimming.None);
                     }
 
                     if (!String.IsNullOrEmpty(badgeText)) {
@@ -5077,8 +5136,9 @@ namespace AtkBatteryTray {
                     float chipW = Math.Min(textW, Math.Max(48f, tagW + 12f));
                     var chipRect = new RectangleF(textX, 37f, chipW, 19f);
                     if (!VisualDesign.HighContrast) {
-                        CompactRenderer.Fill(g, chipRect, Color.FromArgb(dark ? 20 : 12, palette.Foreground), 5f);
-                        using (var cp = VisualDesign.RoundRect(chipRect.X, chipRect.Y, chipRect.Width, chipRect.Height, 5f))
+                        float radius = palette.Tokens.Metric(ThemeMetric.ChipRadius);
+                        CompactRenderer.Fill(g, chipRect, Color.FromArgb(dark ? 20 : 12, palette.Foreground), radius);
+                        using (var cp = VisualDesign.RoundRect(chipRect.X, chipRect.Y, chipRect.Width, chipRect.Height, radius))
                         using (var pen = new Pen(Color.FromArgb(dark ? 28 : 20, palette.Foreground), 0.8f)) {
                             g.DrawPath(pen, cp);
                         }
@@ -5090,7 +5150,9 @@ namespace AtkBatteryTray {
                 }
 
                 if (Focused && ShowFocusCues) {
-                    CompactRenderer.Outline(g, card, palette.Accent, 1f);
+                    using (var path = VisualDesign.RoundRect(card.X, card.Y, card.Width, card.Height, ThemeSurfaceRenderer.CardRadius(palette)))
+                    using (var pen = new Pen(VisualDesign.HighContrast && selected ? SystemColors.HighlightText : palette.Accent, 2f))
+                        g.DrawPath(pen, path);
                 }
             } finally { g.Restore(st); }
         }
@@ -5471,7 +5533,7 @@ namespace AtkBatteryTray {
 
         protected override void OnPaint(PaintEventArgs e) {
             var g = e.Graphics;
-            g.Clear(palette.Card);
+            ThemeSurfaceRenderer.PaintHost(g, this, palette);
             float scale = ControlCenterTokens.ScaleFor(this, dpi);
             var st = g.Save();
             g.ScaleTransform(scale, scale);
@@ -5481,18 +5543,26 @@ namespace AtkBatteryTray {
                 g.TextRenderingHint = TextRenderingHint.ClearTypeGridFit;
                 float lw = Width / scale, lh = Height / scale;
                 if (lw <= 40f || lh <= 56f) return;
-                var box = new RectangleF(1f, 1f, lw - 2f, lh - 2f);
+                // Keep the miniature desktop (including the bottom taskbar) inside the material's face.
+                var face = ThemeSurfaceRenderer.DrawCard(g, new RectangleF(1.5f, 1.5f, lw - 3f, lh - 3f), palette);
+                float inset = VisualDesign.HighContrast || palette.HasCardBorder ? 1f : 1.5f;
+                g.TranslateTransform(face.X + inset, face.Y + inset);
+                lw = face.Width - 2f * inset;
+                lh = face.Height - 2f * inset;
+                var box = new RectangleF(0, 0, lw, lh);
                 var pref = previewSettings ?? new AudioBindings();
                 var wallSample = SimulatedWallpaperSample(backdropPreset);
                 var tbSample = SimulatedTaskbarSample(backdropPreset);
                 bool tbIsDark = tbSample.IsDarkBackdrop;
 
-                using (var clip = VisualDesign.RoundRect(box.X, box.Y, box.Width, box.Height, ControlCenterTokens.RadiusCard)) {
+                using (var clip = VisualDesign.RoundRect(box.X, box.Y, box.Width, box.Height, ThemeSurfaceRenderer.CardRadius(palette) - inset)) {
                     var state = g.Save();
-                    g.SetClip(clip);
+                    g.SetClip(clip, CombineMode.Intersect);
 
                     // 1. Simulated wallpaper matching the chosen preset
-                    if (backdropPreset == 1) {
+                    if (VisualDesign.HighContrast) {
+                        g.FillRectangle(SystemBrushes.Window, box);
+                    } else if (backdropPreset == 1) {
                         using (var bg = new LinearGradientBrush(box, Color.FromArgb(228, 236, 246), Color.FromArgb(196, 212, 230), 145f)) g.FillRectangle(bg, box);
                     } else if (backdropPreset == 2) {
                         using (var bg = new LinearGradientBrush(box, Color.FromArgb(26, 68, 124), Color.FromArgb(14, 34, 68), 145f)) g.FillRectangle(bg, box);
@@ -5587,18 +5657,19 @@ namespace AtkBatteryTray {
 
                     // 3. Simulated taskbar strip
                     var tb = new RectangleF(0, lh - 40, lw, 40);
-                    Color tbFill = backdropPreset == 3
+                    Color tbFill = VisualDesign.HighContrast ? SystemColors.Control : backdropPreset == 3
                         ? Color.FromArgb(148, 28, 32, 42)
                         : Color.FromArgb(242, tbSample.AverageColor.R, tbSample.AverageColor.G, tbSample.AverageColor.B);
                     using (var tbBrush = new SolidBrush(tbFill)) g.FillRectangle(tbBrush, tb);
-                    using (var topLine = new Pen(Color.FromArgb(tbIsDark ? 34 : 24, tbIsDark ? Color.White : Color.Black), 1f)) {
+                    using (var topLine = new Pen(VisualDesign.HighContrast ? SystemColors.ControlText : Color.FromArgb(tbIsDark ? 34 : 24, tbIsDark ? Color.White : Color.Black), 1f)) {
                         g.DrawLine(topLine, 0, lh - 40, lw, lh - 40);
                     }
                     float cx = Math.Min(lw * 0.36f, lw / 2f - 62f);
+                    Color taskIcon = VisualDesign.HighContrast ? SystemColors.ControlText : Color.FromArgb(tbIsDark ? 48 : 34, tbIsDark ? Color.White : Color.Black);
                     for (int i = 0; i < 4; i++) {
-                        CompactRenderer.Fill(g, new RectangleF(cx + i * 22f, lh - 28f, 16f, 16f), Color.FromArgb(tbIsDark ? 48 : 34, tbIsDark ? Color.White : Color.Black), 4f);
+                        CompactRenderer.Fill(g, new RectangleF(cx + i * 22f, lh - 28f, 16f, 16f), taskIcon, 4f);
                     }
-                    Color tbFg = tbIsDark ? Color.FromArgb(238, 240, 244) : Color.FromArgb(28, 32, 38);
+                    Color tbFg = VisualDesign.HighContrast ? SystemColors.ControlText : tbIsDark ? Color.FromArgb(238, 240, 244) : Color.FromArgb(28, 32, 38);
                     CompactRenderer.DrawLabel(g, "11:58\n2026/12/03", new RectangleF(lw - 78, lh - 38, 68, 36), 10f, false, tbFg, StringAlignment.Far);
 
                     // 4. Taskbar overlay live preview (Tab 2)
@@ -5671,16 +5742,15 @@ namespace AtkBatteryTray {
                     // 6. Subtle top-left live caption badge during animation demo
                     if (!String.IsNullOrEmpty(activeAnimCaption)) {
                         var capRect = new RectangleF(10f, 10f, 142f, 22f);
-                        CompactRenderer.Fill(g, capRect, Color.FromArgb(204, 18, 20, 26), 6f);
-                        using (var cPen = new Pen(Color.FromArgb(120, 255, 255, 255), 1f))
-                        using (var cPath = VisualDesign.RoundRect(capRect.X, capRect.Y, capRect.Width, capRect.Height, 6f)) g.DrawPath(cPen, cPath);
-                        CompactRenderer.DrawLabel(g, activeAnimCaption, capRect, 10.5f, true, Color.FromArgb(240, 244, 248), StringAlignment.Center);
+                        float radius = ThemeSurfaceRenderer.SearchRadius(palette);
+                        CompactRenderer.Fill(g, capRect, palette.Selected, radius);
+                        using (var cPen = new Pen(palette.SelectedForeground, 1f))
+                        using (var cPath = VisualDesign.RoundRect(capRect.X, capRect.Y, capRect.Width, capRect.Height, radius)) g.DrawPath(cPen, cPath);
+                        CompactRenderer.DrawLabel(g, activeAnimCaption, capRect, 10.5f, true, palette.SelectedForeground, StringAlignment.Center);
                     }
 
                     g.Restore(state);
                 }
-                using (var pen = new Pen(palette.Border, 1))
-                using (var path = VisualDesign.RoundRect(box.X, box.Y, box.Width, box.Height, ControlCenterTokens.RadiusCard)) g.DrawPath(pen, path);
             } finally { g.Restore(st); }
         }
 

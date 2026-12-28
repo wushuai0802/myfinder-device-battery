@@ -169,7 +169,7 @@ namespace AtkBatteryTray {
 
             SyncResponsiveLayout();
             ApplyChromeColors();
-            RebuildCurrentPage();
+            RebuildCurrentPage(true);
             LayoutGlobalSearch();
             LayoutToast();
             Resize += delegate {
@@ -314,8 +314,8 @@ namespace AtkBatteryTray {
             };
             globalSearchTopStrip.Paint += delegate(object sender, PaintEventArgs e) {
                 var g = e.Graphics;
-                g.Clear(palette.WindowBackground);
-                Color div = VisualDesign.HighContrast ? SystemColors.WindowText : Color.FromArgb(dark ? 28 : 22, palette.Border);
+                PaintSearchBackdrop(g, globalSearchTopStrip);
+                Color div = VisualDesign.HighContrast ? SystemColors.WindowText : palette.Tokens[ThemeColor.BarDivider];
                 using (var pen = new Pen(div, 1f)) {
                     g.DrawLine(pen, 0, globalSearchTopStrip.Height - 1, globalSearchTopStrip.Width, globalSearchTopStrip.Height - 1);
                 }
@@ -404,14 +404,14 @@ namespace AtkBatteryTray {
             globalSearchDropdown.SizeChanged += delegate { UpdateGlobalSearchDropdownRegion(); };
             globalSearchDropdown.Paint += delegate(object sender, PaintEventArgs e) {
                 var g = e.Graphics;
-                g.Clear(palette.Card);
-                g.SmoothingMode = SmoothingMode.AntiAlias;
-                var rect = new RectangleF(0.5f, 0.5f, Math.Max(8f, globalSearchDropdown.Width - 1f), Math.Max(8f, globalSearchDropdown.Height - 1f));
-                float radius = S(12);
-                CompactRenderer.Fill(g, rect, palette.Card, radius);
-                Color border = VisualDesign.HighContrast ? SystemColors.WindowText : Color.FromArgb(dark ? 160 : 120, palette.Border);
-                using (var path = VisualDesign.RoundRect(rect.X, rect.Y, rect.Width, rect.Height, radius))
-                using (var pen = new Pen(border, 1f)) g.DrawPath(pen, path);
+                g.Clear(palette.WindowBackground);
+                DrawMicaBackdrop(g, globalSearchDropdown);
+                var state = g.Save();
+                try {
+                    g.ScaleTransform(uiScale, uiScale);
+                    var rect = new RectangleF(.5f, .5f, globalSearchDropdown.Width / uiScale - 1f, globalSearchDropdown.Height / uiScale - 1f);
+                    ThemeSurfaceRenderer.DrawSearch(g, rect, palette, dropdown: true);
+                } finally { g.Restore(state); }
             };
 
             globalSearchHeader = new Panel { Name = "GlobalSearchHeader", Dock = DockStyle.Top, Height = S(30), BackColor = palette.Card, Margin = Padding.Empty };
@@ -576,10 +576,11 @@ namespace AtkBatteryTray {
             }
             globalSearchBar.BackColor = palette.WindowBackground;
             AssignFont(globalSearchInput, subFont);
-            globalSearchInput.BackColor = palette.Card;
+            globalSearchInput.BackColor = ThemeSurfaceRenderer.SearchFill(palette);
             globalSearchInput.ForeColor = VisualDesign.HighContrast ? SystemColors.WindowText : palette.Foreground;
             globalSearchDropdown.BackColor = palette.Card;
             globalSearchDropdown.Padding = Sp(10, 8, 10, 10);
+            UpdateGlobalSearchDropdownRegion();
             if (globalSearchHeader != null && !globalSearchHeader.IsDisposed) {
                 globalSearchHeader.BackColor = palette.Card;
                 globalSearchHeader.Height = S(30);
@@ -627,7 +628,7 @@ namespace AtkBatteryTray {
             int w = globalSearchDropdown.Width;
             int h = globalSearchDropdown.Height;
             if (w <= 4 || h <= 4) return;
-            float rad = Math.Min(S(12), Math.Min(w, h) / 2f);
+            float rad = Math.Min(uiScale * ThemeSurfaceRenderer.SearchRadius(palette), Math.Min(w, h) / 2f);
             Region oldRegion = globalSearchDropdown.Region;
             using (var gp = VisualDesign.RoundRect(0f, 0f, w, h, rad)) {
                 globalSearchDropdown.Region = new Region(gp);
@@ -701,15 +702,22 @@ namespace AtkBatteryTray {
                 var targetDdBounds = ComputeSearchDropdownBoundsInViewport(vpSz, barW, cachedSearchContentH, dropT, uiScale);
                 if (globalSearchDropdown.Bounds != targetDdBounds) {
                     globalSearchDropdown.SetBounds(targetDdBounds.X, targetDdBounds.Y, targetDdBounds.Width, targetDdBounds.Height);
-                    UpdateGlobalSearchDropdownRegion();
                 }
                 if (globalSearchDropdown.Visible) globalSearchDropdown.BringToFront();
                 if (layoutGlobalSearchHeader != null) layoutGlobalSearchHeader();
             }
         }
 
-        void PaintGlobalSearchBar(Graphics g) {
+        void PaintSearchBackdrop(Graphics g, Control target) {
             g.Clear(palette.WindowBackground);
+            if (VisualDesign.HighContrast) return;
+            DrawMicaBackdrop(g, target);
+            using (var brush = new SolidBrush(palette.Tokens[ThemeColor.BarBackground]))
+                g.FillRectangle(brush, target.ClientRectangle);
+        }
+
+        void PaintGlobalSearchBar(Graphics g) {
+            PaintSearchBackdrop(g, globalSearchBar);
             float scale = Math.Max(1f, uiScale);
             var st = g.Save();
             g.ScaleTransform(scale, scale);
@@ -720,38 +728,8 @@ namespace AtkBatteryTray {
                 float lw = globalSearchBar.Width / scale;
                 float lh = globalSearchBar.Height / scale;
                 float et = Math.Max(0f, Math.Min(1f, searchExpandT.Value));
-                var rect = new RectangleF(2.5f, 2.5f, Math.Max(12f, lw - 5f), Math.Max(12f, lh - 5f));
-                float radius = rect.Height / 2f;
-
-                Color fill;
-                Color border;
-                if (VisualDesign.HighContrast) {
-                    fill = SystemColors.Window;
-                    border = globalSearchExpanded ? SystemColors.Highlight : SystemColors.WindowText;
-                } else {
-                    int baseAmt = globalSearchHovered ? 255 : (dark ? 205 : 242);
-                    Color collapsedFill = ThemePalette.Blend(palette.WindowBackground, palette.Card, baseAmt);
-                    Color collapsedBorder = Color.FromArgb(globalSearchHovered ? (dark ? 190 : 175) : (dark ? 128 : 118), palette.Border);
-                    fill = SharedMotionDriver.LerpColor(collapsedFill, palette.Card, et);
-                    Color focusBorder = Color.FromArgb(dark ? 195 : 175, palette.Accent);
-                    border = SharedMotionDriver.LerpColor(collapsedBorder, focusBorder, et);
-                }
-                if (!VisualDesign.HighContrast && et > 0.04f) {
-                    var halo = new RectangleF(rect.X - 1.5f, rect.Y - 1.5f, rect.Width + 3f, rect.Height + 3f);
-                    using (var hp = VisualDesign.RoundRect(halo.X, halo.Y, halo.Width, halo.Height, halo.Height / 2f))
-                    using (var hpen = new Pen(Color.FromArgb((int)Math.Round((dark ? 48 : 34) * et), palette.Accent), 2.5f)) {
-                        g.DrawPath(hpen, hp);
-                    }
-                }
-                CompactRenderer.Fill(g, rect, fill, radius);
-                if (globalSearchInput != null && !globalSearchInput.IsDisposed && globalSearchInput.Visible) {
-                    Color opaqueInputFill = Color.FromArgb(255, fill.R, fill.G, fill.B);
-                    if (globalSearchInput.BackColor != opaqueInputFill) {
-                        globalSearchInput.BackColor = opaqueInputFill;
-                    }
-                }
-                using (var path = VisualDesign.RoundRect(rect.X, rect.Y, rect.Width, rect.Height, radius))
-                using (var pen = new Pen(border, 1f + 0.35f * et)) g.DrawPath(pen, path);
+                var rect = new RectangleF(1f, 1f, lw - 2f, lh - 2f);
+                ThemeSurfaceRenderer.DrawSearch(g, rect, palette, globalSearchHovered, et);
 
                 // Crisp search magnifying glass icon with smooth focus tint
                 Color idleIconCol = VisualDesign.HighContrast ? SystemColors.WindowText : Color.FromArgb(globalSearchHovered ? 245 : 205, secondary);
@@ -1063,7 +1041,9 @@ namespace AtkBatteryTray {
         internal void DrawMicaBackdrop(Graphics g, Control target) {
             if (closing || !ThemeSurfaceRenderer.Mica(palette) || pageHost == null) return;
             int x = 0, y = 0;
-            for (Control c = target; c != pageHost; c = c.Parent) {
+            // The search strip and dropdown are siblings of the scroll host. Sample the
+            // same field in their own viewport coordinates, independent of page scroll.
+            for (Control c = target; c != pageHost && c != pageViewport && c != globalSearchTopStrip; c = c.Parent) {
                 if (c == null) return;
                 x += c.Left;
                 y += c.Top;
@@ -2574,6 +2554,10 @@ namespace AtkBatteryTray {
                     }
                     SyncPageViewportLayout();
                     if (resetScroll) {
+                        // WinForms scrolls the active child into view after initial layout.
+                        // Keep focus on the page selector until the user tabs into Appearance.
+                        if (currentPage == ControlCenterPage.Appearance && (ActiveControl == null || pageHost.Contains(ActiveControl)))
+                            ActiveControl = rail;
                         pageHost.AutoScrollPosition = Point.Empty;
                         ApplyPendingSupportScroll();
                     } else if (savedScroll.X != 0 || savedScroll.Y != 0) {
