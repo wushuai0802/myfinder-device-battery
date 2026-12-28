@@ -63,6 +63,9 @@ foreach($res in @(@{Name='SupportConfig';File='support-config.json'},@{Name='Sup
 foreach($preview in @(Get-ChildItem -LiteralPath (Join-Path $root 'assets\companions') -Filter '*.png' -File | Sort-Object Name)){
     $appSources+=('/resource:'+$preview.FullName+',CompanionPreview.'+$preview.Name)
 }
+foreach($preview in @(Get-ChildItem -LiteralPath (Join-Path $root 'assets\themes') -Filter '*.png' -File | Sort-Object Name)){
+    $appSources+=('/resource:'+$preview.FullName+',ThemePreview.'+$preview.Name)
+}
 $menuSources=$appSources
 }
 $coreRegressions=@('AudioStateRegressionTests','VolumeMixerTests','BatteryHistoryTests','PopupStateRegressionTests','GenericDpiTests','WirelessDpiUiTests','MouseActivityTests','ActivityRefreshTests','NativeIdentityTests','UnadaptedDiagnosticTests','CardsFeedbackTests','FeedbackFormTests','FeedbackImagesTests','FeedbackRepliesTests','UiFeedbackTests','UiMenusTests','AssetPackArchiveTests')

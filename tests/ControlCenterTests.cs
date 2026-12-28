@@ -7416,15 +7416,165 @@ static class ControlCenterTests {
         } finally { VisualDesign.HighContrastOverride = previous; }
     }
 
+    static void SwatchImageAndHandles() {
+        var prevDpi = DialogDpi.DeviceDpiReader;
+        var prevContrast = VisualDesign.HighContrastOverride;
+        var cards = new List<ControlCenterSwatchCard>();
+        try {
+            DialogDpi.DeviceDpiReader = delegate { return 96; };
+            VisualDesign.HighContrastOverride = false;
+            var host = ThemePalette.For("nordic", false);
+            using (var process = System.Diagnostics.Process.GetCurrentProcess())
+            using (var frame = new Bitmap(370, 232)) {
+                foreach (string key in ThemePalette.Keys) {
+                    var card = new ControlCenterSwatchCard(key, ThemePalette.Name(key), ThemeTokens6.IsDonorOnly(key), host, false);
+                    cards.Add(card);
+                    card.Size = frame.Size;
+                    foreach (bool dark in new[] { false, true }) {
+                        string name = "ThemePreview.theme-" + key + (dark ? "-dark.png" : "-light.png");
+                        card.UpdateState(ThemePalette.For("nordic", dark), dark, true);
+                        card.DrawToBitmap(frame, card.ClientRectangle);
+                        // A native-size frame must match both product photos and their meters.
+                        using (var stream = typeof(ControlCenterSwatchCard).Assembly.GetManifestResourceStream(name))
+                        using (var photo = new Bitmap(stream))
+                        using (var crop = frame.Clone(new Rectangle(5, 5, 360, 202), PixelFormat.Format32bppArgb)) {
+                            // Allow subpixel rounding from GDI+ bicubic sampling and the rounded corners.
+                            double diff = MeanPixelDiff(photo, crop);
+                            Check(diff < 1.0, "real preview, unobscured devices, current tone " + name + " diff=" + diff);
+                        }
+                    }
+                    card.Size = new Size(160, 114);
+                    // Prime the regular font too. The native-size comparison used bold selection text.
+                    card.UpdateState(host, false, false);
+                    card.DrawToBitmap(frame, card.ClientRectangle);
+                }
+                uint gdi = GetGuiResources(process.Handle, 0), user = GetGuiResources(process.Handle, 1);
+                for (int i = 0; i < 40; i++) foreach (var card in cards) {
+                    bool dark = (i & 1) != 0;
+                    card.UpdateState(ThemePalette.For("nordic", dark), dark, i % 3 == 0);
+                    card.DrawToBitmap(frame, card.ClientRectangle);
+                }
+                uint afterGdi = GetGuiResources(process.Handle, 0), afterUser = GetGuiResources(process.Handle, 1);
+                Console.WriteLine("240 swatch paints before GC: GDI {0} -> {1}, USER {2} -> {3}", gdi, afterGdi, user, afterUser);
+                Check(gdi > 0 && user > 0 && afterGdi <= gdi && afterUser <= user, "zero swatch GDI/USER handle growth");
+            }
+        } finally {
+            foreach (var card in cards) card.Dispose();
+            DialogDpi.DeviceDpiReader = prevDpi;
+            VisualDesign.HighContrastOverride = prevContrast;
+        }
+    }
+
+    static void SearchAndGallerySurfaces() {
+        var previous = VisualDesign.HighContrastOverride;
+        var prevDpi = DialogDpi.DeviceDpiReader;
+        var skin = new SkinPluginEntry { FileName = "ink-crystal.json", DisplayName = "Ink",
+            FullPath = Path.Combine(FindSkinsDirectory(), "ink-crystal.json"), Description = "Battery" };
+        try {
+            DialogDpi.DeviceDpiReader = delegate { return 96; };
+            using (var f = new Fixture())
+            using (var form = new ControlCenterForm(f.Owner, ControlCenterPage.Appearance, null, null)) {
+                form.Opacity = 0;
+                form.ShowInTaskbar = false;
+                form.Show();
+                var bar = FindByName(form, "GlobalSearchBar");
+                var dropdown = FindByName(form, "GlobalSearchDropdown");
+                var input = FindByName(form, "CompatibilitySearchTextBox");
+                foreach (bool hc in new[] { false, true }) foreach (bool dark in new[] { false, true }) {
+                    VisualDesign.HighContrastOverride = hc;
+                    foreach (string key in ThemePalette.Keys) {
+                        string test = key + " dark=" + dark + " hc=" + hc;
+                        var p = ThemePalette.For(key, dark);
+                        SetField(form, "palette", p);
+                        SetField(form, "dark", dark);
+                        SetField(form, "secondary", p.Muted);
+                        typeof(ControlCenterForm).GetMethod("ClearMicaBackdrop", Private).Invoke(form, null);
+                        typeof(ControlCenterForm).GetMethod("ApplyGlobalSearchTheme", Private).Invoke(form, null);
+                        Check(ThemeSurfaceRenderer.SearchRadius(p) == (hc ? 4f : p.Tokens.Metric(ThemeMetric.SearchRadius)), "search radius " + test);
+                        var fill = hc ? SystemColors.Window : ThemeTokens6.Composite(p.Tokens[ThemeColor.SearchBackground], p.WindowBackground);
+                        using (var frame = new Bitmap(bar.Width, bar.Height)) {
+                            bar.DrawToBitmap(frame, bar.ClientRectangle);
+                            Check(HasVisualVariance(frame) && frame.GetPixel(bar.Width / 2, bar.Height / 4).ToArgb() == fill.ToArgb(),
+                                "collapsed search surface " + test);
+                        }
+                        form.ExpandGlobalSearch(false);
+                        using (var frame = new Bitmap(dropdown.Width, dropdown.Height))
+                        using (var expanded = new Bitmap(bar.Width, bar.Height)) {
+                            bar.DrawToBitmap(expanded, bar.ClientRectangle);
+                            dropdown.DrawToBitmap(frame, dropdown.ClientRectangle);
+                            Check(input.Visible && input.BackColor.ToArgb() == fill.ToArgb() && HasVisualVariance(expanded), "expanded search " + test);
+                            Check(dropdown.Visible && dropdown.Region != null && !dropdown.Region.IsVisible(0, 0)
+                                && dropdown.Region.IsVisible(frame.Width / 2, frame.Height / 2) && HasVisualVariance(frame), "search results " + test);
+                        }
+                        form.CollapseGlobalSearch();
+                        using (var gallery = new ControlCenterSkinGalleryCard(skin, p, dark, true, true))
+                        using (var field = new ControlCenterTextBox("Sample", p, dark, SystemFonts.MessageBoxFont))
+                        using (var placement = new ControlCenterPlacementPreview(p, dark))
+                        using (var image = new Bitmap(420, 144)) {
+                            field.DrawToBitmap(image, field.ClientRectangle);
+                            Check(field.InnerBox.BackColor == fill, "native field matches surround " + test);
+                            placement.Size = image.Size;
+                            placement.DrawToBitmap(image, placement.ClientRectangle);
+                            Check(HasVisualVariance(image), "placement surface " + test);
+                            gallery.Size = image.Size;
+                            gallery.SetTierBadge("Test", p.Selected, p.SelectedForeground);
+                            gallery.PreviewRequested += delegate { };
+                            SetField(gallery, "hovered", true);
+                            gallery.DrawToBitmap(image, gallery.ClientRectangle);
+                            var badge = (RectangleF)Field(gallery, "tierBadgeRect");
+                            var button = (RectangleF)Field(gallery, "previewBtnRect");
+                            Check(HasVisualVariance(image) && !badge.IsEmpty && !button.IsEmpty && !badge.IntersectsWith(button),
+                                "gallery preview and tier hit targets " + test);
+                            if (hc) Check(image.GetPixel(204, 110).ToArgb() == SystemColors.Highlight.ToArgb(), "gallery selection " + test);
+                        }
+                    }
+                }
+            }
+        } finally {
+            DialogDpi.DeviceDpiReader = prevDpi;
+            VisualDesign.HighContrastOverride = previous;
+        }
+    }
+
+    static void CheckSwatchLayout(Control page) {
+        var title = FindByName(page, "SwatchTitle");
+        Check(title != null && title.Height >= title.Font.Height + title.Padding.Vertical
+            && page.RectangleToClient(title.RectangleToScreen(title.ClientRectangle)).Top > 0, "palette heading fits above the grid");
+        var section = title.Parent;
+        var grid = section.Controls[0] as TableLayoutPanel;
+        Check(grid != null && grid.RowCount == 2 && grid.ColumnCount == 3 && grid.Top >= title.Bottom
+            && grid.Bottom == section.ClientSize.Height - section.Padding.Bottom, "both swatch rows fit inside the section");
+        foreach (Control card in grid.Controls)
+            Check(grid.ClientRectangle.Contains(card.Bounds) && card.Height > 90, "unclipped swatch " + card.AccessibleName);
+    }
+
     static void ThemePicker() {
         using (var f = new Fixture("mist", "light"))
         using (var form = new ControlCenterForm(f.Owner, ControlCenterPage.Appearance, delegate { }, delegate { })) {
             form.Show();
             Application.DoEvents();
+            var page = (Panel)Field(form, "pageHost");
+            Check(page.AutoScrollPosition.Y == 0, "Appearance opens at the top after automatic focus");
+            CheckSwatchLayout(page);
+            page.AutoScrollPosition = new Point(0, 55);
+            Application.DoEvents();
+            Check(page.AutoScrollPosition.Y < 0, "Appearance still allows intentional scrolling");
+            int scrolled = page.AutoScrollPosition.Y;
+            form.RefreshTheme();
+            Application.DoEvents();
+            Check(page.AutoScrollPosition.Y == scrolled, "same-page refresh preserves intentional scrolling");
+            form.SelectPage(ControlCenterPage.Placement);
+            form.SelectPage(ControlCenterPage.Appearance);
+            Application.DoEvents();
+            Check(page.AutoScrollPosition.Y == 0, "Appearance returns to the top after navigation");
+            CheckSwatchLayout(page);
+            foreach (int width in new[] { 1400, 680, 1040 }) {
+                ForceWindowSize(form, width, 680);
+                CheckSwatchLayout(page);
+            }
             var swatches = new List<Control>();
             CollectControls(form, delegate(Control c) { return c is ControlCenterSwatchCard; }, swatches);
             Check(swatches.Count == 6, "appearance shows all six theme swatches");
-            var page = (Panel)Field(form, "pageHost");
             using (var canvas = new Bitmap(page.ClientSize.Width, page.ClientSize.Height))
             using (var graphics = Graphics.FromImage(canvas)) {
                 form.DrawMicaBackdrop(graphics, page);
@@ -8343,6 +8493,8 @@ static class ControlCenterTests {
         VisualDesign.HighContrastOverride = false;
 
         Run("S1 swatches, cards and controls in both tones and high contrast", ThemeSurfaceMatrix);
+        Run("embedded theme images and swatch handles", SwatchImageAndHandles);
+        Run("search, gallery and placement surfaces across six themes", SearchAndGallerySurfaces);
         Run("six swatches and tier gates", ThemePicker);
         Run("B1/B3/P1 artwork and fallback", UiV2AssetRendering);
         Run("large desktop test precondition helper", LargeDesktopPreconditionHelper);

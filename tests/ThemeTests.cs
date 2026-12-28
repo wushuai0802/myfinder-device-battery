@@ -175,7 +175,30 @@ static class ThemeTests {
             }
         }
     }
+    static void EmbeddedThemePreviews() {
+        var assembly = typeof(ControlCenterSwatchCard).Assembly;
+        var names = Array.FindAll(assembly.GetManifestResourceNames(),
+            delegate(string name) { return name.StartsWith("ThemePreview.", StringComparison.Ordinal); });
+        Check(names.Length == 12, "exactly twelve embedded theme images");
+        long total = 0;
+        foreach (string style in Styles) foreach (string tone in new[] { "light", "dark" }) {
+            string name = "ThemePreview.theme-" + style + "-" + tone + ".png";
+            using (var stream = assembly.GetManifestResourceStream(name)) {
+                Check(stream != null && stream.Length > 0 && stream.Length <= 22 * 1024, "preview size budget " + name);
+                total += stream.Length;
+                using (var image = Image.FromStream(stream, false, true))
+                using (var pixels = new Bitmap(image)) {
+                    Check(image.RawFormat.Guid == ImageFormat.Png.Guid && image.Width == 360 && image.Height == 202,
+                        "decoded PNG dimensions " + name);
+                    Check(pixels.GetPixel(0, 0).A == 255 && pixels.GetPixel(359, 201).A == 255,
+                        "opaque control center canvas " + name);
+                }
+            }
+        }
+        Check(total <= 260000, "embedded theme preview total bytes " + total);
+    }
     static void ThemeSwatches(){
+        EmbeddedThemePreviews();
         foreach(string style in Styles)foreach(bool dark in new[]{true,false}){
             var p=ThemePalette.For(style,dark);
             Check(p.Card!=p.Accent&&p.Border!=p.Card&&p.Foreground!=p.Card,"each palette defines distinct card, border, foreground and accent: "+style+" "+dark);
