@@ -127,20 +127,50 @@ namespace AtkBatteryTray {
             } catch (Exception ex) { SafeDiagnostic.Transition("context_menu", "opened_clamp:" + ex.GetType().Name); }
         }
 
+        internal static int ResolveDwmCornerPreference(string themeKey, bool highContrast) {
+            if (highContrast) return 0; // DWMWCP_DEFAULT
+            return ThemeTokens6.Normalize(themeKey) == ThemeTokens6.Nothing ? 1 : 2; // DWMWCP_DONOTROUND : DWMWCP_ROUND
+        }
+
+        internal static Color ResolveMenuBorderColor(ThemeTokenSet tokens, bool highContrast) {
+            if (highContrast) return SystemColors.WindowText;
+            if (tokens == null) tokens = ThemeTokens6.Get(ThemeTokens6.DefaultKey, false);
+            Color surface = tokens.OpaqueSurface;
+            bool dark = tokens.IsNight;
+            string key = tokens.Key;
+            Color border;
+            if (key == ThemeTokens6.Mica) {
+                border = ThemeTokens6.Composite(dark ? Color.FromArgb(105, 118, 162, 210) : Color.FromArgb(110, 122, 160, 198), surface);
+            } else if (key == ThemeTokens6.Neumorphic) {
+                border = ThemeTokens6.Composite(dark ? Color.FromArgb(58, 220, 232, 246) : Color.FromArgb(58, 30, 48, 74), surface);
+            } else if (key == ThemeTokens6.Nothing) {
+                border = ThemeTokens6.Composite(Color.FromArgb(dark ? 88 : 135, tokens.Ink), surface);
+            } else {
+                border = tokens[ThemeColor.WindowBorder];
+                if (border.A == 0) border = tokens[ThemeColor.CardBorder];
+                if (border.A == 0) border = tokens[ThemeColor.Rule];
+                border = ThemeTokens6.Composite(border, surface);
+            }
+            if (ThemeTokens6.ContrastRatio(border, surface) < 1.25) {
+                border = ThemeTokens6.Composite(Color.FromArgb(dark ? 70 : 46, tokens.Ink), surface);
+            }
+            return border;
+        }
+
         static void ApplyWin11Corners(IntPtr hwnd) {
             if (hwnd == IntPtr.Zero) return;
             try {
                 if (VisualDesign.HighContrast) {
-                    int defaultCorner = 0; // DWMWCP_DEFAULT
+                    int defaultCorner = ResolveDwmCornerPreference(null, true); // DWMWCP_DEFAULT
                     int defaultBorder = unchecked((int)0xFFFFFFFF); // DWMWA_COLOR_DEFAULT
                     DwmSetWindowAttribute(hwnd, 33, ref defaultCorner, 4);
                     DwmSetWindowAttribute(hwnd, 34, ref defaultBorder, 4);
                     return;
                 }
-                int round = 2; // DWMWCP_ROUND
-                DwmSetWindowAttribute(hwnd, 33, ref round, 4);
                 var pal = ThemePalette.Current(Style.Dark);
-                int border = ColorTranslator.ToWin32(pal.Border);
+                int cornerPref = ResolveDwmCornerPreference(pal.ThemeKey, false);
+                DwmSetWindowAttribute(hwnd, 33, ref cornerPref, 4);
+                int border = ColorTranslator.ToWin32(ResolveMenuBorderColor(pal.Tokens, false));
                 DwmSetWindowAttribute(hwnd, 34, ref border, 4);
             } catch (Exception ex) { SafeDiagnostic.Transition("context_menu", "style:" + ex.GetType().Name); }
         }
@@ -225,10 +255,32 @@ namespace AtkBatteryTray {
 
             protected override void OnRenderToolStripBackground(ToolStripRenderEventArgs e) {
                 if (e == null || e.Graphics == null) return;
+                if (VisualDesign.HighContrast) {
+                    e.Graphics.Clear(SystemColors.Menu);
+                    return;
+                }
                 bool dark;
                 var pal = CurrentPalette(out dark);
-                Color bg = VisualDesign.HighContrast ? SystemColors.Menu : pal.Card;
-                e.Graphics.Clear(bg);
+                var tokens = pal.Tokens;
+                Color surface = tokens.OpaqueSurface;
+                string key = tokens.Key;
+                Rectangle bounds = e.AffectedBounds;
+                if (e.ToolStrip != null && e.ToolStrip.ClientSize.Width >= 2 && e.ToolStrip.ClientSize.Height >= 2) {
+                    bounds = new Rectangle(0, 0, e.ToolStrip.ClientSize.Width, e.ToolStrip.ClientSize.Height);
+                }
+                if ((key == ThemeTokens6.Mica || key == ThemeTokens6.Leica || key == ThemeTokens6.Neumorphic) && bounds.Width >= 2 && bounds.Height >= 2) {
+                    var grad = tokens.GradientOf(ThemeColor.CardBackground);
+                    if (grad != null) {
+                        Color baseBg = key == ThemeTokens6.Mica ? tokens.OpaqueWindow : surface;
+                        Color c1 = ThemeTokens6.Composite(grad.Start, baseBg);
+                        Color c2 = ThemeTokens6.Composite(grad.End, baseBg);
+                        using (var br = new LinearGradientBrush(bounds, c1, c2, grad.AngleDegrees - 90f, false)) {
+                            e.Graphics.FillRectangle(br, bounds);
+                        }
+                        return;
+                    }
+                }
+                e.Graphics.Clear(surface);
             }
 
             protected override void OnRenderImageMargin(ToolStripRenderEventArgs e) {
@@ -237,11 +289,62 @@ namespace AtkBatteryTray {
 
             protected override void OnRenderToolStripBorder(ToolStripRenderEventArgs e) {
                 if (e == null || e.Graphics == null || e.ToolStrip == null || e.ToolStrip.Width < 2 || e.ToolStrip.Height < 2) return;
+                int w = e.ToolStrip.Width;
+                int h = e.ToolStrip.Height;
+                if (VisualDesign.HighContrast) {
+                    using (var pen = new Pen(SystemColors.WindowText, 1f)) {
+                        e.Graphics.DrawRectangle(pen, 0, 0, w - 1, h - 1);
+                    }
+                    return;
+                }
                 bool dark;
                 var pal = CurrentPalette(out dark);
-                Color border = VisualDesign.HighContrast ? SystemColors.WindowText : pal.Border;
+                var tokens = pal.Tokens;
+                string key = tokens.Key;
+                var g = e.Graphics;
+                if (key == ThemeTokens6.Neumorphic) {
+                    Color outerLight = dark ? Color.FromArgb(52, 60, 74) : Color.FromArgb(248, 251, 255);
+                    Color outerDark = dark ? Color.FromArgb(17, 21, 27) : Color.FromArgb(194, 205, 220);
+                    Color innerLight = dark ? Color.FromArgb(30, 255, 255, 255) : Color.FromArgb(185, 255, 255, 255);
+                    Color innerDark = dark ? Color.FromArgb(75, 0, 0, 0) : Color.FromArgb(46, 120, 138, 162);
+                    using (var pOutL = new Pen(outerLight, 1f))
+                    using (var pOutD = new Pen(outerDark, 1f)) {
+                        g.DrawLine(pOutL, 0, 0, w - 2, 0);
+                        g.DrawLine(pOutL, 0, 0, 0, h - 2);
+                        g.DrawLine(pOutD, 1, h - 1, w - 1, h - 1);
+                        g.DrawLine(pOutD, w - 1, 1, w - 1, h - 1);
+                    }
+                    if (w >= 4 && h >= 4) {
+                        using (var pInL = new Pen(innerLight, 1f))
+                        using (var pInD = new Pen(innerDark, 1f)) {
+                            g.DrawLine(pInL, 1, 1, w - 3, 1);
+                            g.DrawLine(pInL, 1, 1, 1, h - 3);
+                            g.DrawLine(pInD, 2, h - 2, w - 2, h - 2);
+                            g.DrawLine(pInD, w - 2, 2, w - 2, h - 2);
+                        }
+                    }
+                    return;
+                }
+                Color border = ResolveMenuBorderColor(tokens, false);
                 using (var pen = new Pen(border, 1f)) {
-                    e.Graphics.DrawRectangle(pen, 0, 0, e.ToolStrip.Width - 1, e.ToolStrip.Height - 1);
+                    g.DrawRectangle(pen, 0, 0, w - 1, h - 1);
+                }
+                if (w >= 4 && h >= 4) {
+                    if (key == ThemeTokens6.Mica || key == ThemeTokens6.Leica || key == ThemeTokens6.Retro) {
+                        int hiAlpha = key == ThemeTokens6.Leica ? (dark ? 26 : 240)
+                            : key == ThemeTokens6.Mica ? (dark ? 46 : 225)
+                            : (dark ? 24 : 220);
+                        using (var hiPen = new Pen(Color.FromArgb(hiAlpha, Color.White), 1f)) {
+                            g.DrawLine(hiPen, 1, 1, w - 2, 1);
+                        }
+                    }
+                    if (key == ThemeTokens6.Retro && h >= 5) {
+                        Color lipColor = dark ? Color.FromArgb(16, 19, 22) : Color.FromArgb(157, 167, 166);
+                        using (var lipPen = new Pen(lipColor, 1f)) {
+                            g.DrawLine(lipPen, 1, h - 3, w - 2, h - 3);
+                            g.DrawLine(lipPen, 1, h - 2, w - 2, h - 2);
+                        }
+                    }
                 }
             }
 
@@ -254,20 +357,112 @@ namespace AtkBatteryTray {
 
                 bool dark;
                 var pal = CurrentPalette(out dark);
+                var tokens = pal.Tokens;
+                string key = tokens.Key;
                 var g = e.Graphics;
                 var state = g.Save();
                 try {
                     g.SmoothingMode = SmoothingMode.AntiAlias;
                     g.PixelOffsetMode = PixelOffsetMode.HighQuality;
-                    // Strictly symmetric [6px .. menuWidth - 6px] Fluent pill in menu coordinates regardless of item.Bounds.X
+                    // Strictly symmetric [6px .. menuWidth - 6px] pill in menu coordinates regardless of item.Bounds.X
                     int itemX = e.Item.Bounds.X;
                     float left = Math.Max(1f, 6f - itemX);
                     float right = Math.Max(left + 12f, menuW - 6f - itemX);
                     var rect = new RectangleF(left, 1.5f, right - left, Math.Max(8f, e.Item.Height - 3f));
-                    Color fill = VisualDesign.HighContrast
-                        ? SystemColors.Highlight
-                        : (dark ? Color.FromArgb(26, 255, 255, 255) : Color.FromArgb(18, 0, 0, 0));
-                    CompactRenderer.Fill(g, rect, fill, 6f);
+                    if (VisualDesign.HighContrast) {
+                        using (var path = VisualDesign.RoundRect(rect.X, rect.Y, rect.Width, rect.Height, 3f))
+                        using (var br = new SolidBrush(SystemColors.Highlight)) {
+                            g.FillPath(br, path);
+                        }
+                        return;
+                    }
+                    float radius = tokens.Metric(ThemeMetric.RailItemRadius);
+                    if (key == ThemeTokens6.Leica) {
+                        Color c1 = dark ? Color.FromArgb(45, 50, 59) : Color.FromArgb(230, 234, 241);
+                        Color c2 = dark ? Color.FromArgb(35, 39, 48) : Color.FromArgb(218, 224, 234);
+                        Color edge = dark ? Color.FromArgb(82, 70, 50) : Color.FromArgb(196, 204, 216);
+                        using (var path = VisualDesign.RoundRect(rect.X, rect.Y, rect.Width, rect.Height, radius))
+                        using (var br = new LinearGradientBrush(rect, c1, c2, 90f, false))
+                        using (var pen = new Pen(edge, 1f)) {
+                            g.FillPath(br, path);
+                            g.DrawPath(pen, path);
+                        }
+                        float barH = Math.Max(6f, rect.Height - 8f);
+                        var barRect = new RectangleF(rect.X + 1.5f, rect.Y + (rect.Height - barH) / 2f, 2.5f, barH);
+                        using (var barPath = VisualDesign.RoundRect(barRect.X, barRect.Y, barRect.Width, barRect.Height, 1.2f))
+                        using (var brassBr = new SolidBrush(tokens[ThemeColor.Accent])) {
+                            g.FillPath(brassBr, barPath);
+                        }
+                    } else if (key == ThemeTokens6.Retro) {
+                        float lip = 1.5f;
+                        var face = new RectangleF(rect.X, rect.Y, rect.Width, Math.Max(6f, rect.Height - lip));
+                        var lipRect = new RectangleF(rect.X, rect.Y + lip, rect.Width, face.Height);
+                        Color lipColor = dark ? Color.FromArgb(16, 19, 22) : Color.FromArgb(157, 167, 166);
+                        Color faceColor = dark ? Color.FromArgb(52, 59, 68) : Color.FromArgb(230, 236, 235);
+                        Color edgeColor = dark ? Color.FromArgb(72, 82, 94) : Color.FromArgb(168, 178, 177);
+                        using (var lipPath = VisualDesign.RoundRect(lipRect.X, lipRect.Y, lipRect.Width, lipRect.Height, radius))
+                        using (var lipBr = new SolidBrush(lipColor)) {
+                            g.FillPath(lipBr, lipPath);
+                        }
+                        using (var facePath = VisualDesign.RoundRect(face.X, face.Y, face.Width, face.Height, radius))
+                        using (var faceBr = new SolidBrush(faceColor))
+                        using (var edgePen = new Pen(edgeColor, 1f)) {
+                            g.FillPath(faceBr, facePath);
+                            if (face.Width > radius * 2f + 2f) {
+                                using (var hiPen = new Pen(Color.FromArgb(dark ? 28 : 210, Color.White), 1f)) {
+                                    g.DrawLine(hiPen, face.X + radius, face.Y + 1f, face.Right - radius, face.Y + 1f);
+                                }
+                            }
+                            g.DrawPath(edgePen, facePath);
+                        }
+                    } else if (key == ThemeTokens6.Nothing) {
+                        using (var path = VisualDesign.RoundRect(rect.X, rect.Y, rect.Width, rect.Height, radius))
+                        using (var br = new SolidBrush(tokens[ThemeColor.SegmentActiveBackground])) {
+                            g.FillPath(br, path);
+                        }
+                    } else if (key == ThemeTokens6.Neumorphic) {
+                        Color c1 = dark ? Color.FromArgb(40, 48, 62) : Color.FromArgb(223, 231, 241);
+                        Color c2 = dark ? Color.FromArgb(31, 37, 48) : Color.FromArgb(212, 222, 233);
+                        Color hiEdge = dark ? Color.FromArgb(46, 255, 255, 255) : Color.FromArgb(215, 255, 255, 255);
+                        Color shEdge = dark ? Color.FromArgb(95, 8, 10, 14) : Color.FromArgb(62, 142, 158, 180);
+                        using (var path = VisualDesign.RoundRect(rect.X, rect.Y, rect.Width, rect.Height, radius))
+                        using (var br = new LinearGradientBrush(rect, c1, c2, 55f, false)) {
+                            g.FillPath(br, path);
+                            var clipState = g.Save();
+                            try {
+                                g.SetClip(path, CombineMode.Intersect);
+                                using (var pHi = new Pen(hiEdge, 1.2f))
+                                using (var pSh = new Pen(shEdge, 1.2f)) {
+                                    g.DrawLine(pHi, rect.X + 1f, rect.Y + 1f, rect.Right - 2f, rect.Y + 1f);
+                                    g.DrawLine(pHi, rect.X + 1f, rect.Y + 1f, rect.X + 1f, rect.Bottom - 2f);
+                                    g.DrawLine(pSh, rect.X + 2f, rect.Bottom - 1f, rect.Right - 1f, rect.Bottom - 1f);
+                                    g.DrawLine(pSh, rect.Right - 1f, rect.Y + 2f, rect.Right - 1f, rect.Bottom - 1f);
+                                }
+                            } finally {
+                                g.Restore(clipState);
+                            }
+                        }
+                    } else if (key == ThemeTokens6.Mica) {
+                        Color c1 = dark ? Color.FromArgb(54, 124, 194, 255) : Color.FromArgb(140, 212, 232, 252);
+                        Color c2 = dark ? Color.FromArgb(30, 124, 194, 255) : Color.FromArgb(110, 198, 223, 248);
+                        using (var path = VisualDesign.RoundRect(rect.X, rect.Y, rect.Width, rect.Height, radius))
+                        using (var br = new LinearGradientBrush(rect, c1, c2, 72f, false)) {
+                            g.FillPath(br, path);
+                            if (rect.Width > radius * 2f + 2f) {
+                                using (var hiPen = new Pen(Color.FromArgb(dark ? 42 : 200, Color.White), 1f)) {
+                                    g.DrawLine(hiPen, rect.X + radius, rect.Y + 1f, rect.Right - radius, rect.Y + 1f);
+                                }
+                            }
+                        }
+                    } else {
+                        Color fill = dark
+                            ? ThemeTokens6.Composite(Color.FromArgb(28, 255, 255, 255), tokens.OpaqueSurface)
+                            : tokens[ThemeColor.RailActiveBackground];
+                        using (var path = VisualDesign.RoundRect(rect.X, rect.Y, rect.Width, rect.Height, radius))
+                        using (var br = new SolidBrush(fill)) {
+                            g.FillPath(br, path);
+                        }
+                    }
                 } finally {
                     g.Restore(state);
                 }
@@ -280,9 +475,14 @@ namespace AtkBatteryTray {
                 bool dark;
                 var pal = CurrentPalette(out dark);
                 bool active = e.Item.Enabled && (e.Item.Selected || e.Item.Pressed);
-                Color fg = VisualDesign.HighContrast
-                    ? (active ? SystemColors.HighlightText : (e.Item.Enabled ? SystemColors.MenuText : SystemColors.GrayText))
-                    : (e.Item.Enabled ? pal.Foreground : pal.Muted);
+                Color fg;
+                if (VisualDesign.HighContrast) {
+                    fg = active ? SystemColors.HighlightText : (e.Item.Enabled ? SystemColors.MenuText : SystemColors.GrayText);
+                } else if (active && pal.ThemeKey == ThemeTokens6.Nothing) {
+                    fg = pal.Tokens[ThemeColor.SegmentActiveInk];
+                } else {
+                    fg = e.Item.Enabled ? pal.Foreground : pal.Muted;
+                }
 
                 bool hasCheck = OwnerShowsCheckMargin(e.Item);
                 var mi = e.Item as ToolStripMenuItem;
@@ -312,9 +512,14 @@ namespace AtkBatteryTray {
                 var state = g.Save();
                 try {
                     g.SmoothingMode = SmoothingMode.AntiAlias;
-                    Color fg = VisualDesign.HighContrast
-                        ? ((e.Item.Selected || e.Item.Pressed) ? SystemColors.HighlightText : SystemColors.MenuText)
-                        : pal.Selected;
+                    Color fg;
+                    if (VisualDesign.HighContrast) {
+                        fg = (e.Item.Selected || e.Item.Pressed) ? SystemColors.HighlightText : SystemColors.MenuText;
+                    } else if (pal.ThemeKey == ThemeTokens6.Nothing || pal.ThemeKey == ThemeTokens6.Leica) {
+                        fg = pal.Tokens[ThemeColor.Accent];
+                    } else {
+                        fg = pal.Selected;
+                    }
                     float cx = Math.Max(10f, 16f - e.Item.Bounds.X);
                     float cy = e.Item.Height / 2f;
                     using (var pen = new Pen(fg, 1.8f) { StartCap = LineCap.Round, EndCap = LineCap.Round, LineJoin = LineJoin.Round }) {
@@ -335,11 +540,22 @@ namespace AtkBatteryTray {
                 if (menuW <= 0 || e.Item.Height <= 0) return;
                 bool dark;
                 var pal = CurrentPalette(out dark);
+                var tokens = pal.Tokens;
                 int y = e.Item.Height / 2;
                 int itemX = e.Item.Bounds.X;
                 int x1 = Math.Max(4, 12 - itemX);
                 int x2 = Math.Max(x1 + 8, menuW - 12 - itemX);
-                Color line = VisualDesign.HighContrast ? SystemColors.GrayText : Color.FromArgb(dark ? 110 : 60, pal.Border);
+                Color line;
+                if (VisualDesign.HighContrast) {
+                    line = SystemColors.GrayText;
+                } else {
+                    Color rule = ThemeTokens6.Composite(tokens[ThemeColor.Rule], tokens.OpaqueSurface);
+                    if (tokens.Key == ThemeTokens6.Mica || tokens.Key == ThemeTokens6.Neumorphic) {
+                        line = Color.FromArgb(dark ? 120 : 140, rule);
+                    } else {
+                        line = rule;
+                    }
+                }
                 using (var pen = new Pen(line, 1f)) {
                     e.Graphics.DrawLine(pen, x1, y, x2, y);
                 }
@@ -351,9 +567,15 @@ namespace AtkBatteryTray {
                 if (menuW <= 0 || e.Item.Width <= 0 || e.Item.Height <= 0) return;
                 bool dark;
                 var pal = CurrentPalette(out dark);
-                Color fg = VisualDesign.HighContrast
-                    ? ((e.Item.Selected || e.Item.Pressed) ? SystemColors.HighlightText : SystemColors.MenuText)
-                    : pal.Muted;
+                bool active = e.Item.Enabled && (e.Item.Selected || e.Item.Pressed);
+                Color fg;
+                if (VisualDesign.HighContrast) {
+                    fg = (e.Item.Selected || e.Item.Pressed) ? SystemColors.HighlightText : SystemColors.MenuText;
+                } else if (active && pal.ThemeKey == ThemeTokens6.Nothing) {
+                    fg = pal.Tokens[ThemeColor.SegmentActiveInk];
+                } else {
+                    fg = pal.Muted;
+                }
                 var g = e.Graphics;
                 var state = g.Save();
                 try {
@@ -399,7 +621,7 @@ namespace AtkBatteryTray {
         sealed class ThemedMenuColorTable : ProfessionalColorTable {
             static ThemePalette Pal { get { return ThemePalette.Current(Style.Dark); } }
             public override Color ToolStripDropDownBackground { get { return VisualDesign.HighContrast ? SystemColors.Menu : Pal.Card; } }
-            public override Color MenuBorder { get { return VisualDesign.HighContrast ? SystemColors.WindowText : Pal.Border; } }
+            public override Color MenuBorder { get { return ResolveMenuBorderColor(Pal.Tokens, VisualDesign.HighContrast); } }
             public override Color ImageMarginGradientBegin { get { return ToolStripDropDownBackground; } }
             public override Color ImageMarginGradientMiddle { get { return ToolStripDropDownBackground; } }
             public override Color ImageMarginGradientEnd { get { return ToolStripDropDownBackground; } }

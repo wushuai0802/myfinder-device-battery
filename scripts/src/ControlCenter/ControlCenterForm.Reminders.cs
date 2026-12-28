@@ -312,6 +312,7 @@ namespace AtkBatteryTray {
                     };
                     menu.Items.Add(mi);
                 }
+                ThemedContextMenu.Apply(menu);
                 ThemedDropdownHelper.ShowToggleMenu(this, whTplBtn, menu, "wh_menu");
             });
             whTplBtn.Name = "WebhookTemplateButton";

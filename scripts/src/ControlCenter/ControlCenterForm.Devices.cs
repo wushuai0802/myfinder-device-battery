@@ -3522,6 +3522,7 @@ namespace AtkBatteryTray {
                     };
                     menu.Items.Add(mi);
                 }
+                ThemedContextMenu.Apply(menu);
                 ThemedDropdownHelper.ShowToggleMenu(this, kindBtn, menu, "showcase_kind_menu");
             };
             rows.Add(CreateSettingRow("设备品类图标", "无自定义图片时显示的矢量图标类型", kindBtn, true));
@@ -3597,6 +3598,7 @@ namespace AtkBatteryTray {
                     };
                     menu.Items.Add(mi);
                 }
+                ThemedContextMenu.Apply(menu);
                 ThemedDropdownHelper.ShowToggleMenu(this, actTypeBtn, menu, "showcase_act_menu");
             };
             rows.Add(CreateSettingRow("点击卡片动作", "设置托盘面板中点击该展示卡时执行的趣味快捷动作（无硬件写入）", actTypeBtn, true));
@@ -3644,6 +3646,7 @@ namespace AtkBatteryTray {
                         };
                         menu.Items.Add(mi);
                     }
+                    ThemedContextMenu.Apply(menu);
                     ThemedDropdownHelper.ShowToggleMenu(this, sceneBtn, menu, "showcase_scene_menu");
                 };
                 rows.Add(CreateSettingRow("绑定场景预设", "点卡即可一键切换/退出对应游戏、会议或专注场景", sceneBtn, true));
@@ -3820,6 +3823,7 @@ namespace AtkBatteryTray {
                     };
                     menu.Items.Add(mi);
                 }
+                ThemedContextMenu.Apply(menu);
                 ThemedDropdownHelper.ShowToggleMenu(this, audioBindBtn, menu, "showcase_audio_menu");
             };
             rows.Add(CreateSettingRow("绑定音频端点", "可随时为展示卡关联独立麦克风、音箱或耳机端点", audioBindBtn, true));

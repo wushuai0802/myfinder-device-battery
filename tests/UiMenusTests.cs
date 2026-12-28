@@ -748,7 +748,7 @@ static class UiMenusTests {
             Run("grid pointer, spatial keyboard, focus and fallback region",GridInputAndRegion);Run("grid whole-row scroll, fixed controls and group height animation",GridScrollAndAnimation);
             if(args.Length==1&&args[0]=="--grid")return failures==0?0:1;
             Run("layout preferences, immediate save and popup heights",PanelLayoutPreferences);
-            Run("more-options rows",MoreRows);Run("control center and desktop placement entries",ControlCenterPlacementEntries);Run("preference order",PreferenceOrder);Run("font size preferences, large layout and 96 DPI integer coordinates",FontSizePreferencesAndLayout);Run("help actions and routes",HelpActions);Run("empty-card entry",EmptyCard);Run("hidden empty-card recovery",HiddenEmptyCard);Run("empty reasons and wrapped bounds",EmptyReasonsAndBounds);Run("hidden detail access",HiddenDetails);Run("tray rules and fixed devices",TrayRulesAndPins);Run("hidden fixed devices",HiddenFixedDevices);Run("native pin consistency",NativePins);Run("tray pagination and identity",TrayPaginationAndIdentity);Run("new and legacy volume defaults",LegacyVolumeDefaults);Run("help accessibility and bounds",HelpAccessibilityAndBounds);Run("SkinPluginLauncher built-in ordering, schema bounds, and atomic settings",SkinPluginLauncherOrderAndGuards);Run("ThemedContextMenu font lifecycle, dynamic dropdowns, and disposed guards",ThemedContextMenuLifecycleAndGuards);Run("PopupPages DPI stages, VolumeTrack bounds, and null wireless guards",PopupPagesSafetyGuards);Run("ThemedToastPopup NaN/Infinity scale and lifecycle guards",ThemedToastPopupScaleAndLifecycleGuards);
+            Run("more-options rows",MoreRows);Run("control center and desktop placement entries",ControlCenterPlacementEntries);Run("preference order",PreferenceOrder);Run("font size preferences, large layout and 96 DPI integer coordinates",FontSizePreferencesAndLayout);Run("help actions and routes",HelpActions);Run("empty-card entry",EmptyCard);Run("hidden empty-card recovery",HiddenEmptyCard);Run("empty reasons and wrapped bounds",EmptyReasonsAndBounds);Run("hidden detail access",HiddenDetails);Run("tray rules and fixed devices",TrayRulesAndPins);Run("hidden fixed devices",HiddenFixedDevices);Run("native pin consistency",NativePins);Run("tray pagination and identity",TrayPaginationAndIdentity);Run("new and legacy volume defaults",LegacyVolumeDefaults);Run("help accessibility and bounds",HelpAccessibilityAndBounds);Run("SkinPluginLauncher built-in ordering, schema bounds, and atomic settings",SkinPluginLauncherOrderAndGuards);Run("ThemedContextMenu font lifecycle, dynamic dropdowns, and disposed guards",ThemedContextMenuLifecycleAndGuards);Run("ThemedContextMenu six themes, high contrast, and static wiring scan",ThemedContextMenuSixThemesAndStaticScan);Run("PopupPages DPI stages, VolumeTrack bounds, and null wireless guards",PopupPagesSafetyGuards);Run("ThemedToastPopup NaN/Infinity scale and lifecycle guards",ThemedToastPopupScaleAndLifecycleGuards);
             Console.WriteLine(checks+" checks, "+failures+" failed groups; fake devices, no real clipboard/browser/settings writes");return failures==0?0:1;
         }finally{VisualDesign.HighContrastOverride=null;cached.SetValue(null,previous);}
     }
@@ -888,5 +888,148 @@ static class UiMenusTests {
         disposedToast.TriggerAction(ToastActionKind.Dismiss);
         disposedToast.TriggerAction(ToastActionKind.Dismiss);
         Check(fired==1,"TriggerAction after Dispose does not throw and remains single-fire");
+    }
+    static string BuildTestDonorToken(System.Security.Cryptography.RSACryptoServiceProvider rsa){
+        string json="{\"v\":1,\"app\":\"myfinder-device-battery\",\"nick\":\"RC9Test\",\"badge\":\"star\",\"tier\":\"supporter\",\"issued\":\"2026-12-28\",\"key_id\":\"primary\"}";
+        byte[] payload=System.Text.Encoding.UTF8.GetBytes(json);
+        byte[] sig=rsa.SignData(payload,System.Security.Cryptography.CryptoConfig.MapNameToOID("SHA256"));
+        return SupporterBadgeVerifier.TokenPrefix+Convert.ToBase64String(payload).TrimEnd('=').Replace('+','-').Replace('/','_')+"."+Convert.ToBase64String(sig).TrimEnd('=').Replace('+','-').Replace('/','_');
+    }
+    static bool CloseTo(Color a,Color b,int tol){
+        return Math.Abs(a.R-b.R)<=tol&&Math.Abs(a.G-b.G)<=tol&&Math.Abs(a.B-b.B)<=tol;
+    }
+    static Bitmap RenderMenuSample(string style,bool dark,bool hc,string donorToken){
+        DeviceSettings.UseTransientConfiguration(new AudioBindings {ThemeStyle=style,Theme=dark?"dark":"light",SupporterToken=donorToken,ReducedMotion=true,RememberReadings=false});
+        VisualDesign.HighContrastOverride=hc;
+        var invokeFlags=BindingFlags.Instance|BindingFlags.NonPublic;
+        using(var menu=new ContextMenuStrip {AutoSize=false,Size=new Size(200,96)}){
+            var hoverItem=new ToolStripMenuItem("悬停项") {AutoSize=false,Size=new Size(192,28),Checked=true};
+            hoverItem.Select();
+            var sep=new ToolStripSeparator {AutoSize=false,Size=new Size(192,8)};
+            var subItem=new ToolStripMenuItem("子菜单") {AutoSize=false,Size=new Size(192,28)};
+            subItem.DropDownItems.Add(new ToolStripMenuItem("子项"));
+            menu.Items.Add(hoverItem);
+            menu.Items.Add(sep);
+            menu.Items.Add(subItem);
+            ThemedContextMenu.Apply(menu);
+            var renderer=menu.Renderer;
+            var bmp=new Bitmap(200,96);
+            using(var g=Graphics.FromImage(bmp)){
+                g.SmoothingMode=System.Drawing.Drawing2D.SmoothingMode.None;
+                g.PixelOffsetMode=System.Drawing.Drawing2D.PixelOffsetMode.Default;
+                var bgArgs=new ToolStripRenderEventArgs(g,menu,new Rectangle(0,0,200,96),menu.BackColor);
+                renderer.GetType().GetMethod("OnRenderToolStripBackground",invokeFlags).Invoke(renderer,new object[]{bgArgs});
+                renderer.GetType().GetMethod("OnRenderToolStripBorder",invokeFlags).Invoke(renderer,new object[]{bgArgs});
+                renderer.GetType().GetMethod("OnRenderMenuItemBackground",invokeFlags).Invoke(renderer,new object[]{new ToolStripItemRenderEventArgs(g,hoverItem)});
+                renderer.GetType().GetMethod("OnRenderItemCheck",invokeFlags).Invoke(renderer,new object[]{new ToolStripItemImageRenderEventArgs(g,hoverItem,new Rectangle(0,0,24,28))});
+                renderer.GetType().GetMethod("OnRenderItemText",invokeFlags).Invoke(renderer,new object[]{new ToolStripItemTextRenderEventArgs(g,hoverItem,"悬停项",new Rectangle(28,0,140,28),menu.ForeColor,menu.Font,TextFormatFlags.Left)});
+                var sepState=g.Save();g.TranslateTransform(0,32);
+                renderer.GetType().GetMethod("OnRenderSeparator",invokeFlags).Invoke(renderer,new object[]{new ToolStripSeparatorRenderEventArgs(g,sep,false)});
+                g.Restore(sepState);
+                var subState=g.Save();g.TranslateTransform(0,44);
+                renderer.GetType().GetMethod("OnRenderArrow",invokeFlags).Invoke(renderer,new object[]{new ToolStripArrowRenderEventArgs(g,subItem,new Rectangle(170,0,20,28),menu.ForeColor,ArrowDirection.Right)});
+                g.Restore(subState);
+                Check(g.SmoothingMode==System.Drawing.Drawing2D.SmoothingMode.None&&g.PixelOffsetMode==System.Drawing.Drawing2D.PixelOffsetMode.Default,"Graphics state restored after rendering "+style+" dark="+dark+" hc="+hc);
+            }
+            return bmp;
+        }
+    }
+    static int BitmapDiff(Bitmap a,Bitmap b){
+        int diff=0;
+        for(int y=0;y<a.Height;y+=2)for(int x=0;x<a.Width;x+=2)if(a.GetPixel(x,y).ToArgb()!=b.GetPixel(x,y).ToArgb())diff++;
+        return diff;
+    }
+    static void ThemedContextMenuSixThemesAndStaticScan(){
+        var prevPref=DeviceSettings.Current;
+        var prevPub=SupporterBadgeVerifier.PublicKeyOverride;
+        var prevHc=VisualDesign.HighContrastOverride;
+        try{
+            string donorToken;
+            using(var rsa=new System.Security.Cryptography.RSACryptoServiceProvider(2048)){
+                rsa.PersistKeyInCsp=false;
+                SupporterBadgeVerifier.PublicKeyOverride=rsa.ToXmlString(false);
+                donorToken=BuildTestDonorToken(rsa);
+            }
+            string[] keys=MyFinder.SharedUi.ThemeTokens6.Keys;
+            foreach(bool dark in new[]{false,true}){
+                var shots=new Dictionary<string,Bitmap>();
+                try{
+                    foreach(string key in keys){
+                        int expectedCorner=key=="nothing"?1:2;
+                        Check(ThemedContextMenu.ResolveDwmCornerPreference(key,false)==expectedCorner,"DWM corner for "+key+" is "+expectedCorner);
+                        Check(ThemedContextMenu.ResolveDwmCornerPreference(key,true)==0,"DWM corner high contrast returns DWMWCP_DEFAULT for "+key);
+                        var tokens=MyFinder.SharedUi.ThemeTokens6.Get(key,dark);
+                        Color border=ThemedContextMenu.ResolveMenuBorderColor(tokens,false);
+                        Check(MyFinder.SharedUi.ThemeTokens6.ContrastRatio(border,tokens.OpaqueSurface)>=1.25,"menu border contrast >= 1.25 for "+key+" dark="+dark);
+                        Check(ThemedContextMenu.ResolveMenuBorderColor(tokens,true)==SystemColors.WindowText,"high contrast menu border uses WindowText");
+
+                        Bitmap normal=RenderMenuSample(key,dark,false,donorToken);
+                        shots[key]=normal;
+                        using(Bitmap hcBmp=RenderMenuSample(key,dark,true,donorToken)){
+                            Check(BitmapDiff(normal,hcBmp)>200,"high contrast visibly strips decorative theme paint for "+key+" dark="+dark);
+                        }
+                        if(key=="leica"){
+                            Color brass=dark?Color.FromArgb(212,172,98):Color.FromArgb(142,100,32);
+                            bool foundBrass=false;
+                            for(int y=4;y<24&&!foundBrass;y++)for(int x=6;x<=12&&!foundBrass;x++)if(CloseTo(normal.GetPixel(x,y),brass,12))foundBrass=true;
+                            Check(foundBrass,"leica hover renders brass left indicator bar (dark="+dark+")");
+                            using(Bitmap hcLeica=RenderMenuSample("leica",dark,true,donorToken)){
+                                bool hcBrass=false;
+                                for(int y=4;y<24&&!hcBrass;y++)for(int x=6;x<=12&&!hcBrass;x++)if(CloseTo(hcLeica.GetPixel(x,y),brass,12))hcBrass=true;
+                                Check(!hcBrass,"high contrast disables leica brass bar (dark="+dark+")");
+                            }
+                        }
+                        if(key=="retro"){
+                            Color lip=dark?Color.FromArgb(16,19,22):Color.FromArgb(157,167,166);
+                            Check(CloseTo(normal.GetPixel(100,93),lip,4)&&CloseTo(normal.GetPixel(100,94),lip,4),"retro menu renders solid 2px bottom keycap lip (dark="+dark+")");
+                        }
+                        if(key=="nothing"){
+                            Color red=dark?Color.FromArgb(255,85,56):Color.FromArgb(214,54,29);
+                            bool foundRed=false;
+                            for(int y=6;y<22&&!foundRed;y++)for(int x=10;x<=24&&!foundRed;x++)if(CloseTo(normal.GetPixel(x,y),red,18))foundRed=true;
+                            Check(foundRed,"nothing menu renders vermilion checkmark accent (dark="+dark+")");
+                        }
+                    }
+                    for(int i=0;i<keys.Length;i++)for(int j=i+1;j<keys.Length;j++){
+                        Check(BitmapDiff(shots[keys[i]],shots[keys[j]])>120,"distinct rendered output between "+keys[i]+" and "+keys[j]+" (dark="+dark+")");
+                    }
+                }finally{
+                    foreach(var kv in shots)if(kv.Value!=null)kv.Value.Dispose();
+                }
+            }
+        }finally{
+            VisualDesign.HighContrastOverride=prevHc;
+            SupporterBadgeVerifier.PublicKeyOverride=prevPub;
+            DeviceSettings.UseTransientConfiguration(prevPref);
+        }
+
+        // Static scan: verify all 10 ContextMenuStrip creations across the 5 Control Center files call ThemedContextMenu.Apply
+        string repoRoot=Environment.CurrentDirectory;
+        string[] relFiles={
+            Path.Combine("scripts","src","ControlCenter","ControlCenterForm.Devices.cs"),
+            Path.Combine("scripts","src","ControlCenter","ControlCenterForm.Plugins.cs"),
+            Path.Combine("scripts","src","ControlCenter","ControlCenterForm.Reminders.cs"),
+            Path.Combine("scripts","src","ControlCenter","ControlCenterForm.Settings.cs"),
+            Path.Combine("scripts","src","ControlCenter","ShowcaseDialogs.cs")
+        };
+        if(!File.Exists(Path.Combine(repoRoot,relFiles[0])))throw new Exception("Cannot locate repository root from "+repoRoot);
+        var rxCreate=new System.Text.RegularExpressions.Regex(@"\bvar\s+(\w+)\s*=\s*new\s+ContextMenuStrip\b");
+        int totalMenus=0;
+        foreach(string rel in relFiles){
+            string[] lines=File.ReadAllLines(Path.Combine(repoRoot,rel));
+            for(int i=0;i<lines.Length;i++){
+                var m=rxCreate.Match(lines[i]);
+                if(!m.Success)continue;
+                totalMenus++;
+                string varName=m.Groups[1].Value;
+                bool applied=false;
+                int limit=Math.Min(lines.Length,i+80);
+                for(int j=i+1;j<limit;j++){
+                    if(lines[j].Contains("ThemedContextMenu.Apply("+varName+")")){applied=true;break;}
+                }
+                Check(applied,rel+":"+(i+1)+" calls ThemedContextMenu.Apply("+varName+") before showing");
+            }
+        }
+        Check(totalMenus==10,"static scan verified exact 10 ContextMenuStrip sites (actual "+totalMenus+")");
     }
 }

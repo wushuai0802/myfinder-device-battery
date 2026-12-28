@@ -731,6 +731,7 @@ namespace AtkBatteryTray {
                     cm.Items.Add(new ToolStripSeparator());
                     addPreset(Localization.T("plugins.ai.preset.founder_gold", "18K 曜金声学殿堂（曜金独占）"), "founder-gold", true);
                     addPreset(Localization.T("plugins.ai.preset.holo_prism", "全息棱镜流光矩阵（曜金独占）"), "holo-prism", true);
+                    ThemedContextMenu.Apply(cm);
                     ThemedDropdownHelper.ShowToggleMenu(this, presetBtn, cm, "ai_preset_menu");
                 };
                 aiBtns.Controls.Add(presetBtn);

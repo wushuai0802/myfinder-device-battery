@@ -2275,6 +2275,142 @@ static partial class SkinWidgetTests {
         }
     }
 
+    static bool CloseTo(Color a, Color b, int tol) {
+        return Math.Abs(a.R - b.R) <= tol && Math.Abs(a.G - b.G) <= tol && Math.Abs(a.B - b.B) <= tol;
+    }
+
+    static Bitmap RenderPluginMenuSample(string style, bool dark, bool hc) {
+        PluginContextMenu.StyleOverrideForTest = style;
+        PluginContextMenu.DarkOverrideForTest = dark;
+        PluginContextMenu.HighContrastOverrideForTest = hc;
+        var invokeFlags = BindingFlags.Instance | BindingFlags.NonPublic;
+        using (var menu = new ContextMenuStrip { AutoSize = false, Size = new Size(200, 96) }) {
+            var hoverItem = new ToolStripMenuItem("悬停项") { AutoSize = false, Size = new Size(192, 28), Checked = true };
+            hoverItem.Select();
+            var sep = new ToolStripSeparator { AutoSize = false, Size = new Size(192, 8) };
+            var subItem = new ToolStripMenuItem("子菜单") { AutoSize = false, Size = new Size(192, 28) };
+            subItem.DropDownItems.Add(new ToolStripMenuItem("子项"));
+            menu.Items.Add(hoverItem);
+            menu.Items.Add(sep);
+            menu.Items.Add(subItem);
+            PluginContextMenu.Apply(menu);
+            var renderer = menu.Renderer;
+            var bmp = new Bitmap(200, 96);
+            using (var g = Graphics.FromImage(bmp)) {
+                g.SmoothingMode = System.Drawing.Drawing2D.SmoothingMode.None;
+                g.PixelOffsetMode = System.Drawing.Drawing2D.PixelOffsetMode.Default;
+                var bgArgs = new ToolStripRenderEventArgs(g, menu, new Rectangle(0, 0, 200, 96), menu.BackColor);
+                renderer.GetType().GetMethod("OnRenderToolStripBackground", invokeFlags).Invoke(renderer, new object[] { bgArgs });
+                renderer.GetType().GetMethod("OnRenderToolStripBorder", invokeFlags).Invoke(renderer, new object[] { bgArgs });
+                renderer.GetType().GetMethod("OnRenderMenuItemBackground", invokeFlags).Invoke(renderer, new object[] { new ToolStripItemRenderEventArgs(g, hoverItem) });
+                renderer.GetType().GetMethod("OnRenderItemCheck", invokeFlags).Invoke(renderer, new object[] { new ToolStripItemImageRenderEventArgs(g, hoverItem, new Rectangle(0, 0, 24, 28)) });
+                renderer.GetType().GetMethod("OnRenderItemText", invokeFlags).Invoke(renderer, new object[] { new ToolStripItemTextRenderEventArgs(g, hoverItem, "悬停项", new Rectangle(28, 0, 140, 28), menu.ForeColor, menu.Font, TextFormatFlags.Left) });
+                var sepState = g.Save();
+                g.TranslateTransform(0, 32);
+                renderer.GetType().GetMethod("OnRenderSeparator", invokeFlags).Invoke(renderer, new object[] { new ToolStripSeparatorRenderEventArgs(g, sep, false) });
+                g.Restore(sepState);
+                var subState = g.Save();
+                g.TranslateTransform(0, 44);
+                renderer.GetType().GetMethod("OnRenderArrow", invokeFlags).Invoke(renderer, new object[] { new ToolStripArrowRenderEventArgs(g, subItem, new Rectangle(170, 0, 20, 28), menu.ForeColor, ArrowDirection.Right) });
+                g.Restore(subState);
+                Check(g.SmoothingMode == System.Drawing.Drawing2D.SmoothingMode.None && g.PixelOffsetMode == System.Drawing.Drawing2D.PixelOffsetMode.Default,
+                    "PluginContextMenu restores Graphics state for " + style + " dark=" + dark + " hc=" + hc);
+            }
+            return bmp;
+        }
+    }
+
+    static void PluginContextMenuSixThemesAndHandleSafety() {
+        var prevDark = PluginContextMenu.DarkOverrideForTest;
+        var prevStyle = PluginContextMenu.StyleOverrideForTest;
+        var prevHc = PluginContextMenu.HighContrastOverrideForTest;
+        var prevSource = PluginContextMenu.ThemeKeySource;
+        try {
+            PluginContextMenu.ThemeKeySource = null;
+            string[] keys = MyFinder.SharedUi.ThemeTokens6.Keys;
+            foreach (bool dark in new[] { false, true }) {
+                var shots = new Dictionary<string, Bitmap>();
+                try {
+                    foreach (string key in keys) {
+                        int expectedCorner = key == "nothing" ? 1 : 2;
+                        Check(PluginContextMenu.ResolveDwmCornerPreference(key, false) == expectedCorner, "plugin DWM corner for " + key + " is " + expectedCorner);
+                        Check(PluginContextMenu.ResolveDwmCornerPreference(key, true) == 0, "plugin DWM corner high contrast returns 0 for " + key);
+                        var tokens = MyFinder.SharedUi.ThemeTokens6.Get(key, dark);
+                        Color border = PluginContextMenu.ResolveMenuBorderColor(tokens, false);
+                        Check(MyFinder.SharedUi.ThemeTokens6.ContrastRatio(border, tokens.OpaqueSurface) >= 1.25, "plugin border contrast >= 1.25 for " + key + " dark=" + dark);
+                        Check(PluginContextMenu.ResolveMenuBorderColor(tokens, true) == SystemColors.WindowText, "plugin high contrast border uses WindowText");
+
+                        Bitmap normal = RenderPluginMenuSample(key, dark, false);
+                        shots[key] = normal;
+                        using (Bitmap hcBmp = RenderPluginMenuSample(key, dark, true)) {
+                            Check(PixelDifferences(normal, hcBmp) > 200, "plugin high contrast strips theme decoration for " + key + " dark=" + dark);
+                        }
+                        if (key == "leica") {
+                            Color brass = dark ? Color.FromArgb(212, 172, 98) : Color.FromArgb(142, 100, 32);
+                            bool foundBrass = false;
+                            for (int y = 4; y < 24 && !foundBrass; y++)
+                                for (int x = 6; x <= 12 && !foundBrass; x++)
+                                    if (CloseTo(normal.GetPixel(x, y), brass, 12)) foundBrass = true;
+                            Check(foundBrass, "plugin leica hover renders brass left indicator bar (dark=" + dark + ")");
+                            using (Bitmap hcLeica = RenderPluginMenuSample("leica", dark, true)) {
+                                bool hcBrass = false;
+                                for (int y = 4; y < 24 && !hcBrass; y++)
+                                    for (int x = 6; x <= 12 && !hcBrass; x++)
+                                        if (CloseTo(hcLeica.GetPixel(x, y), brass, 12)) hcBrass = true;
+                                Check(!hcBrass, "plugin high contrast disables leica brass bar (dark=" + dark + ")");
+                            }
+                        }
+                        if (key == "retro") {
+                            Color lip = dark ? Color.FromArgb(16, 19, 22) : Color.FromArgb(157, 167, 166);
+                            Check(CloseTo(normal.GetPixel(100, 93), lip, 4) && CloseTo(normal.GetPixel(100, 94), lip, 4),
+                                "plugin retro menu renders solid 2px bottom keycap lip (dark=" + dark + ")");
+                        }
+                        if (key == "nothing") {
+                            Color red = dark ? Color.FromArgb(255, 85, 56) : Color.FromArgb(214, 54, 29);
+                            bool foundRed = false;
+                            for (int y = 6; y < 22 && !foundRed; y++)
+                                for (int x = 10; x <= 24 && !foundRed; x++)
+                                    if (CloseTo(normal.GetPixel(x, y), red, 18)) foundRed = true;
+                            Check(foundRed, "plugin nothing menu renders vermilion checkmark accent (dark=" + dark + ")");
+                        }
+                    }
+                    for (int i = 0; i < keys.Length; i++)
+                        for (int j = i + 1; j < keys.Length; j++)
+                            Check(PixelDifferences(shots[keys[i]], shots[keys[j]]) > 120,
+                                "plugin distinct rendered output between " + keys[i] + " and " + keys[j] + " (dark=" + dark + ")");
+                } finally {
+                    foreach (var kv in shots) if (kv.Value != null) kv.Value.Dispose();
+                }
+            }
+
+            // Warm-up + 72 render passes verifying zero GDI/USER handle leaks
+            var self = Process.GetCurrentProcess();
+            IntPtr proc = self.Handle;
+            using (var warm = RenderPluginMenuSample("mica", false, false)) { }
+            GC.Collect(); GC.WaitForPendingFinalizers(); Application.DoEvents();
+            int gdiBefore = GetGuiResources(proc, 0);
+            int userBefore = GetGuiResources(proc, 1);
+            for (int round = 0; round < 6; round++) {
+                foreach (string key in keys) {
+                    foreach (bool dark in new[] { false, true }) {
+                        using (var shot = RenderPluginMenuSample(key, dark, false)) { }
+                    }
+                }
+            }
+            GC.Collect(); GC.WaitForPendingFinalizers(); Application.DoEvents();
+            int gdiAfter = GetGuiResources(proc, 0);
+            int userAfter = GetGuiResources(proc, 1);
+            GC.KeepAlive(self);
+            Check(gdiBefore > 0 && gdiAfter - gdiBefore <= 8 && userAfter - userBefore <= 8,
+                "72 plugin context menu theme renders leak no handles (GDI " + gdiBefore + "->" + gdiAfter + ", USER " + userBefore + "->" + userAfter + ")");
+        } finally {
+            PluginContextMenu.DarkOverrideForTest = prevDark;
+            PluginContextMenu.StyleOverrideForTest = prevStyle;
+            PluginContextMenu.HighContrastOverrideForTest = prevHc;
+            PluginContextMenu.ThemeKeySource = prevSource;
+        }
+    }
+
     [STAThread]
     static int Main(string[] args) {
         outputDir = args.Length > 0 ? Path.GetFullPath(args[0]) : Path.Combine(Path.GetTempPath(), "myfinder-skin-widget-tests");
@@ -2293,6 +2429,7 @@ static partial class SkinWidgetTests {
         Run("LayeredSkinWindow click-through, Ctrl+LeftAlt unlock, WM_CANCELMODE, atomic settings", LayeredWindowClickThroughAndSettings);
         Run("named EventWaitHandle IPC reload, rescue, and graceful exit", NamedEventIpcReloadRescueExit);
         Run("PluginContextMenu Fluent dark/light styling and submenu sync", ThemedPluginContextMenuRender);
+        Run("PluginContextMenu six themes, high contrast, and handle safety", PluginContextMenuSixThemesAndHandleSafety);
         Run("multi-wallpaper 4-skin & cold-start/offline visual showcase", VisualShowcaseAndColdStartRender);
         Run("visualPreferences DTO and live SSE micro_event parsing", VisualPreferencesAndMicroEventSse);
         Run("semanticColorMode (neutral / tricolor / mono) bar & text differentiation", SemanticColorModeDifferentiation);

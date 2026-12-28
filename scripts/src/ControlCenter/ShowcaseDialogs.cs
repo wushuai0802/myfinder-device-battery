@@ -280,6 +280,7 @@ namespace AtkBatteryTray {
                     };
                     menu.Items.Add(mi);
                 }
+                ThemedContextMenu.Apply(menu);
                 ShowThemedDropdown(kindBtn, menu);
             };
 
@@ -312,6 +313,7 @@ namespace AtkBatteryTray {
                     };
                     menu.Items.Add(mi);
                 }
+                ThemedContextMenu.Apply(menu);
                 ShowThemedDropdown(audioBindBtn, menu);
             };
 
