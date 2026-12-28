@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Drawing;
 using System.Drawing.Drawing2D;
+using System.Drawing.Imaging;
 using System.Drawing.Text;
 using System.IO;
 using System.Runtime.InteropServices;
@@ -18,6 +19,7 @@ namespace AtkBatteryTray {
         readonly ControlCenterRail rail;
         readonly Panel pageViewport;
         readonly Panel pageHost;
+        Bitmap micaBackdrop;
         readonly FluentOverlayScrollBar overlayScrollBar;
         readonly PageTransitionOverlay pageTransitionOverlay;
         readonly ControlCenterToast noticeBar;
@@ -132,6 +134,7 @@ namespace AtkBatteryTray {
                 BackColor = palette.WindowBackground
             };
             pageHost = innerHost;
+            pageHost.Paint += delegate(object sender, PaintEventArgs e) { DrawMicaBackdrop(e.Graphics, pageHost); };
             DialogScrollbars.Track(pageHost, dialogTheme);
             overlayScrollBar = new FluentOverlayScrollBar(innerHost, palette, dark, uiScale);
             pageTransitionOverlay = new PageTransitionOverlay { Name = "PageTransitionOverlay" };
@@ -1049,7 +1052,56 @@ namespace AtkBatteryTray {
             }
         }
 
+        void ClearMicaBackdrop() {
+            if (micaBackdrop == null) return;
+            micaBackdrop.Dispose();
+            micaBackdrop = null;
+        }
+
+        // One opaque field per viewport. A rounded child copies just its portion before
+        // painting glass, so neither its corners nor the gaps between cards form seams.
+        internal void DrawMicaBackdrop(Graphics g, Control target) {
+            if (closing || !ThemeSurfaceRenderer.Mica(palette) || pageHost == null) return;
+            int x = 0, y = 0;
+            for (Control c = target; c != pageHost; c = c.Parent) {
+                if (c == null) return;
+                x += c.Left;
+                y += c.Top;
+            }
+            Size size = pageHost.ClientSize;
+            if (size.Width < 1 || size.Height < 1) return;
+            if (micaBackdrop == null || micaBackdrop.Size != size) {
+                ClearMicaBackdrop();
+                var field = new Bitmap(size.Width, size.Height, PixelFormat.Format32bppPArgb);
+                try {
+                    using (var bg = Graphics.FromImage(field))
+                        ThemeSurfaceRenderer.DrawCanvas(bg, new Rectangle(Point.Empty, size), palette);
+                    micaBackdrop = field;
+                } catch {
+                    field.Dispose();
+                    throw;
+                }
+            }
+            g.DrawImageUnscaled(micaBackdrop, -x, -y);
+        }
+
+        void RevealBackdrop(Control node, bool onCard = false) {
+            // The picker and onboarding banner have opaque layout panels over the
+            // card. Other custom surfaces (including donation art) own their fill.
+            if (node is ControlCenterCard) {
+                if (currentPage != ControlCenterPage.Appearance && node.Name != "OnboardingBannerCard") return;
+                onCard = true;
+            } else {
+                if (node is SurfacePanel || !(node is Panel || node is Label)) return;
+                Color background = onCard ? palette.Card : palette.WindowBackground;
+                if (node.BackColor.A != 0 && node.BackColor != background) return;
+                if (onCard || ThemeSurfaceRenderer.Mica(palette)) node.BackColor = Color.Transparent;
+            }
+            foreach (Control child in node.Controls) RevealBackdrop(child, onCard);
+        }
+
         void LoadTheme() {
+            ClearMicaBackdrop();
             dark = Style.Dark;
             palette = ThemePalette.Current(dark);
             dialogTheme = new DialogTheme(dark);
@@ -2503,6 +2555,7 @@ namespace AtkBatteryTray {
                         content.Width = Math.Max(S(240), pageHost.ClientSize.Width - pageHost.Padding.Horizontal);
                     }
                     content.Dock = DockStyle.Top;
+                    if (!VisualDesign.HighContrast && palette.Tokens.GradientOf(ThemeColor.CardBackground) != null) RevealBackdrop(content);
                     content.SizeChanged += delegate {
                         if (IsDisposed || Disposing || closing || rebuilding) return;
                         SyncPageViewportLayout();
@@ -2692,7 +2745,7 @@ namespace AtkBatteryTray {
             float rowScale = uiScale;
             row.Paint += delegate(object sender, PaintEventArgs e) {
                 var g = e.Graphics;
-                g.Clear(palette.Card);
+                ThemeSurfaceRenderer.PaintHost(g, row, palette);
                 var st = g.Save();
                 g.ScaleTransform(rowScale, rowScale);
                 try {
@@ -2913,6 +2966,7 @@ namespace AtkBatteryTray {
             if (disposing) {
                 closing = true;
                 CancelCardImageScan();
+                ClearMicaBackdrop();
                 globalSearchExpanded = false;
                 inSizeMove = false;
                 CloseInlineDpiPopup();

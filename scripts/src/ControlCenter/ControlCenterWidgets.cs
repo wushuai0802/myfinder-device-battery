@@ -425,22 +425,291 @@ namespace AtkBatteryTray {
         }
     }
 
-    // Rounded Fluent/Linear surface card without jagged Region clipping or AntiAlias edge artifacts.
+    // Coordinates are logical pixels. The supplied bounds include the shadow budget.
+    internal static class ThemeSurfaceRenderer {
+        internal static bool Mica(ThemePalette p) {
+            return !VisualDesign.HighContrast && p.ThemeKey == ThemeTokens6.Mica;
+        }
+
+        internal static void PaintHost(Graphics g, Control control, ThemePalette p) {
+            Color host = control.Parent == null && control is ControlCenterCard
+                ? p.WindowBackground : ControlCenterTokens.OpaqueHostColor(control, p.WindowBackground);
+            g.Clear(VisualDesign.HighContrast ? SystemColors.Window : host);
+            if (VisualDesign.HighContrast || !p.Elevated) return;
+            if (Mica(p) && host == p.WindowBackground) {
+                var form = control.FindForm() as ControlCenterForm;
+                if (form != null) form.DrawMicaBackdrop(g, control);
+                return;
+            }
+            if (host != p.Card) return;
+            var gradient = p.Tokens.GradientOf(ThemeColor.CardBackground);
+            if (gradient == null) return;
+            // Continue the same gradient under setting rows and their controls. Keep
+            // WinForms BackColor opaque for native controls and hover overrides.
+            int x = 0, y = 0;
+            for (var child = control; child.Parent != null; child = child.Parent) {
+                x += child.Left;
+                y += child.Top;
+                var card = child.Parent as ControlCenterCard;
+                if (card == null) continue;
+                var face = card.PaintedFace;
+                if (face.IsEmpty) return;
+                face.Offset(-x, -y);
+                if (Mica(p)) {
+                    var form = card.FindForm() as ControlCenterForm;
+                    if (form != null) form.DrawMicaBackdrop(g, control);
+                }
+                using (var brush = Gradient(face, gradient, Color.Empty)) g.FillRectangle(brush, control.ClientRectangle);
+                return;
+            }
+        }
+
+        // CSS starts at twelve o'clock; GDI+ starts at three o'clock.
+        static LinearGradientBrush Gradient(RectangleF rect, ThemeGradient gradient, Color background) {
+            Color a = gradient.Start, b = gradient.End;
+            if (!background.IsEmpty) {
+                a = ThemeTokens6.Composite(a, background);
+                b = ThemeTokens6.Composite(b, background);
+            }
+            return new LinearGradientBrush(rect, a, b, gradient.AngleDegrees - 90f, false);
+        }
+
+        internal static void DrawCanvas(Graphics g, RectangleF rect, ThemePalette p) {
+            if (rect.Width < 1f || rect.Height < 1f) return;
+            if (!Mica(p)) {
+                using (var brush = new SolidBrush(p.WindowBackground)) g.FillRectangle(brush, rect);
+                return;
+            }
+            bool dark = p.Tokens.IsNight;
+            var gradient = p.Tokens.GradientOf(ThemeColor.WindowBackground);
+            using (var brush = Gradient(rect, gradient, Color.Empty)) {
+                brush.InterpolationColors = new ColorBlend {
+                    Positions = new[] { 0f, 0.52f, 1f },
+                    Colors = new[] { gradient.Start, dark ? Color.FromArgb(18, 26, 38) : Color.FromArgb(230, 238, 247), gradient.End }
+                };
+                g.FillRectangle(brush, rect);
+            }
+            // Paint the three S1 radial layers back to front, clipped to this canvas.
+            var state = g.Save();
+            try {
+                g.SetClip(rect, CombineMode.Intersect);
+                Radial(g, rect, dark ? .50f : .52f, dark ? .44f : .48f, dark ? .44f : .42f,
+                    dark ? Color.FromArgb(32, 40, 71) : Color.FromArgb(217, 221, 245));
+                Radial(g, rect, .86f, .82f, .46f, dark ? Color.FromArgb(19, 62, 59) : Color.FromArgb(179, 227, 219));
+                Radial(g, rect, dark ? .16f : .14f, dark ? .14f : .12f, .44f,
+                    dark ? Color.FromArgb(26, 58, 92) : Color.FromArgb(181, 213, 245));
+            } finally { g.Restore(state); }
+        }
+
+        static void Radial(Graphics g, RectangleF rect, float x, float y, float stop, Color color) {
+            float dx = rect.Width * Math.Max(x, 1f - x), dy = rect.Height * Math.Max(y, 1f - y);
+            float radius = stop * (float)Math.Sqrt(dx * dx + dy * dy);
+            using (var path = new GraphicsPath()) {
+                path.AddEllipse(rect.X + x * rect.Width - radius, rect.Y + y * rect.Height - radius, 2f * radius, 2f * radius);
+                using (var brush = new PathGradientBrush(path)) {
+                    brush.CenterColor = color;
+                    brush.SurroundColors = new[] { Color.FromArgb(0, color) };
+                    g.FillPath(brush, path);
+                }
+            }
+        }
+
+        internal static float CardRadius(ThemePalette p) {
+            return VisualDesign.HighContrast ? 6f : p.CardRadius;
+        }
+
+        internal static RectangleF DrawCard(Graphics g, RectangleF bounds, ThemePalette p, bool layered = false,
+            bool prominent = false, bool selected = false, Color? accent = null, Color? tint = null) {
+            var slot = selected ? ThemeColor.CardSelectedBackground : ThemeColor.CardBackground;
+            Color border = Color.Transparent;
+            if (p.HasCardBorder) border = accent ?? p.Tokens[selected ? ThemeColor.CardSelectedBorder : ThemeColor.CardBorder];
+            return Draw(g, bounds, p, slot, CardRadius(p), border, null, tint, layered, prominent, accent);
+        }
+
+        internal static RectangleF DrawButton(Graphics g, RectangleF bounds, ThemePalette p, Color? fill = null,
+            Color? border = null, Color? tint = null) {
+            return Draw(g, bounds, p, ThemeColor.ButtonBackground, p.ButtonRadius,
+                border ?? p.Tokens[ThemeColor.ButtonBorder], fill, tint);
+        }
+
+        internal static void DrawWell(Graphics g, RectangleF bounds, ThemePalette p) {
+            Draw(g, bounds, p, ThemeColor.WellBackground, p.SegmentRadius, p.Tokens[ThemeColor.WellBorder]);
+        }
+
+        internal static void DrawSegment(Graphics g, RectangleF bounds, ThemePalette p, bool enabled) {
+            Draw(g, bounds, p, ThemeColor.SegmentActiveBackground, p.SegmentButtonRadius,
+                p.Tokens[ThemeColor.SegmentActiveBorder], null, enabled ? (Color?)null : Color.FromArgb(100, p.RaisedSurface));
+        }
+
+        internal static void DrawRailItem(Graphics g, RectangleF bounds, ThemePalette p) {
+            Draw(g, bounds, p, ThemeColor.RailActiveBackground, p.RailItemRadius, p.Tokens[ThemeColor.RailActiveBorder]);
+        }
+
+        static RectangleF Draw(Graphics g, RectangleF bounds, ThemePalette p, ThemeColor slot, float radius,
+            Color border, Color? fill = null, Color? tint = null, bool layered = false, bool prominent = false, Color? accent = null) {
+            if (bounds.Width < 1f || bounds.Height < 1f) return RectangleF.Empty;
+            bool selected = slot == ThemeColor.CardSelectedBackground;
+            bool card = selected || slot == ThemeColor.CardBackground;
+            bool well = slot == ThemeColor.WellBackground;
+            bool active = slot == ThemeColor.SegmentActiveBackground || slot == ThemeColor.RailActiveBackground;
+            bool hc = VisualDesign.HighContrast;
+            bool dark = p.Tokens.IsNight;
+            bool raised = !hc && p.Elevated && !well;
+            bool retro = raised && p.ThemeKey == ThemeTokens6.Retro;
+            bool neo = raised && p.ThemeKey == ThemeTokens6.Neumorphic;
+            bool mica = raised && p.ThemeKey == ThemeTokens6.Mica;
+            float width = card ? (selected ? p.Tokens[ThemeMetric.CardSelectedBorderWidth] : p.CardBorderWidth)
+                : slot == ThemeColor.SegmentActiveBackground ? p.Tokens[ThemeMetric.SegmentActiveBorderWidth] : 1f;
+            if (hc) {
+                radius = card ? 6f : 4f;
+                border = SystemColors.WindowText;
+                bool highlighted = active || (slot == ThemeColor.ButtonBackground && fill == SystemColors.Highlight);
+                fill = highlighted ? SystemColors.Highlight : SystemColors.Window;
+                width = 1f;
+            }
+            var face = bounds;
+            float lip = retro ? (card ? 3f : 2f) : 0f;
+            float depth = card ? (layered || bounds.Height < 52f ? 3f : 7f) : active ? 2f : 3f;
+            depth = Math.Min(depth, Math.Max(0f, (Math.Min(bounds.Width, bounds.Height) - 4f) / 2f));
+            if (neo) face.Inflate(-depth, -depth);
+            if (mica) {
+                face.Inflate(-depth * .5f, 0f);
+                face.Height -= depth;
+            }
+            face.Height -= lip;
+            if (face.Height < 1f || face.Width < 1f) return RectangleF.Empty;
+            var state = g.Save();
+            try {
+                g.SmoothingMode = SmoothingMode.AntiAlias;
+                g.PixelOffsetMode = PixelOffsetMode.Half;
+                if (layered) g.CompositingMode = CompositingMode.SourceOver;
+                using (var path = VisualDesign.RoundRect(face.X, face.Y, face.Width, face.Height, radius)) {
+                    if (retro) {
+                        Color edge = dark ? (card ? Color.FromArgb(16, 19, 22) : Color.FromArgb(17, 20, 23)) : border;
+                        if (selected) edge = dark ? Color.FromArgb(28, 112, 90) : p.Accent;
+                        // Include the outer half of the face stroke in the displaced silhouette.
+                        var bottom = RectangleF.Inflate(face, .5f, .5f);
+                        bottom.Offset(0, lip);
+                        CompactRenderer.Fill(g, bottom, edge, radius + .5f);
+                    } else if (neo) {
+                        SoftShadow(g, face, radius, depth, -1, dark ? Color.FromArgb(39, 46, 59) : Color.White);
+                        SoftShadow(g, face, radius, depth, 1, dark ? Color.FromArgb(19, 23, 30) : Color.FromArgb(200, 210, 224));
+                    } else if (mica) {
+                        // Keep the shadow out of the translucent glass.
+                        var saved = g.Save();
+                        try {
+                            g.SetClip(path, CombineMode.Exclude);
+                            SoftShadow(g, face, radius, depth, 0, dark ? Color.FromArgb(71, Color.Black) : Color.FromArgb(20, 20, 42, 72));
+                        } finally { g.Restore(saved); }
+                    }
+                    var gradient = hc || fill.HasValue ? null : p.Tokens.GradientOf(slot);
+                    if (gradient != null) {
+                        // A layered popup has no opaque parent to composite glass against.
+                        using (var brush = Gradient(face, gradient, layered ? p.WindowBackground : Color.Empty)) g.FillPath(brush, path);
+                    } else {
+                        using (var brush = new SolidBrush(fill ?? p.Tokens[slot])) g.FillPath(brush, path);
+                    }
+                    if (!hc && tint.HasValue) using (var brush = new SolidBrush(tint.Value)) g.FillPath(brush, path);
+                    if (!hc && well && p.Elevated) Inset(g, face, radius, p);
+                    if (raised && !neo && face.Width > 2f * radius) {
+                        int alpha = mica ? (dark ? 51 : 245) : dark ? 21 : 255;
+                        float y = face.Top + (border.A > 0 ? 1f : .5f);
+                        using (var pen = new Pen(Color.FromArgb(alpha, Color.White), 1f))
+                            g.DrawLine(pen, face.Left + radius, y, face.Right - radius, y);
+                    }
+                    if (border.A > 0 && width > 0f) {
+                        using (var pen = new Pen(border, width)) g.DrawPath(pen, path);
+                    }
+                    if (!hc && card) {
+                        if (!p.HasCardBorder && (selected || accent.HasValue)) {
+                            // Selection and charging stay visible without outlining a borderless card.
+                            CompactRenderer.Fill(g, new RectangleF(face.Left + 2f, face.Top + face.Height * .3f, 2f, face.Height * .4f), accent ?? p.Accent, 1f);
+                        }
+                        if (selected || prominent) MarkCard(g, face, p);
+                    }
+                }
+            } finally { g.Restore(state); }
+            return face;
+        }
+
+        // Overlapping, progressively smaller silhouettes approximate a short CSS blur.
+        // One side remains flush with the face, so the two lights never muddy each other.
+        static void SoftShadow(Graphics g, RectangleF face, float radius, float depth, int direction, Color color) {
+            int steps = (int)Math.Ceiling(depth);
+            for (int i = steps; i > 0; i--) {
+                float offset = depth * i / steps;
+                float spread = offset * .5f;
+                var rect = RectangleF.Inflate(face, spread, spread);
+                rect.Offset(direction * spread, direction < 0 ? -spread : spread);
+                float weight = (steps + 1f - i) * 2f / (steps * (steps + 1f));
+                int alpha = (int)Math.Ceiling(weight * color.A * (direction == 0 ? 1f : 1.45f));
+                CompactRenderer.Fill(g, rect, Color.FromArgb(Math.Min(255, alpha), color), radius + spread);
+            }
+        }
+
+        static void Inset(Graphics g, RectangleF face, float radius, ThemePalette p) {
+            bool dark = p.Tokens.IsNight;
+            if (p.ThemeKey == ThemeTokens6.Neumorphic) {
+                Color shade = dark ? Color.FromArgb(16, 19, 25) : Color.FromArgb(196, 206, 220);
+                Color light = dark ? Color.FromArgb(36, 43, 54) : Color.White;
+                for (int i = 0; i < 4; i++) {
+                    float d = .5f + i;
+                    if (Math.Min(face.Width, face.Height) <= 2f * d) break;
+                    int alpha = 195 - 47 * i;
+                    using (var path = VisualDesign.RoundRect(face.X + d, face.Y + d, face.Width - 2f * d, face.Height - 2f * d, radius - d))
+                    using (var brush = new LinearGradientBrush(face, Color.FromArgb(alpha, shade), Color.FromArgb(alpha, light), 45f, true))
+                    using (var pen = new Pen(brush, 1f)) g.DrawPath(pen, path);
+                }
+            } else if (face.Width > 2f * radius) {
+                bool glass = p.ThemeKey == ThemeTokens6.Mica;
+                Color edge = glass ? Color.FromArgb(dark ? 23 : 158, Color.White) : Color.FromArgb(dark ? 90 : 20, Color.Black);
+                using (var pen = new Pen(edge, glass ? 1f : 2f))
+                    g.DrawLine(pen, face.Left + radius, face.Top + 1f, face.Right - radius, face.Top + 1f);
+            }
+        }
+
+        static void MarkCard(Graphics g, RectangleF face, ThemePalette p) {
+            if (face.Width < 12f || face.Height < 12f) return;
+            bool mini = face.Height < 42f || face.Width < 52f;
+            if (p.ThemeKey == ThemeTokens6.Leica) {
+                float h = Math.Min(18f, face.Height * .44f);
+                CompactRenderer.Fill(g, new RectangleF(face.X + 2f, face.Y + (face.Height - h) / 2f, mini ? 1.5f : 2.5f, h), p.Accent, 1f);
+            } else if (p.ThemeKey == ThemeTokens6.Nothing) {
+                // S1 ch-mark is a 6px right angle, mirrored at each corner.
+                float inset = mini ? 2.5f : 4.5f, arm = mini ? 2.5f : 5.5f;
+                using (var pen = new Pen(Color.FromArgb(165, p.Foreground), mini ? 1f : 1.5f)) {
+                    for (int i = 0; i < 4; i++) {
+                        bool left = (i & 1) == 0, top = (i & 2) == 0;
+                        float x = left ? face.Left + inset : face.Right - inset;
+                        float y = top ? face.Top + inset : face.Bottom - inset;
+                        g.DrawLine(pen, x, y, x + (left ? arm : -arm), y);
+                        g.DrawLine(pen, x, y, x, y + (top ? arm : -arm));
+                    }
+                }
+                float dotX = face.Left + Math.Min(face.Width * .24f, 20f);
+                float r = mini ? 1.5f : 2f;
+                using (var dot = new SolidBrush(p.Accent)) g.FillEllipse(dot, dotX - r, face.Top + inset, 2f * r, 2f * r);
+            }
+        }
+    }
+
     internal sealed class ControlCenterCard : Panel {
         readonly ThemePalette palette;
-        readonly bool dark;
         readonly float dpi;
         bool syncingCardLayout;
         internal Color? AccentBorderColor { get; set; }
+        internal RectangleF PaintedFace { get; private set; }
 
         internal ControlCenterCard(ThemePalette palette, bool dark, Padding padding, float dpi = 1f) {
             this.palette = palette;
-            this.dark = dark;
             this.dpi = ControlCenterTokens.ScaleFor(null, dpi);
             AutoSize = true;
             AutoSizeMode = AutoSizeMode.GrowAndShrink;
             int rim = ControlCenterTokens.Px(2, this.dpi);
-            Padding = new Padding(padding.Left + rim, padding.Top + rim, padding.Right + rim, padding.Bottom + rim);
+            int clearance = !VisualDesign.HighContrast && (palette.ThemeKey == ThemeTokens6.Neumorphic || palette.ThemeKey == ThemeTokens6.Mica)
+                ? ControlCenterTokens.Px(9, this.dpi) : rim;
+            Padding = new Padding(Math.Max(clearance, padding.Left + rim), Math.Max(clearance, padding.Top + rim),
+                Math.Max(clearance, padding.Right + rim), Math.Max(clearance, padding.Bottom + rim));
             BackColor = VisualDesign.HighContrast ? SystemColors.Window : palette.Card;
             ForeColor = palette.Foreground;
             SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw, true);
@@ -488,48 +757,14 @@ namespace AtkBatteryTray {
 
         protected override void OnPaint(PaintEventArgs e) {
             var g = e.Graphics;
-            Color outerBg = ControlCenterTokens.OpaqueHostColor(this, palette.WindowBackground);
-            g.Clear(outerBg);
+            ThemeSurfaceRenderer.PaintHost(g, this, palette);
             float scale = ControlCenterTokens.ScaleFor(this, dpi);
             var st = g.Save();
-            g.ScaleTransform(scale, scale);
             try {
-                g.SmoothingMode = SmoothingMode.AntiAlias;
-                g.PixelOffsetMode = PixelOffsetMode.HighQuality;
-                float lw = Width / scale, lh = Height / scale;
-
-                var rect = new RectangleF(1f, 1f, Math.Max(4f, lw - 2f), Math.Max(4f, lh - 2f));
-                Color fill = VisualDesign.HighContrast ? SystemColors.Window : palette.Card;
-                CompactRenderer.Fill(g, rect, fill, ControlCenterTokens.RadiusCard);
-
-                if (!VisualDesign.HighContrast && AccentBorderColor.HasValue) {
-                    using (var rimPen = new Pen(Color.FromArgb(dark ? 68 : 48, AccentBorderColor.Value), 1f)) {
-                        g.DrawLine(rimPen, rect.Left + ControlCenterTokens.RadiusCard, rect.Top + 1f, rect.Right - ControlCenterTokens.RadiusCard, rect.Top + 1f);
-                    }
-                } else if (!VisualDesign.HighContrast && dark) {
-                    using (var rimPen = new Pen(Color.FromArgb(22, 255, 255, 255), 1f)) {
-                        g.DrawLine(rimPen, rect.Left + ControlCenterTokens.RadiusCard, rect.Top + 1f, rect.Right - ControlCenterTokens.RadiusCard, rect.Top + 1f);
-                    }
-                }
-
-                using (var path = VisualDesign.RoundRect(rect.X, rect.Y, rect.Width, rect.Height, ControlCenterTokens.RadiusCard)) {
-                    if (VisualDesign.HighContrast || rect.Height < 8f) {
-                        Color solid = VisualDesign.HighContrast ? palette.Foreground : palette.Border;
-                        using (var pen = new Pen(solid, 1f)) g.DrawPath(pen, path);
-                    } else {
-                        Color baseBorder = AccentBorderColor.HasValue ? AccentBorderColor.Value : palette.Border;
-                        Color topBorder = AccentBorderColor.HasValue
-                            ? Color.FromArgb(dark ? 172 : 182, baseBorder)
-                            : (dark ? ThemePalette.Blend(baseBorder, Color.White, 34) : Color.FromArgb(165, baseBorder));
-                        Color botBorder = AccentBorderColor.HasValue
-                            ? Color.FromArgb(dark ? 102 : 118, baseBorder)
-                            : Color.FromArgb(dark ? 155 : 120, baseBorder);
-                        using (var grad = new LinearGradientBrush(rect, topBorder, botBorder, LinearGradientMode.Vertical))
-                        using (var pen = new Pen(grad, 1f)) {
-                            g.DrawPath(pen, path);
-                        }
-                    }
-                }
+                g.ScaleTransform(scale, scale);
+                var bounds = new RectangleF(1.5f, 1.5f, Width / scale - 3f, Height / scale - 3f);
+                var face = ThemeSurfaceRenderer.DrawCard(g, bounds, palette, prominent: AccentBorderColor.HasValue, accent: AccentBorderColor);
+                PaintedFace = new RectangleF(face.X * scale, face.Y * scale, face.Width * scale, face.Height * scale);
             } finally { g.Restore(st); }
         }
     }
@@ -662,8 +897,7 @@ namespace AtkBatteryTray {
 
         protected override void OnPaint(PaintEventArgs e) {
             var g = e.Graphics;
-            Color hostBg = ControlCenterTokens.OpaqueHostColor(this, palette.Card);
-            g.Clear(hostBg);
+            ThemeSurfaceRenderer.PaintHost(g, this, palette);
             float scale = ControlCenterTokens.ScaleFor(this, dpi);
             var st = g.Save();
             g.ScaleTransform(scale, scale);
@@ -676,7 +910,7 @@ namespace AtkBatteryTray {
                 float labelPx = LabelLogicalPx(scale);
 
                 if (variant == ControlCenterButtonVariant.Segment) { PaintSegment(g, scale, lw, lh, labelPx); return; }
-                if (variant == ControlCenterButtonVariant.Quiet) { PaintQuiet(g, hostBg, lw, lh, labelPx); return; }
+                if (variant == ControlCenterButtonVariant.Quiet) { PaintQuiet(g, lw, lh, labelPx); return; }
                 var rect = new RectangleF(1f, 1f, lw - 2f, lh - 2f);
                 float ptVal = Math.Max(0f, Math.Min(1f, pressT.Value));
                 if (ptVal > 0.005f && Enabled && !StaticText && SharedMotionDriver.MotionEnabled) {
@@ -686,55 +920,45 @@ namespace AtkBatteryTray {
                     g.TranslateTransform(-lw / 2f, -lh / 2f);
                 }
                 float ht = pressed ? 1f : Math.Max(0f, Math.Min(1f, hoverT.Value));
-                Color fill, fg, border;
+                Color fg;
+                Color? fill = null, border = null, tint = null;
                 if (VisualDesign.HighContrast) {
                     fill = pressed || hovered ? SystemColors.Highlight : SystemColors.Window;
                     fg = !Enabled ? SystemColors.GrayText : (pressed || hovered ? SystemColors.HighlightText : SystemColors.WindowText);
-                    border = SystemColors.WindowText;
-                } else if (variant == ControlCenterButtonVariant.Primary) {
-                    fill = !Enabled ? palette.Track : palette.Selected;
-                    fg = !Enabled ? palette.Muted : palette.SelectedForeground;
-                    border = fill;
-                    if (Enabled && (hovered || pressed || ht > 0.01f)) {
-                        var ov = palette.Interaction(pressed);
-                        int a = (int)Math.Round(ov.A * ht);
-                        if (a > 0) fill = ThemePalette.Blend(fill, ov, a);
-                    }
+                } else if (!Enabled) {
+                    fill = variant == ControlCenterButtonVariant.Primary ? palette.Track : palette.Card;
+                    fg = palette.Muted;
                 } else if (variant == ControlCenterButtonVariant.Danger) {
-                    Color red = ThemePalette.LevelColor(10, dark);
-                    fill = !Enabled ? palette.Card : (pressed ? Color.FromArgb(dark ? 42 : 28, red) : ht > 0.01f ? Color.FromArgb((int)Math.Round((dark ? 28 : 18) * ht), red) : palette.Card);
-                    fg = !Enabled ? palette.Muted : red;
-                    border = !Enabled ? palette.Border : Color.FromArgb(dark ? 95 : 85, red);
+                    fg = ThemePalette.LevelColor(10, dark);
+                    border = Color.FromArgb(dark ? 95 : 85, fg);
+                    tint = Color.FromArgb(pressed ? (dark ? 42 : 28) : (int)Math.Round((dark ? 28 : 18) * ht), fg);
                 } else {
-                    fill = !Enabled ? palette.Card : palette.RaisedSurface;
-                    fg = !Enabled ? palette.Muted : palette.Foreground;
-                    border = (Enabled && !VisualDesign.HighContrast && ht > 0.01f)
-                        ? SharedMotionDriver.LerpColor(palette.Border, ThemePalette.Blend(palette.Border, palette.Foreground, dark ? 44 : 36), ht)
-                        : palette.Border;
-                    if (Enabled && (hovered || pressed || ht > 0.01f)) {
+                    bool primary = variant == ControlCenterButtonVariant.Primary;
+                    if (primary) fill = palette.Selected;
+                    fg = primary ? palette.SelectedForeground : palette.Foreground;
+                    if (ht > .01f) {
                         var ov = palette.Interaction(pressed);
-                        int a = (int)Math.Round(ov.A * ht);
-                        if (a > 0) fill = ThemePalette.Blend(fill, ov, a);
+                        tint = Color.FromArgb((int)Math.Round(ov.A * ht), ov);
                     }
                 }
 
-                CompactRenderer.Fill(g, rect, fill, ControlCenterTokens.RadiusControl);
-                using (var path = VisualDesign.RoundRect(rect.X, rect.Y, rect.Width, rect.Height, ControlCenterTokens.RadiusControl))
-                using (var pen = new Pen(border, 1f)) g.DrawPath(pen, path);
-
+                rect = ThemeSurfaceRenderer.DrawButton(g, rect, palette, fill, border, tint);
+                if (rect.IsEmpty) return;
+                float centerY = rect.Top + rect.Height / 2f;
+                float textY = centerY - lh / 2f;
                 if (!String.IsNullOrEmpty(symbolName)) {
                     var textSize = TextRenderer.MeasureText(Text, labelFont, Size.Empty, TextFormatFlags.SingleLine | TextFormatFlags.NoPadding);
                     float totalW = 23f + textSize.Width / scale;
                     float sx = Math.Max(8f, (lw - totalW) / 2f);
-                    var icon = new RectangleF(sx, (lh - 20f) / 2f, 20f, 20f);
+                    var icon = new RectangleF(sx, centerY - 10f, 20f, 20f);
                     if (Array.IndexOf(SupporterBadgeVerifier.AllStyles, symbolName) >= 0) {
                         SupporterBadgeVerifier.DrawBadge(g, symbolName, RectangleF.Inflate(icon, -1f, -1f), fg, false);
                     } else if (!VectorIconRegistry.Draw(g, symbolName, icon, fg, IconRenderMode.Outline)) {
                         CompactRenderer.DrawSymbol(g, symbolName, RectangleF.Inflate(icon, -2f, -2f), fg);
                     }
-                    CompactRenderer.DrawLabel(g, Text, new RectangleF(sx + 23f, 0, Math.Max(20f, lw - sx - 29f), lh), labelPx, variant == ControlCenterButtonVariant.Primary, fg, StringAlignment.Near);
+                    CompactRenderer.DrawLabel(g, Text, new RectangleF(sx + 23f, textY, Math.Max(20f, lw - sx - 29f), lh), labelPx, variant == ControlCenterButtonVariant.Primary, fg, StringAlignment.Near);
                 } else {
-                    CompactRenderer.DrawLabel(g, Text, new RectangleF(6, 0, lw - 12, lh), labelPx, variant == ControlCenterButtonVariant.Primary, fg, StringAlignment.Center);
+                    CompactRenderer.DrawLabel(g, Text, new RectangleF(6, textY, lw - 12, lh), labelPx, variant == ControlCenterButtonVariant.Primary, fg, StringAlignment.Center);
                 }
 
                 if (Focused && ShowFocusCues) {
@@ -753,19 +977,17 @@ namespace AtkBatteryTray {
             bool hc = VisualDesign.HighContrast;
             bool active = Enabled && !StaticText && (hovered || pressed);
             Color fill = hc ? SystemColors.Window : palette.RaisedSurface;
-            Color border = hc ? SystemColors.WindowText : palette.Border;
             var shape = new RectangleF(-Left / scale + 0.5f, -Top / scale + 0.5f, (frame == null ? Width : frame.Width) / scale - 1f, (frame == null ? Height : frame.Height) / scale - 1f);
             if (shape.Width <= 2f || shape.Height <= 2f) return;
-            using (var path = VisualDesign.RoundRect(shape.X, shape.Y, shape.Width, shape.Height, ControlCenterTokens.RadiusControl)) {
-                using (var b = new SolidBrush(fill)) g.FillPath(b, path);
-                if (active) {
+            ThemeSurfaceRenderer.DrawWell(g, shape, palette);
+            if (active) {
+                using (var path = VisualDesign.RoundRect(shape.X, shape.Y, shape.Width, shape.Height, hc ? 4f : palette.SegmentRadius)) {
                     var state = g.Save();
                     g.SetClip(path, CombineMode.Intersect);
                     Color ov = hc ? SystemColors.Highlight : ThemePalette.Blend(fill, palette.Interaction(pressed), palette.Interaction(pressed).A);
                     using (var b = new SolidBrush(ov)) g.FillRectangle(b, 0, 0, lw, lh);
                     g.Restore(state);
                 }
-                using (var pen = new Pen(border, 1f)) g.DrawPath(pen, path);
             }
             if (!SegmentLast) {
                 using (var pen = new Pen(hc ? SystemColors.WindowText : Color.FromArgb(150, palette.Border), 1f)) g.DrawLine(pen, lw - 0.5f, 6f, lw - 0.5f, lh - 6f);
@@ -776,14 +998,13 @@ namespace AtkBatteryTray {
             if (Focused && ShowFocusCues && !StaticText) CompactRenderer.Outline(g, new RectangleF(2.5f, 2.5f, lw - 5f, lh - 5f), hc ? SystemColors.Highlight : palette.Accent, 1f);
         }
 
-        void PaintQuiet(Graphics g, Color hostBg, float lw, float lh, float labelPx) {
+        void PaintQuiet(Graphics g, float lw, float lh, float labelPx) {
             if (lw <= 6f || lh <= 8f) return;
             bool hc = VisualDesign.HighContrast;
             bool active = Enabled && (hovered || pressed);
             var rect = new RectangleF(1f, 3f, lw - 2f, lh - 6f);
             if (active) {
-                if (hc) CompactRenderer.Fill(g, rect, SystemColors.Highlight, ControlCenterTokens.RadiusControl);
-                else CompactRenderer.Fill(g, rect, palette.Interaction(pressed), ControlCenterTokens.RadiusControl);
+                CompactRenderer.Fill(g, rect, hc ? SystemColors.Highlight : palette.Interaction(pressed), hc ? 4f : palette.ButtonRadius);
             }
             Color fg = hc ? (!Enabled ? SystemColors.GrayText : (active ? SystemColors.HighlightText : SystemColors.WindowText))
                 : (!Enabled ? Color.FromArgb(125, palette.Muted) : palette.Foreground);
@@ -1515,8 +1736,7 @@ namespace AtkBatteryTray {
 
         protected override void OnPaint(PaintEventArgs e) {
             var g = e.Graphics;
-            Color hostBg = ControlCenterTokens.OpaqueHostColor(this, palette.Card);
-            g.Clear(hostBg);
+            ThemeSurfaceRenderer.PaintHost(g, this, palette);
             float scale = ControlCenterTokens.ScaleFor(this, dpi);
             var st = g.Save();
             g.ScaleTransform(scale, scale);
@@ -1977,7 +2197,7 @@ namespace AtkBatteryTray {
                 // Brand header (full logo+title when wide; centered glyph when collapsed to 64px)
                 if (compactMode) {
                     ControlCenterIconLoader.DrawBrandGlyph(g, new RectangleF((lw - 28f) / 2f, 18f, 28f, 28f), dark);
-                    using (var div = new Pen(Color.FromArgb(dark ? 28 : 22, palette.Foreground), 1)) {
+                    using (var div = new Pen(VisualDesign.HighContrast ? SystemColors.WindowText : Color.FromArgb(dark ? 28 : 22, palette.Foreground), 1)) {
                         g.DrawLine(div, 12f, 60f, lw - 12f, 60f);
                     }
                 } else {
@@ -1986,7 +2206,7 @@ namespace AtkBatteryTray {
                     string ver = AppRuntime.Version ?? "1.4";
                     if (ver.Length > 14) ver = ver.Substring(0, 14);
                     CompactRenderer.DrawLabel(g, "v" + ver, new RectangleF(52, 34, lw - 64, 14), 10.5f, false, palette.Muted, StringAlignment.Near);
-                    using (var div = new Pen(Color.FromArgb(dark ? 28 : 22, palette.Foreground), 1)) {
+                    using (var div = new Pen(VisualDesign.HighContrast ? SystemColors.WindowText : Color.FromArgb(dark ? 28 : 22, palette.Foreground), 1)) {
                         g.DrawLine(div, 16, 60, lw - 16, 60);
                     }
                 }
@@ -2041,7 +2261,9 @@ namespace AtkBatteryTray {
                     using (var bp = VisualDesign.RoundRect(badgeRect.X, badgeRect.Y, badgeRect.Width, badgeRect.Height, spacious ? 10f : 8f)) {
                         var bClip = g.Save();
                         g.SetClip(bp, CombineMode.Intersect);
-                        using (var bg = new LinearGradientBrush(badgeRect, thA, thC, 135f)) {
+                        if (VisualDesign.HighContrast) {
+                            g.FillRectangle(SystemBrushes.Highlight, badgeRect);
+                        } else using (var bg = new LinearGradientBrush(badgeRect, thA, thC, 135f)) {
                             var cb = new ColorBlend(3);
                             cb.Colors = new[] { thA, thB, thC };
                             cb.Positions = new[] { 0f, 0.52f, 1f };
@@ -2074,33 +2296,30 @@ namespace AtkBatteryTray {
                                 g.DrawLine(rimPen, badgeRect.Left + 8f, badgeRect.Top + 1f, badgeRect.Right - 8f, badgeRect.Top + 1f);
                             }
                         }
-                        using (var bGrad = new LinearGradientBrush(badgeRect, borderA, borderB, LinearGradientMode.Vertical))
-                        using (var bpen = new Pen(bGrad, (isFounder || effTheme == "cyber" || effTheme == "obsidian") && !VisualDesign.HighContrast ? 1.25f : 1f)) {
+                        if (VisualDesign.HighContrast) {
+                            g.DrawPath(SystemPens.WindowText, bp);
+                        } else using (var bGrad = new LinearGradientBrush(badgeRect, borderA, borderB, LinearGradientMode.Vertical))
+                        using (var bpen = new Pen(bGrad, isFounder || effTheme == "cyber" || effTheme == "obsidian" ? 1.25f : 1f)) {
                             g.DrawPath(bpen, bp);
                         }
                     }
                     string bSym = (activeSupporterBadge.BadgeStyle == "star" && isFounder) ? "crown" : activeSupporterBadge.BadgeStyle;
-                    if (compactMode) {
-                        SupporterBadgeVerifier.DrawBadge(g, bSym, new RectangleF(badgeRect.X + (badgeRect.Width - 18f) / 2f, badgeRect.Y + (badgeRect.Height - 18f) / 2f, 18f, 18f), VisualDesign.HighContrast ? palette.SelectedForeground : (darkBadge ? Color.FromArgb(255, 244, 212) : tone), false);
-                    } else if (spacious) {
-                        var med = new RectangleF(badgeRect.X + 8f, badgeRect.Y + (badgeRect.Height - 24f) / 2f, 24f, 24f);
-                        if (!VisualDesign.HighContrast) {
-                            using (var mb = new SolidBrush(Color.FromArgb(darkBadge ? 56 : 36, tone))) g.FillEllipse(mb, med);
-                            using (var mp = new Pen(Color.FromArgb(darkBadge ? 160 : 124, tone), 1f)) g.DrawEllipse(mp, med);
-                        }
-                        SupporterBadgeVerifier.DrawBadge(g, bSym, new RectangleF(med.X + 3f, med.Y + 3f, 18f, 18f), VisualDesign.HighContrast ? palette.SelectedForeground : (darkBadge ? Color.FromArgb(255, 244, 212) : thFg), false);
-                        float tx = med.Right + 7f;
+                    float badgeX = compactMode ? (badgeRect.Width - 22f) / 2f : spacious ? 9f : 3f;
+                    var iconRect = new RectangleF(badgeRect.X + badgeX, badgeRect.Y + (badgeRect.Height - 22f) / 2f, 22f, 22f);
+                    Color badgeInk = VisualDesign.HighContrast ? SystemColors.HighlightText : darkBadge ? Color.FromArgb(255, 244, 212) : tone;
+                    SupporterBadgeVerifier.DrawBadge(g, bSym, iconRect, badgeInk, false);
+                    if (spacious) {
+                        float tx = iconRect.Right + 8f;
                         float tw = Math.Max(20f, badgeRect.Right - tx - 16f);
                         CompactRenderer.DrawLabel(g, activeSupporterBadge.TierLabel, new RectangleF(tx, badgeRect.Y + 4f, tw, 13f), 10f, false, thSub, StringAlignment.Near);
                         CompactRenderer.DrawLabel(g, activeSupporterBadge.Nickname, new RectangleF(tx, badgeRect.Y + 17f, tw, 16f), 12f, true, thFg, StringAlignment.Near);
                         CompactRenderer.DrawSymbol(g, "chevron", new RectangleF(badgeRect.Right - 14f, badgeRect.Y + (badgeRect.Height - 10f) / 2f, 10f, 10f), VisualDesign.HighContrast ? palette.SelectedForeground : Color.FromArgb(145 + (int)(85 * bht), tone));
-                    } else {
-                        SupporterBadgeVerifier.DrawBadge(g, bSym, new RectangleF(badgeRect.X + 4f, badgeRect.Y + (badgeRect.Height - 18f) / 2f, 18f, 18f), VisualDesign.HighContrast ? palette.SelectedForeground : tone, false);
-                        CompactRenderer.DrawLabel(g, activeSupporterBadge.RailText, new RectangleF(badgeRect.X + 24f, badgeRect.Y, Math.Max(20f, badgeRect.Width - 30f), badgeRect.Height), 11f, true, thFg, StringAlignment.Near);
+                    } else if (!compactMode) {
+                        CompactRenderer.DrawLabel(g, activeSupporterBadge.RailText, new RectangleF(iconRect.Right + 4f, badgeRect.Y, Math.Max(20f, badgeRect.Width - 34f), badgeRect.Height), 11f, true, thFg, StringAlignment.Near);
                     }
                 }
                 if (firstBottomY > 0) {
-                    using (var div = new Pen(Color.FromArgb(dark ? 28 : 22, palette.Foreground), 1)) {
+                    using (var div = new Pen(VisualDesign.HighContrast ? SystemColors.WindowText : Color.FromArgb(dark ? 28 : 22, palette.Foreground), 1)) {
                         g.DrawLine(div, 16, firstBottomY, lw - 16, firstBottomY);
                     }
                 }
@@ -2117,12 +2336,7 @@ namespace AtkBatteryTray {
                     if (!indicatorSeeded) { indicatorY.Snap(targetCy); indicatorSeeded = true; }
                     else if (indicatorY.Settled && Math.Abs(indicatorY.Target - targetCy) > 0.5f) { indicatorY.Snap(targetCy); }
                     var activePill = new RectangleF(selBounds.X, indicatorY.Value - selBounds.Height / 2f, selBounds.Width, selBounds.Height);
-                    Color activeFill = VisualDesign.HighContrast ? palette.Selected : palette.RaisedSurface;
-                    CompactRenderer.Fill(g, activePill, activeFill, 7f);
-                    if (!VisualDesign.HighContrast) {
-                        using (var p = VisualDesign.RoundRect(activePill.X + 0.5f, activePill.Y + 0.5f, activePill.Width - 1f, activePill.Height - 1f, 7f))
-                        using (var pen = new Pen(Color.FromArgb(dark ? 32 : 42, palette.Border), 1f)) g.DrawPath(pen, p);
-                    }
+                    ThemeSurfaceRenderer.DrawRailItem(g, activePill, palette);
                     if (Focused && ShowFocusCues) {
                         CompactRenderer.Outline(g, activePill, palette.Accent, 1f);
                     }
@@ -2136,7 +2350,7 @@ namespace AtkBatteryTray {
                     Color hovFill = VisualDesign.HighContrast
                         ? SystemColors.Highlight
                         : Color.FromArgb((int)Math.Round((dark ? 18 : 14) * hpa), palette.Foreground);
-                    CompactRenderer.Fill(g, hovRect, hovFill, 7f);
+                    CompactRenderer.Fill(g, hovRect, hovFill, VisualDesign.HighContrast ? 4f : palette.RailItemRadius);
                 }
 
                 for (int i = 0; i < items.Count; i++) {
@@ -2161,8 +2375,10 @@ namespace AtkBatteryTray {
                     float cy = indicatorY.Value;
                     float stretch = SharedMotionDriver.MotionEnabled ? Math.Min(12f, Math.Abs(indicatorY.Velocity) * 0.011f) : 0f;
                     float barH = 16f + stretch;
-                    var bar = new RectangleF(selBounds.X, cy - barH / 2f, 3f, barH);
-                    CompactRenderer.Fill(g, bar, VisualDesign.HighContrast ? palette.SelectedForeground : palette.Accent, 1.5f);
+                    float barW = !VisualDesign.HighContrast && palette.ThemeKey == ThemeTokens6.Leica ? 2.5f : 3f;
+                    var bar = new RectangleF(selBounds.X, cy - barH / 2f, barW, barH);
+                    float barRadius = !VisualDesign.HighContrast && palette.ThemeKey == ThemeTokens6.Nothing ? 0f : 1.5f;
+                    CompactRenderer.Fill(g, bar, VisualDesign.HighContrast ? palette.SelectedForeground : palette.Accent, barRadius);
                 }
                 }
             } finally { g.Restore(st); }
@@ -3268,8 +3484,7 @@ namespace AtkBatteryTray {
 
         protected override void OnPaint(PaintEventArgs e) {
             var g = e.Graphics;
-            Color outerBg = ControlCenterTokens.OpaqueHostColor(this, palette.WindowBackground);
-            g.Clear(outerBg);
+            ThemeSurfaceRenderer.PaintHost(g, this, palette);
             if (item == null) return;
             float scale = ControlCenterTokens.ScaleFor(this, dpi);
             if (!hideAnimating) {
@@ -3347,12 +3562,8 @@ namespace AtkBatteryTray {
                         g.TranslateTransform(0f, -2.2f * ht);
                     }
                 }
-                // Safe 4.5f top inset ensures -2.2f hover lift keeps top border fully inside bounds (y>=2.3f) at all DPIs
-                var rect = new RectangleF(1.5f, 4.5f, Math.Max(20f, lw - 3f), Math.Max(20f, lh - 7f));
-                if (!VisualDesign.HighContrast && ht > 0.04f && !forOffscreenFade) {
-                    var shR = new RectangleF(rect.X + 1.5f, rect.Y + 2.2f, rect.Width - 3f, rect.Height);
-                    CompactRenderer.Fill(g, shR, Color.FromArgb((int)Math.Round((dark ? 36 : 16) * ht), Color.Black), 12f);
-                }
+                // Leave enough headroom for the existing 2.2px hover lift.
+                var bounds = new RectangleF(1.5f, 4.5f, lw - 3f, lh - 7f);
                 bool isShowcase = item.IsShowcase;
                 bool isFresh = !isShowcase && item.Battery != null && item.Battery.Fresh;
                 bool isCharging = !isShowcase && isFresh && item.Battery.Charging;
@@ -3360,14 +3571,8 @@ namespace AtkBatteryTray {
                 Color chargeCol = ThemePalette.LevelColor(100, dark);
                 Color secondary = ControlCenterTokens.SecondaryText(palette, dark);
 
-                // Card surface + smooth spring hover tint
-                Color hoverBlend = ThemePalette.Blend(palette.Card, palette.Foreground, dark ? 14 : 8);
-                Color fill = VisualDesign.HighContrast
-                    ? SystemColors.Window
-                    : SharedMotionDriver.LerpColor(palette.Card, hoverBlend, ht);
-                if (isCharging && !VisualDesign.HighContrast) {
-                    fill = ThemePalette.Blend(fill, chargeCol, dark ? 14 : 9);
-                }
+                Color? tint = isCharging ? Color.FromArgb(dark ? 14 : 9, chargeCol)
+                    : ht > .01f ? (Color?)Color.FromArgb((int)Math.Round((dark ? 14 : 8) * ht), palette.Foreground) : null;
                 SupporterBadgeInfo badgeNow = null;
                 string effAmb = "none";
                 bool hasShowcaseAmbient = false;
@@ -3376,52 +3581,25 @@ namespace AtkBatteryTray {
                     effAmb = SupporterTrialManager.EffectiveAmbientStyleForUser(item.Card.Showcase, badgeNow);
                     hasShowcaseAmbient = effAmb != "none";
                 }
-                CompactRenderer.Fill(g, rect, fill, 12f);
-                if (!VisualDesign.HighContrast && !(hasShowcaseAmbient && !isSelected && !item.Hidden)) {
-                    Color rim = isCharging ? Color.FromArgb(dark ? 68 : 46, chargeCol) : Color.FromArgb(dark ? 22 : 12, Color.White);
-                    using (var rimPen = new Pen(rim, 1f)) g.DrawLine(rimPen, rect.Left + 12f, rect.Top + 1f, rect.Right - 12f, rect.Top + 1f);
-                }
+                var rect = ThemeSurfaceRenderer.DrawCard(g, bounds, palette, layered: forOffscreenFade,
+                    selected: isSelected, accent: isCharging ? (Color?)chargeCol : null, tint: tint);
+                float radius = ThemeSurfaceRenderer.CardRadius(palette);
                 if (hasShowcaseAmbient) {
                     var fbAmb = new PanelFeedback { ActiveSupporterBadge = badgeNow, AmbientPhase = ambientPhase };
-                    CompactRenderer.DrawShowcaseAmbientBorder(g, rect, item.Card.Showcase, fbAmb, dark, hovered, ptScale > 0.1f, 12f, ambientPhase, effAmb, false);
+                    CompactRenderer.DrawShowcaseAmbientBorder(g, rect, item.Card.Showcase, fbAmb, dark, hovered, ptScale > 0.1f, radius, ambientPhase, effAmb, false);
                 }
                 float cardPulseA = forOffscreenFade ? 0f : EffectivePulseAlpha();
                 Color cardPulseCol = InputPulseVisuals.AccentColor(pulseKind, dark);
                 if (cardPulseA > 0.01f) {
                     InputPulseVisuals.DrawLeftSignalBar(g, rect, cardPulseCol, cardPulseA, 10f);
                 }
-                using (var path = VisualDesign.RoundRect(rect.X, rect.Y, rect.Width, rect.Height, 12f)) {
-                    if (VisualDesign.HighContrast) {
-                        using (var pen = new Pen(palette.Foreground, isSelected ? 2f : 1f)) g.DrawPath(pen, path);
-                    } else if (isSelected) {
-                        Color selBorder = isCharging ? chargeCol : palette.Accent;
-                        // Dual-layer soft glowing focus ring for selected state
-                        var outerRingRect = new RectangleF(rect.X - 0.8f, rect.Y - 0.8f, rect.Width + 1.6f, rect.Height + 1.6f);
-                        using (var outerRing = VisualDesign.RoundRect(outerRingRect.X, outerRingRect.Y, outerRingRect.Width, outerRingRect.Height, 12.8f))
-                        using (var glowPen = new Pen(Color.FromArgb(dark ? 58 : 40, selBorder), 3.4f)) {
-                            g.DrawPath(glowPen, outerRing);
-                        }
-                        using (var pen = new Pen(Color.FromArgb(dark ? 225 : 210, selBorder), 1.5f)) g.DrawPath(pen, path);
-                    } else if (!hasShowcaseAmbient || item.Hidden) {
-                        Color baseB = isCharging ? chargeCol : palette.Border;
-                        Color hoverTintB = isCharging ? chargeCol : palette.Accent;
-                        Color topB = isCharging ? Color.FromArgb(dark ? 170 : 180, baseB) : (dark ? ThemePalette.Blend(baseB, Color.White, 34) : Color.FromArgb(165, baseB));
-                        Color botB = isCharging ? Color.FromArgb(dark ? 98 : 112, baseB) : Color.FromArgb(dark ? 150 : 118, baseB);
-                        if (ht > 0.01f) {
-                            topB = SharedMotionDriver.LerpColor(topB, Color.FromArgb(dark ? 165 : 155, hoverTintB), ht * 0.45f);
-                            botB = SharedMotionDriver.LerpColor(botB, Color.FromArgb(dark ? 130 : 120, hoverTintB), ht * 0.35f);
-                        }
-                        using (var grad = new LinearGradientBrush(rect, topB, botB, LinearGradientMode.Vertical))
-                        using (var pen = new Pen(grad, 1f)) {
-                            if (item.Hidden) pen.DashStyle = DashStyle.Dash;
-                            g.DrawPath(pen, path);
-                        }
-                    }
-                    if (Focused && ShowFocusCues) {
-                        if (!VisualDesign.HighContrast) {
-                            using (var fGlow = new Pen(Color.FromArgb(dark ? 54 : 38, palette.Accent), 3.2f)) g.DrawPath(fGlow, path);
-                        }
-                        using (var fp = new Pen(VisualDesign.HighContrast ? SystemColors.Highlight : palette.Accent, 1.5f)) g.DrawPath(fp, path);
+                bool focus = Focused && ShowFocusCues;
+                if (focus || item.Hidden || (isSelected && VisualDesign.HighContrast)) {
+                    Color edge = VisualDesign.HighContrast ? SystemColors.Highlight : focus ? palette.Accent : palette.Muted;
+                    using (var path = VisualDesign.RoundRect(rect.X + 1f, rect.Y + 1f, rect.Width - 2f, rect.Height - 2f, radius - 1f))
+                    using (var pen = new Pen(edge, 1f)) {
+                        if (item.Hidden) pen.DashStyle = DashStyle.Dash;
+                        g.DrawPath(pen, path);
                     }
                 }
 
@@ -3715,7 +3893,7 @@ namespace AtkBatteryTray {
                     DrawAudioActionButtons(g, lw, lh);
                 } else {
                 // Bottom 24h mini sparkline (only when history spans >= 18% width); otherwise draw clean battery level track (no orphan dots)
-                var sparkR = new RectangleF(14f, lh - 36f, lw - 28f, 24f);
+                var sparkR = new RectangleF(14f, Math.Min(lh - 36f, rect.Bottom - 32f), lw - 28f, 24f);
                 Color sparkCol = VisualDesign.HighContrast ? palette.Foreground : (isCharging ? chargeCol : (isFresh && pct.HasValue ? ThemePalette.LevelColor(pct, dark) : palette.Muted));
                 bool drewSparkline = false;
                 if (sparkPoints.Count >= 2 && sparkR.Width > 20f && sparkR.Height > 8f) {
@@ -3808,11 +3986,12 @@ namespace AtkBatteryTray {
                     }
                 }
                 if (!drewSparkline) {
-                    var trackR = new RectangleF(sparkR.Left, sparkR.Bottom - 7f, sparkR.Width, 3.5f);
-                    Color trackBg = VisualDesign.HighContrast
-                        ? SystemColors.ControlDark
-                        : Color.FromArgb(dark ? 40 : 28, palette.Border);
-                    CompactRenderer.Fill(g, trackR, trackBg, 1.75f);
+                    float barH = VisualDesign.HighContrast ? 4f : palette.Tokens[ThemeMetric.MeterBarHeight];
+                    float barRadius = VisualDesign.HighContrast ? 2f : palette.MeterBarRadius;
+                    // Preserve the original centerline when the theme changes the bar height.
+                    var trackR = new RectangleF(sparkR.Left, lh - 17.25f - barH / 2f, sparkR.Width, barH);
+                    Color trackBg = VisualDesign.HighContrast ? SystemColors.ControlDark : palette.Track;
+                    CompactRenderer.Fill(g, trackR, trackBg, barRadius);
                     if (pct.HasValue) {
                         float ratio = Math.Max(0.03f, Math.Min(1f, pct.Value / 100f));
                         float fillW = Math.Max(3.5f, trackR.Width * ratio);
@@ -3820,7 +3999,7 @@ namespace AtkBatteryTray {
                         Color fillCol = VisualDesign.HighContrast
                             ? SystemColors.Highlight
                             : Color.FromArgb(isOffline ? 110 : 210, sparkCol);
-                        CompactRenderer.Fill(g, fillR, fillCol, 1.75f);
+                        CompactRenderer.Fill(g, fillR, fillCol, barRadius);
                     }
                 }
                 }
@@ -4500,6 +4679,55 @@ namespace AtkBatteryTray {
 
         internal string StyleKey { get { return styleKey; } }
 
+        void DrawThumbnail(Graphics g, RectangleF scene, ThemePalette p) {
+            var state = g.Save();
+            try {
+                g.PixelOffsetMode = PixelOffsetMode.Half;
+                using (var clip = VisualDesign.RoundRect(scene.X, scene.Y, scene.Width, scene.Height, 4f))
+                    g.SetClip(clip, CombineMode.Intersect);
+                ThemeSurfaceRenderer.DrawCanvas(g, scene, p);
+                float railW = Math.Min(32f, Math.Max(14f, (float)Math.Round(scene.Width * .21f)));
+                float railRight = scene.Left + railW;
+                bool hc = VisualDesign.HighContrast;
+                using (var rail = new SolidBrush(hc ? p.RailBackground : p.Tokens[ThemeColor.RailBackground]))
+                    g.FillRectangle(rail, scene.Left, scene.Top, railW, scene.Height);
+                float pillH = Math.Min(12f, scene.Height * .28f);
+                var pill = new RectangleF(scene.Left + 2f, scene.Top + 4f, railW - 4f, pillH);
+                ThemeSurfaceRenderer.DrawRailItem(g, pill, p);
+                Color indicator = hc ? SystemColors.HighlightText : p.Accent;
+                CompactRenderer.Fill(g, new RectangleF(pill.X, pill.Y + 2f, 2f, pillH - 4f), indicator, .5f);
+                CompactRenderer.Fill(g, new RectangleF(pill.X + 4f, pill.Y + pillH / 2f - 1f, pill.Width - 6f, 2f), indicator, 1f);
+                CompactRenderer.Fill(g, new RectangleF(pill.X + 2f, pill.Bottom + 4f, pill.Width - 4f, 2f), p.Muted, 1f);
+                if (ThemeTokens6.IsDonorOnly(styleKey)) {
+                    float side = Math.Min(17f, railW - 1f);
+                    var marker = new RectangleF(scene.X + (railW - side) / 2f, scene.Bottom - side - 1f, side, side);
+                    VectorIconRegistry.Draw(g, locked ? "lock" : "unlock", marker, p.Foreground, IconRenderMode.Outline);
+                }
+
+                float x = railRight + 3f, w = scene.Right - x - 3f;
+                if (w < 16f || scene.Height < 22f) return;
+                float buttonW = Math.Min(31f, (float)Math.Round(w * .4f));
+                var button = new RectangleF(x + w - buttonW, scene.Y + 2f, buttonW, 10f);
+                CompactRenderer.Fill(g, new RectangleF(x + 1f, scene.Top + 5f, w * .36f, 3f), p.Foreground, 1f);
+                ThemeSurfaceRenderer.DrawButton(g, button, p, p.Selected);
+                float cw = (float)Math.Floor((w - 3f) / 2f);
+                for (int i = 0; i < 2; i++) {
+                    var slot = new RectangleF(x + i * (w - cw), scene.Y + 14f, cw, scene.Height - 17f);
+                    var face = ThemeSurfaceRenderer.DrawCard(g, slot, p, prominent: i == 0);
+                    if (face.Width < 8f || face.Height < 9f) continue;
+                    float side = Math.Min(20f, Math.Min(face.Width - 5f, face.Height - 6f));
+                    var icon = new RectangleF(face.X + (face.Width - side) / 2f, face.Y + (face.Height - side - 3f) / 2f, side, side);
+                    VectorIconRegistry.Draw(g, i == 0 ? "mouse" : "headset", icon, p.Foreground, hc ? IconRenderMode.Outline : IconRenderMode.Duotone);
+                    float pad = Math.Min(6f, face.Width * .23f);
+                    var track = new RectangleF(face.Left + pad, face.Bottom - 5f, face.Width - pad * 2f, 2.5f);
+                    float radius = hc ? 1f : p.MeterBarRadius;
+                    CompactRenderer.Fill(g, track, p.Track, radius);
+                    track.Width *= i == 0 ? .82f : .54f;
+                    CompactRenderer.Fill(g, track, hc ? SystemColors.WindowText : p.Tokens[ThemeColor.OkGraphic], radius);
+                }
+            } finally { g.Restore(state); }
+        }
+
         internal void UpdateState(ThemePalette nextHost, bool isDark, bool isSelected) {
             hostPalette = nextHost;
             dark = isDark;
@@ -4522,7 +4750,7 @@ namespace AtkBatteryTray {
 
         protected override void OnPaint(PaintEventArgs e) {
             var g = e.Graphics;
-            g.Clear(BackColor);
+            ThemeSurfaceRenderer.PaintHost(g, this, hostPalette);
             float scale = ControlCenterTokens.ScaleFor(this, dpi);
             var st = g.Save();
             g.ScaleTransform(scale, scale);
@@ -4537,35 +4765,17 @@ namespace AtkBatteryTray {
                 Color fill = hovered && !VisualDesign.HighContrast ? hostPalette.RaisedSurface : hostPalette.Card;
                 CompactRenderer.Fill(g, card, fill, 8f);
                 // Only the chosen swatch keeps a crisp outline; the others fade to a hairline so the grid stays quiet.
-                Color border = selected || VisualDesign.HighContrast ? hostPalette.Foreground : Color.FromArgb(dark ? 70 : 90, hostPalette.Border);
+                Color border = VisualDesign.HighContrast ? (selected ? SystemColors.Highlight : SystemColors.WindowText)
+                    : selected ? hostPalette.Foreground : Color.FromArgb(dark ? 70 : 90, hostPalette.Border);
                 using (var path = VisualDesign.RoundRect(card.X, card.Y, card.Width, card.Height, 8f))
-                using (var pen = new Pen(border, selected ? 1.5f : 1f)) g.DrawPath(pen, path);
+                using (var pen = new Pen(border, selected && !VisualDesign.HighContrast ? 1.5f : 1f)) g.DrawPath(pen, path);
 
                 var preview = ThemePalette.For(styleKey, dark);
-                var chips = new RectangleF(8, 8, lw - 16, 34);
-                if (!VisualDesign.HighContrast) {
-                    float third = chips.Width / 3f;
-                    using (var clip = VisualDesign.RoundRect(chips.X, chips.Y, chips.Width, chips.Height, 5f)) {
-                        var state = g.Save();
-                        g.SetClip(clip);
-                        using (var b1 = new SolidBrush(preview.WindowBackground)) g.FillRectangle(b1, chips.X, chips.Y, third + 1, chips.Height);
-                        using (var b2 = new SolidBrush(preview.Track)) g.FillRectangle(b2, chips.X + third, chips.Y, third + 1, chips.Height);
-                        Color c3 = preview.Accent;
-                        using (var b3 = new SolidBrush(c3)) g.FillRectangle(b3, chips.X + third * 2, chips.Y, third + 2, chips.Height);
-                        g.Restore(state);
-                    }
-                    using (var borderPath = VisualDesign.RoundRect(chips.X, chips.Y, chips.Width, chips.Height, 5f))
-                    using (var pen = new Pen(Color.FromArgb(40, hostPalette.Border), 1f)) g.DrawPath(pen, borderPath);
-                } else {
-                    using (var pen = new Pen(hostPalette.Foreground, 1))
-                    using (var path = VisualDesign.RoundRect(chips.X, chips.Y, chips.Width, chips.Height, 5f)) g.DrawPath(pen, path);
-                }
-                if (ThemeTokens6.IsDonorOnly(styleKey)) {
-                    var marker = new RectangleF(chips.Left + 3f, chips.Top + 6f, 22f, 22f);
-                    CompactRenderer.Fill(g, marker, hostPalette.Card, 5f);
-                    VectorIconRegistry.Draw(g, locked ? "lock" : "unlock", RectangleF.Inflate(marker, -1f, -1f), hostPalette.Foreground, IconRenderMode.Outline);
-                }
-                CompactRenderer.DrawLabel(g, styleName, new RectangleF(4, 46, lw - 8, 20), 12f, selected, selected ? hostPalette.Foreground : ControlCenterTokens.SecondaryText(hostPalette, dark), StringAlignment.Center);
+                float titleH = Math.Min(23f, lh * .34f);
+                var scene = new RectangleF(5f, 5f, lw - 10f, lh - titleH - 7f);
+                if (scene.Width >= 26f && scene.Height >= 12f) DrawThumbnail(g, scene, preview);
+                CompactRenderer.DrawLabel(g, styleName, new RectangleF(3, lh - titleH - 2f, lw - 6f, titleH),
+                    12f, selected, selected ? hostPalette.Foreground : ControlCenterTokens.SecondaryText(hostPalette, dark), StringAlignment.Center);
                 if (Focused && ShowFocusCues) CompactRenderer.Outline(g, card, hostPalette.Accent, 1);
                 }
             } finally { g.Restore(st); }
@@ -4912,7 +5122,7 @@ namespace AtkBatteryTray {
 
         protected override void OnPaint(PaintEventArgs e) {
             var g = e.Graphics;
-            g.Clear(palette.WindowBackground);
+            ThemeSurfaceRenderer.PaintHost(g, this, palette);
             float dpiScale = ControlCenterTokens.ScaleFor(this, dpi);
             g.SmoothingMode = SmoothingMode.AntiAlias;
             g.PixelOffsetMode = PixelOffsetMode.Default;
@@ -4928,21 +5138,31 @@ namespace AtkBatteryTray {
             float oy = 8f * dpiScale;
             float pad = 5f * dpiScale;
             var frame = new RectangleF(ox - pad, oy - pad, drawW + pad * 2f, drawH + pad * 2f);
-            float radius = ControlCenterTokens.RadiusCard * dpiScale;
-            // Frameless stage: a faint surface tint carries the real panel card, so the preview shows one outline instead of nested strokes.
-            if (VisualDesign.HighContrast) {
-                CompactRenderer.Fill(g, frame, palette.WindowBackground, radius);
-                using (var border = VisualDesign.RoundRect(frame.X, frame.Y, frame.Width, frame.Height, radius))
-                using (var pen = new Pen(palette.Border, Math.Max(1f, dpiScale))) g.DrawPath(pen, border);
-            } else {
-                CompactRenderer.Fill(g, frame, ThemePalette.Blend(palette.WindowBackground, palette.Foreground, dark ? 16 : 13), radius);
+            float radius = ThemeSurfaceRenderer.CardRadius(palette) * dpiScale;
+            using (var edge = VisualDesign.RoundRect(frame.X, frame.Y, frame.Width, frame.Height, radius)) {
+                if (VisualDesign.HighContrast) {
+                    g.FillPath(SystemBrushes.Window, edge);
+                    using (var pen = new Pen(SystemColors.WindowText, dpiScale)) g.DrawPath(pen, edge);
+                } else if (ThemeSurfaceRenderer.Mica(palette)) {
+                    var clipped = g.Save();
+                    try {
+                        g.SetClip(edge, CombineMode.Intersect);
+                        ThemeSurfaceRenderer.DrawCanvas(g, frame, palette);
+                    } finally { g.Restore(clipped); }
+                } else {
+                    using (var stage = new SolidBrush(palette.Tokens[ThemeColor.WellBackground])) g.FillPath(stage, edge);
+                }
             }
             var state = g.Save();
             g.TranslateTransform(ox, oy);
             g.ScaleTransform(scale, scale);
             try {
                 using (CompactRenderer.BeginControlTextSurface(g)) {
-                    CompactRenderer.PaintWireless(g, owner, layout, dark, new PanelFeedback(), 1f);
+                    var pref = DeviceSettings.Current;
+                    var fb = new PanelFeedback {
+                        ActiveSupporterBadge = (pref != null && !pref.HideSupporterBadge) ? SupporterBadgeVerifier.ResolveActive(pref) : null
+                    };
+                    CompactRenderer.PaintWireless(g, owner, layout, dark, fb, 1f);
                 }
             } catch (Exception) {
                 CompactRenderer.DrawLabel(g, "实时预览暂不可用", new RectangleF(0, 0, size.Width, 40), 12f, false, ControlCenterTokens.SecondaryText(palette, dark), StringAlignment.Center);
@@ -5749,8 +5969,7 @@ namespace AtkBatteryTray {
 
         protected override void OnPaint(PaintEventArgs e) {
             var g = e.Graphics;
-            Color hostBg = ControlCenterTokens.OpaqueHostColor(this, palette.Card);
-            g.Clear(hostBg);
+            ThemeSurfaceRenderer.PaintHost(g, this, palette);
             float scale = EnsureSegmentScale();
             var st = g.Save();
             g.ScaleTransform(scale, scale);
@@ -5760,15 +5979,13 @@ namespace AtkBatteryTray {
                 float lw = Width / scale, lh = Height / scale;
                 if (lw <= 6f || lh <= 6f) return;
                 var outer = new RectangleF(1f, 1f, lw - 2f, lh - 2f);
-                CompactRenderer.Fill(g, outer, palette.RaisedSurface, 7f);
-                using (var path = VisualDesign.RoundRect(outer.X, outer.Y, outer.Width, outer.Height, 7f))
-                using (var pen = new Pen(Enabled ? palette.Border : Color.FromArgb(95, palette.Border), 1)) g.DrawPath(pen, path);
+                ThemeSurfaceRenderer.DrawWell(g, outer, palette);
 
                 // Hover pill underneath the sliding active thumb
                 for (int i = 0; i < labels.Length; i++) {
                     if (Enabled && i == hovered && i != selectedIndex && rects[i].Width > 1f && rects[i].Height > 1f) {
                         var overlay = palette.Interaction(false);
-                        CompactRenderer.Fill(g, rects[i], ThemePalette.Blend(palette.RaisedSurface, overlay, overlay.A), 5f);
+                        CompactRenderer.Fill(g, rects[i], overlay, VisualDesign.HighContrast ? 4f : palette.SegmentButtonRadius);
                     }
                 }
 
@@ -5780,18 +5997,17 @@ namespace AtkBatteryTray {
                     float tx = Math.Max(2f, Math.Min(lw - 4f, thumbX.Value));
                     float tw = Math.Max(2f, Math.Min(lw - tx - 2f, thumbW.Value));
                     thumbRect = new RectangleF(tx, targetR.Y, tw, targetR.Height);
-                    Color selFill = Enabled ? palette.Selected : ThemePalette.Blend(palette.RaisedSurface, palette.Selected, 110);
-                    CompactRenderer.Fill(g, thumbRect, selFill, 5f);
+                    ThemeSurfaceRenderer.DrawSegment(g, thumbRect, palette, Enabled);
                 }
 
                 using (CompactRenderer.BeginControlTextSurface(g)) {
                     for (int i = 0; i < labels.Length; i++) {
                         bool active = i == selectedIndex;
                         bool hov = Enabled && i == hovered && !active;
-                        Color normalFg = hov ? palette.Foreground : palette.Muted;
+                        Color normalFg = hov ? (VisualDesign.HighContrast ? SystemColors.HighlightText : palette.Foreground) : palette.Muted;
                         Color fg;
                         if (!Enabled) {
-                            fg = Color.FromArgb(135, palette.Muted);
+                            fg = VisualDesign.HighContrast ? SystemColors.GrayText : Color.FromArgb(135, palette.Muted);
                         } else if (VisualDesign.HighContrast || thumbRect.IsEmpty || rects[i].Width <= 1f) {
                             fg = active ? palette.SelectedForeground : normalFg;
                         } else {
@@ -5799,7 +6015,7 @@ namespace AtkBatteryTray {
                             float ovL = Math.Max(thumbRect.Left, rects[i].Left);
                             float ovR = Math.Min(thumbRect.Right, rects[i].Right);
                             float overlap = Math.Max(0f, Math.Min(1f, (ovR - ovL) / Math.Max(1f, rects[i].Width)));
-                            fg = SharedMotionDriver.LerpColor(normalFg, palette.SelectedForeground, overlap);
+                            fg = SharedMotionDriver.LerpColor(normalFg, palette.Tokens[ThemeColor.SegmentActiveInk], overlap);
                         }
                         var labelRect = rects[i];
                         if (icons != null && labelRect.Width >= naturalWidths[i] - 10f) {

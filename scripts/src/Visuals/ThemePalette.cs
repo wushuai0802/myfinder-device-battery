@@ -8,6 +8,17 @@ namespace AtkBatteryTray {
     internal sealed class ThemePalette {
         internal readonly Color Card,Border,Foreground,Muted,Track,Accent,Selected,SelectedForeground;
         internal readonly string StyleKey;
+        internal readonly ThemeTokenSet Tokens;
+        internal string ThemeKey { get { return Tokens.Key; } }
+        internal float CardRadius { get { return Tokens.Metric(ThemeMetric.CardRadius); } }
+        internal float ButtonRadius { get { return Tokens.Metric(ThemeMetric.ButtonRadius); } }
+        internal float SegmentRadius { get { return Tokens.Metric(ThemeMetric.SegmentRadius); } }
+        internal float SegmentButtonRadius { get { return Tokens.Metric(ThemeMetric.SegmentButtonRadius); } }
+        internal float MeterBarRadius { get { return Tokens.Metric(ThemeMetric.MeterBarRadius); } }
+        internal float RailItemRadius { get { return Tokens.Metric(ThemeMetric.RailItemRadius); } }
+        internal float CardBorderWidth { get { return Tokens.Metric(ThemeMetric.CardBorderWidth); } }
+        internal bool Elevated { get { return Tokens.Elevated; } }
+        internal bool HasCardBorder { get { return CardBorderWidth > 0f && Tokens[ThemeColor.CardBorder].A > 0; } }
         readonly bool dark;
         internal static readonly string[] Keys = ThemeTokens6.Keys;
         static readonly string[] Names = { "Nordic", "Mica", "Leica", "Neumorphic", "Nothing", "Retro" };
@@ -17,6 +28,7 @@ namespace AtkBatteryTray {
         readonly Color window, rail, raised, segment, ok, warn;
 
         ThemePalette(ThemeTokenSet set) {
+            Tokens = set;
             StyleKey = set.Key;
             dark = set.IsNight;
             // WinForms BackColor and GDI text need opaque surfaces, including translucent Mica.
@@ -25,6 +37,7 @@ namespace AtkBatteryTray {
             rail = ThemeTokens6.Composite(set[ThemeColor.RailBackground], window);
             raised = ThemeTokens6.Composite(set[ThemeColor.WellBackground], Card);
             segment = ThemeTokens6.Composite(set[ThemeColor.SegmentActiveBackground], Card);
+            // Border is also used by dividers. A card outline requires HasCardBorder.
             Color line = set[ThemeColor.CardBorder];
             Border = ThemeTokens6.Composite(line.A == 0 ? set[ThemeColor.Rule] : line, Card);
             Foreground = set.Ink;
@@ -36,7 +49,9 @@ namespace AtkBatteryTray {
             ok = set[ThemeColor.OkGraphic];
             warn = set[ThemeColor.Warn];
         }
-        ThemePalette() {
+        ThemePalette(string style, bool night) {
+            Tokens = ThemeTokens6.Get(style, night);
+            dark = night;
             StyleKey="high-contrast";
             Card=SystemColors.Window;Border=SystemColors.WindowText;Foreground=SystemColors.WindowText;Muted=SystemColors.GrayText;
             Track=SystemColors.Control;Accent=SystemColors.Highlight;Selected=SystemColors.Highlight;SelectedForeground=SystemColors.HighlightText;
@@ -50,7 +65,7 @@ namespace AtkBatteryTray {
 
         // For() is also used to preview locked swatches. Only the active style requires entitlement.
         internal static ThemePalette For(string style, bool dark) {
-            if (VisualDesign.HighContrast) return new ThemePalette();
+            if (VisualDesign.HighContrast) return new ThemePalette(style, dark);
             return Palettes[ThemeTokens6.Get(style, dark).RowIndex];
         }
         internal static string ActiveStyle() {
