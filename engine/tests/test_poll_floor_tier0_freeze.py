@@ -87,19 +87,29 @@ DANGEROUS_FRAMES = {
     "hidpp10_receiver_unpair": b"\x10\xff\x80\xb2\x03\x01\x00",
 }
 
-# Documented battery queries sent by floor readers (taken from their provider modules / tests).
+# Documented battery queries sent by the former floor readers (exact frames from their provider
+# modules). Since v2.4 each passes its reviewed allowlist; the Tier-0 denylist must stay clear of them.
 LEGIT_FLOOR_QUERIES = (
-    ("ajazz_ak980", bytes((0x06, 0x05)) + bytes(62)),
+    ("ajazz_ak980", bytes((0x00, 0xAA, 0x10, 0x30, 0x00, 0x00, 0x00, 0x01)) + bytes(57)),
     ("keychron", b"\xb3\x06" + bytes(62)),
     ("atk_hechi", b"\x0b\x13" + bytes(62)),
     ("hyperx_cloud3", b"\x66\x89" + bytes(60)),
     ("mchose_headset", b"\x55\x65\x01" + bytes(61)),
     ("mchose_headset", b"\xaa\x01\x01" + bytes(61)),
-    ("logitech_centurion", b"\x51\x03\x00\x01" + bytes(60)),
+    ("logitech_centurion", b"\x51\x03\x00\x01\x01" + bytes(59)),   # FeatureSet count, sw ID 1
     ("asus_headset", b"\xcc\x12\x07" + bytes(61)),
-    ("delux", b"\x08\x04" + bytes(15)),
-    ("lofree", b"\x04\x00\x00\x01" + bytes(60)),
+    ("delux", b"\x08\x04" + bytes(14) + b"\x49"),
+    ("lofree", b"\x04\x00\x00\x01" + bytes(28)),
 )
+# Test-only write-capable readers with no reviewed allowlist: the shape any future reader starts in.
+FLOOR_FIXTURES = {"zz_floor_output": ("output",), "zz_floor_feature": ("feature",),
+                  "zz_floor_both": ("output", "feature")}
+
+
+def _unreviewed_readers():
+    caps = {"zz_floor_output": HG.QUERY_OUTPUT, "zz_floor_feature": HG.QUERY_FEATURE,
+            "zz_floor_both": HG.QUERY_BOTH}
+    return patch.object(HG, "PROVIDER_WRITE_CAPABILITIES", {**HG.PROVIDER_WRITE_CAPABILITIES, **caps})
 
 
 class Tier0DenylistTests(unittest.TestCase):
@@ -116,12 +126,14 @@ class Tier0DenylistTests(unittest.TestCase):
         self.assertEqual(len(summary), len(names))
 
     def test_d_denylist_blocks_dangerous_frames_on_every_floor_channel(self):
-        register = dict(HG.poll_floor_gap_register())
-        self.assertEqual(len(register), 59)
+        self.assertEqual(HG.poll_floor_gap_register(), ())     # v2.4: no production floor channel left
+        with _unreviewed_readers():
+            register = dict(HG.poll_floor_gap_register())
+            devices = {p: [_floor_device(p) for _ in DANGEROUS_FRAMES] for p in register}
+        self.assertEqual(register, FLOOR_FIXTURES)
         for provider, channels in register.items():
-            for name, frame in DANGEROUS_FRAMES.items():
+            for (name, frame), (raw, dev) in zip(DANGEROUS_FRAMES.items(), devices[provider]):
                 with self.subTest(provider=provider, signature=name):
-                    raw, dev = _floor_device(provider)
                     send = dev.write if "output" in channels else dev.send_feature_report
                     with self.assertRaises(HG.HidWriteBlockedError) as caught:
                         send(frame)
@@ -129,7 +141,8 @@ class Tier0DenylistTests(unittest.TestCase):
                     self.assertEqual(raw.writes + raw.features, [])
 
     def test_denylisted_frame_never_consumes_a_floor_slot(self):
-        raw, dev = _floor_device("keychron")
+        with _unreviewed_readers():
+            raw, dev = _floor_device("zz_floor_output")
         for frame in DANGEROUS_FRAMES.values():
             with self.assertRaises(HG.HidWriteBlockedError):
                 dev.write(frame)
@@ -143,8 +156,11 @@ class Tier0DenylistTests(unittest.TestCase):
             with self.subTest(provider=provider, frame=frame[:4].hex()):
                 self.assertIsNone(HG.tier0_denylist_reason(frame))
                 raw, dev = _floor_device(provider)
-                channels = dict(HG.poll_floor_gap_register())[provider]
-                (dev.write if "output" in channels else dev.send_feature_report)(frame)
+                output_check, feature_check = HG._POLL_CHECKS[provider]
+                self.assertNotIsInstance(dev._policy.write_validator, HG._PollFloor)
+                send = dev.write if output_check(frame) is None else dev.send_feature_report
+                self.assertIsNone(output_check(frame) and feature_check(frame))
+                send(frame)
                 self.assertEqual(len(raw.writes) + len(raw.features), 1)
 
     def test_report_id_offset_only_applies_behind_a_zero_report_byte(self):
@@ -156,7 +172,8 @@ class Tier0DenylistTests(unittest.TestCase):
 class PollFloorTighteningTests(unittest.TestCase):
     def test_distinct_frame_cap_is_24(self):
         self.assertEqual(HG.POLL_FLOOR_MAX_DISTINCT_FRAMES, 24)
-        raw, dev = _floor_device("logitech_centurion")
+        with _unreviewed_readers():
+            raw, dev = _floor_device("zz_floor_output")
         frames = [bytes((0x51, 0x03, i, 0x01)) + bytes(60) for i in range(24)]
         for frame in frames:
             dev.write(frame)
@@ -175,27 +192,41 @@ class PollFloorRatchetTests(unittest.TestCase):
         self.assertEqual(dict(register), hygiene.FROZEN_POLL_FLOOR_DEBT)
         self.assertEqual(tuple(n for n, _ in register), HG.poll_floor_gaps())
         errors = []
-        self.assertEqual(hygiene.check_poll_floor_ratchet(errors), (59, 62))
+        self.assertEqual(hygiene.check_poll_floor_ratchet(errors), (0, 0))
         self.assertEqual(errors, [])
 
     def test_ratchet_rejects_new_providers_and_channels_but_allows_removals(self):
         hygiene = _load_hygiene()
         base = tuple(HG.poll_floor_gap_register())
+        self.assertEqual(base, ())                          # v2.4: the debt is fully retired
         cases = (
             (base + (("zz_new_reader", ("output",)),), 1),
-            (tuple((n, ("output", "feature")) if n == "ajazz_ak980" else (n, c) for n, c in base), 1),
-            (base[1:], 0),                                  # a retired gap is fine
+            ((("ajazz_ak980", ("output",)),), 1),           # a retired gap may never come back
+            ((("keychron", ("output", "feature")),), 1),
+            (base, 0),
         )
         for register, expected in cases:
             errors = []
             with patch.object(hygiene, "load_poll_floor_register", return_value=register):
                 hygiene.check_poll_floor_ratchet(errors)
             self.assertEqual(len(errors), expected, errors)
+        # The ratchet still allows a removal against a non-empty frozen map.
+        frozen = {"zz_a": ("output",), "zz_b": ("output", "feature")}
+        with patch.object(hygiene, "FROZEN_POLL_FLOOR_DEBT", frozen), \
+                patch.object(hygiene, "FROZEN_POLL_FLOOR_POLICIES", 2), \
+                patch.object(hygiene, "FROZEN_POLL_FLOOR_CHANNELS", 3):
+            for register, expected in (((("zz_a", ("output",)),), 0),
+                                       ((("zz_b", ("output",)),), 0),
+                                       ((("zz_a", ("output", "feature")),), 1)):
+                errors = []
+                with patch.object(hygiene, "load_poll_floor_register", return_value=register):
+                    hygiene.check_poll_floor_ratchet(errors)
+                self.assertEqual(len(errors), expected, errors)
 
     def test_summary_is_deterministic_and_tier2_lanes_are_never_floor_channels(self):
         summary = HG.poll_floor_gap_summary()
         self.assertEqual(summary, HG.poll_floor_gap_summary())
-        self.assertTrue(summary.endswith("total\tpolicies=59 channels=62"))
+        self.assertEqual(summary, "total\tpolicies=0 channels=0")
         for name in HG.poll_floor_gaps():
             cap = HG.PROVIDER_WRITE_CAPABILITIES[name]
             self.assertEqual(cap.tier, HG.WriteTier.TIER_1_BATTERY_QUERY, name)

@@ -56,6 +56,12 @@ class FakeRawHid:
         self.closed += 1
 
 
+def _unreviewed_floor_reader(name, capability):
+    """Register a test-only write-capable reader without a reviewed allowlist (it gets the floor)."""
+    return patch.object(HG, "PROVIDER_WRITE_CAPABILITIES",
+                        {**HG.PROVIDER_WRITE_CAPABILITIES, name: capability})
+
+
 def _load_hygiene_module():
     hygiene_path = Path(__file__).resolve().parents[2] / "tools" / "check_code_hygiene.py"
     spec = importlib.util.spec_from_file_location("check_code_hygiene", hygiene_path)
@@ -839,8 +845,12 @@ class PollFloorTests(unittest.TestCase):
             self.assertNotIn(name, gaps)
 
     def test_floor_passes_fixed_battery_queries_and_stops_blind_sweeps(self):
+        # v2.4: every real reader has a reviewed allowlist now, so the floor mechanism itself is
+        # exercised on a test-only unreviewed reader (the shape a future reader would start in).
         raw = FakeRawHid()
-        dev = HG.GuardedHidDevice(raw, HG.policy_for("ajazz_ak980", allowed_paths=HG.UNRESTRICTED_PATHS))
+        with _unreviewed_floor_reader("zz_floor_output", HG.QUERY_OUTPUT):
+            dev = HG.GuardedHidDevice(raw, HG.policy_for("zz_floor_output", allowed_paths=HG.UNRESTRICTED_PATHS))
+        self.assertIsInstance(dev._policy.write_validator, HG._PollFloor)
         query = bytes((0x06, 0x05)) + bytes(62)
         for _ in range(20):                       # repeated documented query: unaffected
             self.assertEqual(dev.write(query), 64)
@@ -851,10 +861,15 @@ class PollFloorTests(unittest.TestCase):
         with self.assertRaises(HG.HidWriteBlockedError):
             dev.write(bytes(HG.POLL_FLOOR_MAX_FRAME_BYTES + 1))
         self.assertEqual(len(raw.writes), 20 + HG.POLL_FLOOR_MAX_DISTINCT_FRAMES - 1)
+        # The former floor reader no longer reaches the floor: its reviewed allowlist rejects the sweep.
+        ak980 = HG.GuardedHidDevice(FakeRawHid(), HG.policy_for("ajazz_ak980", allowed_paths=HG.UNRESTRICTED_PATHS))
+        with self.assertRaises(HG.HidWriteBlockedError):
+            ak980.write(sweep[0])
 
     def test_floor_caps_total_frames_per_scope(self):
         raw = FakeRawHid()
-        dev = HG.GuardedHidDevice(raw, HG.policy_for("keychron", allowed_paths=HG.UNRESTRICTED_PATHS))
+        with _unreviewed_floor_reader("zz_floor_both", HG.QUERY_BOTH):
+            dev = HG.GuardedHidDevice(raw, HG.policy_for("zz_floor_both", allowed_paths=HG.UNRESTRICTED_PATHS))
         frame = b"\xb3\x06" + bytes(62)
         for _ in range(HG.POLL_FLOOR_MAX_FRAMES):
             dev.write(frame)

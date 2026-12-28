@@ -47,68 +47,11 @@ VERTICAL_CS_MODULES = frozenset({
 # Regenerate the current register with: python -B tools/check_code_hygiene.py --list-poll-floor
 # Baseline: 59 policies / 62 channels. TIER_2 explicit-control lanes are never floor channels.
 FROZEN_POLL_FLOOR_DEBT: dict[str, tuple[str, ...]] = {
-    "ajazz_aj179_nlp": ('output',),
-    "ajazz_ak980": ('output',),
-    "am_infinity": ('feature',),
-    "am_infinity_97": ('output',),
-    "astro": ('output',),
-    "asus_azoth": ('output',),
-    "asus_headset": ('output',),
-    "atk_headset": ('output',),
-    "atk_hechi": ('output',),
-    "atk_hfd_keyboard": ('output',),
-    "audeze": ('output',),
-    "aula_keyboard": ('output',),
-    "aula_mouse": ('output',),
-    "barracuda": ('output',),
-    "barracuda_x": ('output',),
-    "betop": ('output',),
-    "cherry": ('output',),
-    "cherry_mw5500": ('feature',),
-    "dareu": ('feature',),
-    "darkrim_headset": ('output',),
-    "darmoshark_m3": ('feature',),
-    "delux": ('output',),
-    "edifier_audio": ('output',),
-    "eweadn": ('output',),
-    "eweadn_s9pro": ('feature',),
-    "eweadn_x87": ('output',),
-    "g3m": ('output',),
-    "gamesir": ('output',),
-    "hyperx": ('output',),
-    "hyperx_alpha2": ('output',),
-    "hyperx_cloud3": ('output', 'feature'),
-    "hyperx_cloud3s": ('output',),
-    "hyperx_cloud_flight": ('output',),
-    "hyperx_stinger_core": ('feature',),
-    "ikf_headset": ('output',),
-    "keychron": ('output', 'feature'),
-    "lofree": ('output',),
-    "logitech_centurion": ('output',),
-    "lunafury": ('feature',),
-    "mchose_by_keyboard": ('output',),
-    "mchose_g3v2": ('output',),
-    "mchose_glw_keyboard": ('output',),
-    "mchose_headset": ('output', 'feature'),
-    "mchose_k99v3": ('output',),
-    "mchose_qhw_keyboard": ('output',),
-    "mchose_v9pro2": ('output',),
-    "moondrop": ('output',),
-    "nzxt": ('output',),
-    "pmo_keyboard": ('output',),
-    "sony_inzone": ('output',),
-    "vgn_beiying": ('output',),
-    "vgn_dragonfly3": ('output',),
-    "vgn_kc2": ('output',),
-    "vgn_keyboard": ('output',),
-    "vgn_keyboard_wired": ('output',),
-    "vgn_ry_ms": ('feature',),
-    "vgn_v4_keyboard": ('output',),
-    "xiaomi_mouse": ('output',),
-    "zhuaudio": ('output',),
+    # v2.4 Pillar 1 (2026-12-28): all 59 policies / 62 channels retired; every reader now has a
+    # reviewed engine/hid_guard.py _POLL_CHECKS allowlist. The ratchet keeps this map empty.
 }
-FROZEN_POLL_FLOOR_POLICIES = 59
-FROZEN_POLL_FLOOR_CHANNELS = 62
+FROZEN_POLL_FLOOR_POLICIES = 0
+FROZEN_POLL_FLOOR_CHANNELS = 0
 
 # Non-HID writer modules and delegated helper sub-modules registered under another capability key.
 NON_HID_WRITERS = frozenset({"atk_n9_serial", "sony_inzone_h9", "saitek_rat9", "misiom_scorpio", "razer_kraken_v3pro"})

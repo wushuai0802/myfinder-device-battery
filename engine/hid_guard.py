@@ -1264,7 +1264,346 @@ def _steelseries_elite_poll_output(frame: bytes) -> Optional[str]:
     return "SteelSeries Arctis Nova Elite non-readonly command forbidden (allowlist: 64B 01 B0 00...)"
 
 
+# --- v2.4 Pillar 1: reviewed background allowlists for the former _PollFloor readers ------------
+# Each check below pins the exact frames (or the exact frame grammar: fixed opcode, bounded
+# sequence/length, recomputed checksum, zero padding) that the provider module sends in poll().
+# They are independent byte checks, not imports of the provider builders, so a provider change
+# must be reviewed here too; engine/tests/test_poll_floor_clearout_v24.py checks both stay equal.
+def _q(head: str, length: int) -> bytes:
+    """A reviewed query: fixed head bytes zero-padded to one exact report length."""
+    return bytes.fromhex(head).ljust(length, b"\0")
+
+
+def _zero_padded(frame: bytes, head: bytes, min_len: int, max_len: int) -> bool:
+    return (min_len <= len(frame) <= max_len and frame[:len(head)] == head
+            and not any(frame[len(head):]))
+
+
+def _exact_poll(label: str, frames: Iterable[bytes]) -> FrameCheck:
+    allowed = frozenset(frames)
+    msg = f"{label} poll frame forbidden (allowlist: {len(allowed)} reviewed read-only frame(s))"
+
+    def check(frame: bytes) -> Optional[str]:
+        return None if frame in allowed else msg
+
+    return check
+
+
+_SONIX_20_01_33B = _q("00 20 01", 32) + b"\x21"           # Sonix 33B battery channel, checksum 21
+_AA1018_DEVICE_INFO_33B = _q("00 AA 10 18", 33)           # Sonix GET_DEVICE_INFO page 0
+_BY_IDENTITY_20B = bytes.fromhex("13 05 01") + bytes(16) + b"\x19"
+_BY_BATTERY_20B = bytes.fromhex("13 4A 01") + bytes(16) + b"\x5e"
+_KEYCHRON_STATUS_64B = _q("B3 06", 64)
+
+
+def _glw_read(command: int, offset: int, length: int) -> bytes:
+    body = bytearray((0x55, command, 0, 0, length, offset & 0xFF, offset >> 8, 0)) + bytes(56)
+    body[3] = sum(body[4:]) & 0xFF
+    return b"\0" + bytes(body)
+
+
+# MCHOSE GLW / K99 V3 M HUB page reads: profile page 4 and the two halves of profile 0..3 (cmd 5).
+_GLW_READS: FrozenSet[bytes] = frozenset(
+    [_glw_read(4, 0, 56)]
+    + [_glw_read(5, 64 * p, 56) for p in range(4)]
+    + [_glw_read(5, 64 * p + 56, 8) for p in range(4)])
+
+# Audeze Maxwell: HeadsetControl's 14-packet init + 6-packet status tables (15 distinct packets).
+_AUDEZE_REQUESTS: FrozenSet[bytes] = frozenset(_q(h, 62) for h in (
+    "06 07 00 05 5A 03 00 07 1C", "06 07 80 05 5A 03 00 07 1C", "06 07 80 05 5A 03 00 D6 0C",
+    "06 08 80 05 5A 04 00 01 09", "06 08 80 05 5A 04 00 01 09 20", "06 08 80 05 5A 04 00 01 09 22",
+    "06 08 80 05 5A 04 00 01 09 24", "06 08 80 05 5A 04 00 01 09 25", "06 08 80 05 5A 04 00 01 09 28",
+    "06 08 80 05 5A 04 00 01 09 2C", "06 08 80 05 5A 04 00 01 09 2D", "06 08 80 05 5A 04 00 01 09 2F",
+    "06 08 80 05 5A 04 00 83 2C 01", "06 08 80 05 5A 04 00 83 2C 07", "06 08 80 05 5A 04 00 83 2C 0B",
+))
+
+_HYPERX_STINGER_PREFIXES = (
+    bytes.fromhex("FF 07 00 FD 04 0C F1 02 01 04 F0 0C"),                                 # battery
+    bytes.fromhex("FF 07 00 FD 04 00 00 02 82 03 05 29 0F 00 00 03 68 10 00 00"),        # connection
+)
+
+
+def _crc16_xmodem(data: bytes) -> int:
+    crc = 0
+    for byte in data:
+        crc ^= byte << 8
+        for _ in range(8):
+            crc = ((crc << 1) ^ 0x1021) & 0xFFFF if crc & 0x8000 else (crc << 1) & 0xFFFF
+    return crc
+
+
+def _am_infinity_97_poll_output(frame: bytes) -> Optional[str]:
+    if _zero_padded(frame, bytes.fromhex("06 06 80 05 5A 02 00 CF 30"), 62, MAX_HID_PAYLOAD_BYTES):
+        return None
+    return "AM Infinity .97 poll frame forbidden (allowlist: 06 06 80 05 5A 02 00 CF 30 00..., 62..4096B)"
+
+
+def _asus_headset_poll_output(frame: bytes) -> Optional[str]:
+    # GearLink GET of the battery (07) or charging (08) key, zero-filled to the proven length.
+    for key in (b"\xcc\x12\x07", b"\xcc\x12\x08"):
+        if _zero_padded(frame, key, 5, MAX_HID_PAYLOAD_BYTES):
+            return None
+    return "ASUS headset poll frame forbidden (allowlist: CC 12 07|08 00 00 00..., 5..4096B)"
+
+
+def _barracuda_x_poll_output(frame: bytes) -> Optional[str]:
+    # YS-Tech [02 80 len crcLo crcHi payload] 64B, CRC-16/XMODEM over the frame with bytes 3..4 zero.
+    if len(frame) == 64 and frame[:2] == b"\x02\x80" and frame[2] in (7, 8):
+        end = 5 + frame[2]
+        payload, seq = frame[5:end], frame[8]
+        zeroed = frame[:3] + b"\0\0" + frame[5:]
+        if (not any(frame[end:]) and 1 <= seq <= 127
+                and int.from_bytes(frame[3:5], "little") == _crc16_xmodem(zeroed)
+                and (payload in (bytes((0x50, 0x41, 0x0E, seq, 0x02, 0xE1, 0x00)),
+                                 bytes((0x50, 0x41, 0x0E, seq, 0x02, 0xE1, 0x01)))
+                     or payload in (bytes((0x50, 0x41, 0x08, seq, 0x03, 0x21, 0x00, 0x00)),
+                                    bytes((0x50, 0x41, 0x08, seq, 0x03, 0x2A, 0x00, 0x00))))):
+            return None
+    return "Barracuda X poll frame forbidden (allowlist: CRC'd remote-mode on/off or GET 21/2A, seq 1..127)"
+
+
+def _betop_poll_output(frame: bytes) -> Optional[str]:
+    # Report 02 battery query: plain 0x15, its scrambled form 0xAD, or the Asura NS 02 00 00 10 form.
+    if 5 <= len(frame) <= 64 and (
+            (frame[0] == 0x02 and frame[1] in (0x15, 0xAD) and not any(frame[2:]))
+            or _zero_padded(frame, b"\x02\x00\x00\x10", 5, 64)):
+        return None
+    return "BETOP poll frame forbidden (allowlist: 02 15|AD 00... or 02 00 00 10 00..., 5..64B)"
+
+
+def _edifier_audio_poll_output(frame: bytes) -> Optional[str]:
+    # EC: 2E AA EC <65 enc-mode | D0 | F2 battery> 00 00 <sum(1..5)>, zero-padded; HECATE TWS D0 35 BB 01 00.
+    if (64 <= len(frame) <= 512 and frame[:3] == b"\x2e\xaa\xec" and frame[3] in (0x65, 0xD0, 0xF2)
+            and frame[4:6] == b"\0\0" and frame[6] == sum(frame[1:6]) & 0xFF and not any(frame[7:])):
+        return None
+    if _zero_padded(frame, b"\xd0\x35\xbb\x01\x00", 5, 512):
+        return None
+    return "Edifier poll frame forbidden (allowlist: EC 2E AA EC 65|D0|F2 read or TWS D0 35 BB 01 00)"
+
+
+def _hyperx_poll_output(frame: bytes) -> Optional[str]:
+    if 5 <= len(frame) <= 64 and frame[:3] == b"\x06\xff\xbb" and frame[3] in (0x02, 0x03) \
+            and not any(frame[4:]):
+        return None
+    return "HyperX poll frame forbidden (allowlist: 06 FF BB 02|03 00..., 5..64B)"
+
+
+def _hyperx_stinger_poll_feature(frame: bytes) -> Optional[str]:
+    for prefix in _HYPERX_STINGER_PREFIXES:
+        if _zero_padded(frame, prefix, 32, 128):
+            return None
+    return "HyperX Stinger Core poll feature forbidden (allowlist: FF 07 00 FD battery/connection read, 32..128B)"
+
+
+def _lofree_poll_output(frame: bytes) -> Optional[str]:
+    # Report 04 transaction: start 01, end 02, command AA (online) or 1A (battery); 32 bytes.
+    if len(frame) == 32 and frame[:3] == b"\x04\0\0" and frame[3] in (0x01, 0x02, 0xAA, 0x1A) \
+            and not any(frame[4:]):
+        return None
+    return "Lofree poll frame forbidden (allowlist: 32B 04 00 00 01|02|AA|1A 00...)"
+
+
+def _mchose_qhw_poll_output(frame: bytes) -> Optional[str]:
+    # Report 4D QHW battery: 4D 01 03 00 04 09 00 <seq> <0E ^ seq>, zero-filled to the proven length.
+    if (9 <= len(frame) <= MAX_HID_PAYLOAD_BYTES and frame[:7] == b"\x4d\x01\x03\x00\x04\x09\x00"
+            and frame[8] == 0x0E ^ frame[7] and not any(frame[9:])):
+        return None
+    return "MCHOSE QHW poll frame forbidden (allowlist: 4D 01 03 00 04 09 00 seq 0E^seq 00...)"
+
+
+def _moondrop_poll_output(frame: bytes) -> Optional[str]:
+    if _zero_padded(frame, b"\x4b\x80\x27", 4, MAX_HID_PAYLOAD_BYTES):
+        return None
+    return "Moondrop poll frame forbidden (allowlist: 4B 80 27 00 00..., 4..4096B)"
+
+
+_PMO_READS = {
+    65: frozenset(((0x10, 0), (0x10, 56), (0x11, 0), (0x11, 56), (0x12, 56), (0x30, 24))),
+    33: frozenset(((0x10, 0), (0x10, 26), (0x11, 0), (0x11, 26), (0x12, 26), (0x30, 24))),
+}
+
+
+def _pmo_keyboard_poll_output(frame: bytes) -> Optional[str]:
+    # RDR 00 AA <start 10 | stop 11 | device-info 12 | battery 30> offset 0 <length>.
+    reads = _PMO_READS.get(len(frame))
+    if (reads is not None and frame[:2] == b"\x00\xaa" and frame[3:5] == b"\0\0"
+            and (frame[2], frame[5]) in reads and not any(frame[6:])):
+        return None
+    return "PMO keyboard poll frame forbidden (allowlist: 33/65B 00 AA 10|11|12|30 RDR reads)"
+
+
+def _sony_inzone_poll_output(frame: bytes) -> Optional[str]:
+    # Battery GET with a 16-bit transaction ID (2..65535) and its byte-sum over 6..12.
+    if (len(frame) == 64 and frame[:11] == bytes.fromhex("02 0C 01 00 FC 08 96 C3 41 04 01")
+            and int.from_bytes(frame[11:13], "little") >= 2
+            and frame[13] == sum(frame[6:13]) & 0xFF and not any(frame[14:])):
+        return None
+    return "Sony INZONE poll frame forbidden (allowlist: 64B battery GET with valid TID/checksum)"
+
+
+def _bytech_battery_request(report_id: int) -> bytes:
+    body = bytearray(63)
+    body[0], body[3] = 0x87, 0x01
+    body[62] = 255 - ((report_id + 0x87 + 0x01) % 256)
+    return bytes((report_id,)) + bytes(body)
+
+
+def _vgn_v4_poll_output(frame: bytes) -> Optional[str]:
+    # vendor-bytech 0x87 battery read: the direct 64B frame, or the same 64B request carried in
+    # Wireless8K 0x66 chunks (5 x <=14B, sum checksum, zero padding) plus 0-length ACK frames.
+    if len(frame) in (20, 64) and frame[0]:
+        inner = _bytech_battery_request(frame[0])
+        if frame == inner:
+            return None
+        if frame[1] == 0x66:
+            total, cur, size = frame[2] & 0x7F, frame[3] & 0x7F, frame[4] & 0x7F
+            end = 5 + size
+            if end < len(frame) and frame[end] == sum(frame[1:end]) & 0xFF and not any(frame[end + 1:]):
+                if size == 0 and 1 <= cur <= total <= 8:
+                    return None
+                if total == 5 and 1 <= cur <= 5 and frame[5:end] == inner[(cur - 1) * 14:cur * 14]:
+                    return None
+    return "VGN V4 poll frame forbidden (allowlist: bytech 0x87 battery read, direct or Wireless8K chunk/ACK)"
+
+
+# Root getFeature lookups: receiver FeatureSet 0001 / bridge 0003, headset FeatureSet 0001 / battery 0104.
+_CENTURION_DIRECT_ROOT = (b"\x00\x01", b"\x00\x03")
+_CENTURION_BRIDGE_ROOT = (b"\x00\x01", b"\x01\x04")
+_CENTURION_LEGACY = _q("51 08 00 03 1A 00 03 00 04 0A", 64)
+
+
+def _centurion_read(index: int, fn_sw: int, params: bytes, roots: Tuple[bytes, ...]) -> bool:
+    """One HID++ 2.0 read with software ID 1. Root (index 0) only takes the listed getFeature
+    lookups. Other indexes are negotiated at runtime, so (as in _logitech_poll) the shape is pinned
+    instead: fn 0 with no argument (count / battery status) or fn 1 with one feature-table index
+    (FeatureSet.getFeatureID). That is narrower than _logitech_poll's fn 0/1/2/4/5 on any index."""
+    if index == 0:
+        return fn_sw == 0x01 and params in roots
+    return (fn_sw == 0x01 and not params) or (fn_sw == 0x11 and len(params) == 1 and params[0] < 0x40)
+
+
+def _logitech_centurion_poll_output(frame: bytes) -> Optional[str]:
+    # 64B `51` or `50 23` frame: <len> 00(flags) <payload> 00...; a direct read, or a bridge send
+    # (fn 1, sw 1) whose 12-bit sub-length wraps one headset read. Only functions 0/1, sw ID 1.
+    if frame == _CENTURION_LEGACY:
+        return None
+    head = 2 if frame[:2] == b"\x50\x23" else 1 if frame[:1] == b"\x51" else 0
+    if len(frame) == 64 and head and frame[head + 1] == 0 and 3 <= frame[head] <= 10:
+        end = head + 1 + frame[head]
+        body = frame[head + 2:end]
+        if not any(frame[end:]):
+            if len(body) <= 4 and _centurion_read(body[0], body[1], body[2:], _CENTURION_DIRECT_ROOT):
+                return None
+            if (len(body) >= 7 and body[0] and body[1] == 0x11 and body[2] == 0
+                    and body[3] == len(body) - 4 and body[4] == 0
+                    and _centurion_read(body[5], body[6], body[7:], _CENTURION_BRIDGE_ROOT)):
+                return None
+    return "Logitech Centurion poll frame forbidden (allowlist: HID++ feature lookup/count/battery reads)"
+
+
+def _zhuaudio_poll_output(frame: bytes) -> Optional[str]:
+    if frame == _q("CD 07 AA 5A CC 80 51 01 02", 64):
+        return None
+    # Battery request with an 8-bit sequence at byte 7.
+    if (len(frame) == 64 and frame[:7] == b"\xcd\xee\x80\x00\x06\x00\xff"
+            and frame[8:12] == b"\x02\xfe\x07\xaa" and not any(frame[12:])):
+        return None
+    return "ZhuAudio poll frame forbidden (allowlist: ZG4 status CD 07 / battery CD EE 80 seq)"
+
+
+def _poll_lane(label: str, output: Optional[FrameCheck], feature: Optional[FrameCheck]):
+    """(Output, Feature) poll pair; a channel the reader never uses is closed explicitly."""
+    return (output if output is not None else _forbid_output_write(label),
+            feature if feature is not None else _forbid_feature_write(label))
+
+
+_CLEARED_POLL_CHECKS = {
+    "ajazz_aj179_nlp": _poll_lane("AJAZZ AJ179", _exact_poll("AJAZZ AJ179", [_q("06 05", 64)]), None),
+    "ajazz_ak980": _poll_lane("AJAZZ AK980", _exact_poll("AJAZZ AK980", [
+        _q("00 AA 10 30 00 00 00 01", 65), _AA1018_DEVICE_INFO_33B, _SONIX_20_01_33B]), None),
+    "am_infinity": _poll_lane("AM Infinity", None, _exact_poll("AM Infinity", [_q("00 F7", 65), _q("00 F7", 67)])),
+    "am_infinity_97": _poll_lane("AM Infinity .97", _am_infinity_97_poll_output, None),
+    "astro": _poll_lane("Astro", _exact_poll("Astro", [
+        _q("02 0C 03 00 06 0C", 64), _q("02 54", 64), _q("02 7C", 64)]), None),
+    "asus_azoth": _poll_lane("ASUS Azoth", _exact_poll("ASUS Azoth", [
+        _q("00 12 01", 65), _q("02 12 01", 64), _q("01 A0", 64)]), None),
+    "asus_headset": _poll_lane("ASUS headset", _asus_headset_poll_output, None),
+    "atk_headset": _poll_lane("ATK headset", _exact_poll("ATK headset", [_q("55 65 01", 64)]), None),
+    "atk_hechi": _poll_lane("ATK HECHI", _exact_poll("ATK HECHI", [_q("0B 13", 64)]), None),
+    "atk_hfd_keyboard": _poll_lane("ATK HFD", _exact_poll("ATK HFD", [_q("00 02 96 24", 33)]), None),
+    "audeze": _poll_lane("Audeze", _exact_poll("Audeze", _AUDEZE_REQUESTS), None),
+    "aula_keyboard": _poll_lane("AULA keyboard", _exact_poll("AULA keyboard", [
+        _AA1018_DEVICE_INFO_33B, _SONIX_20_01_33B,
+        _q("00 AA 10 18", 32), _q("00 AA 10 18 18 00 00 01", 32)]), None),
+    "aula_mouse": _poll_lane("AULA mouse", _exact_poll("AULA mouse", [_q("04 00 00 1A", 64)]), None),
+    "barracuda": _poll_lane("Barracuda", _exact_poll("Barracuda", [
+        _q("01 80 08 50 41 08 08 03 21", 64), _q("01 80 08 50 41 08 08 03 2A", 64),
+        _q("01 80 07 50 41 0E 08 02 E1 01", 64), _q("01 80 07 50 41 0E 08 02 E1 00", 64)]), None),
+    "barracuda_x": _poll_lane("Barracuda X", _barracuda_x_poll_output, None),
+    "betop": _poll_lane("BETOP", _betop_poll_output, None),
+    "cherry": _poll_lane("CHERRY", _exact_poll("CHERRY", [_q("04 20 00 1A 06", 64)]), None),
+    "cherry_mw5500": _poll_lane("CHERRY MW5500", None, _exact_poll("CHERRY MW5500", [_q("00 82", 9)])),
+    "dareu": _poll_lane("Dareu", None, _exact_poll("Dareu", [_GWOLVES_ALLOWED_QUERY])),
+    "darkrim_headset": _poll_lane("DARKRIM", _exact_poll("DARKRIM", [
+        _q("00 FE 00 10 00 02 00 00 03 00 09 01 00 E2 3C", 65)]), None),
+    "darmoshark_m3": _poll_lane("Darmoshark M3", None, _exact_poll("Darmoshark M3", [_q("51 0C 02", 21)])),
+    "delux": _poll_lane("Delux", _exact_poll("Delux", [_GWOLVES_ALLOWED_QUERY]), None),
+    "edifier_audio": _poll_lane("Edifier", _edifier_audio_poll_output, None),
+    "eweadn": _poll_lane("EWEADN S9", _exact_poll("EWEADN S9", [_q("00 30", 33)]), None),
+    "eweadn_s9pro": _poll_lane("EWEADN S9 Pro", None, _exact_poll("EWEADN S9 Pro", [
+        _q("03 20 50 00 00 4F 81", 64), _q("03 22 50 00 02 4F 81", 64)])),
+    "eweadn_x87": _poll_lane("EWEADN X87", _exact_poll("EWEADN X87", [
+        _q("00 AA 10 18 00 00 00 01", 33), _q("00 AA 10 18 00 00 00 01", 65), _SONIX_20_01_33B]), None),
+    "g3m": _poll_lane("G3M", _exact_poll("G3M", [_q("04 20 00 1A 06", 64)]), None),
+    "gamesir": _poll_lane("GameSir", _exact_poll("GameSir", [
+        _q("00 01 01", 65), _q("07 03 0A 01", 32),
+        _q("0F 03", 64), _q("0F 0B", 64), _q("0F F2", 64)]), None),
+    "hyperx": _poll_lane("HyperX", _hyperx_poll_output, None),
+    "hyperx_alpha2": _poll_lane("HyperX Alpha 2", _exact_poll("HyperX Alpha 2", [_q("50 02", 64)]), None),
+    "hyperx_cloud3": _poll_lane("HyperX Cloud III",
+        _exact_poll("HyperX Cloud III", [_q("66 89", 62), _q("66 8A", 62)]),
+        _exact_poll("HyperX Cloud III", [_q("66 89", 62), _q("66 8A", 62)])),
+    "hyperx_cloud3s": _poll_lane("HyperX Cloud III S", _exact_poll("HyperX Cloud III S", [
+        _q("0C 02 03 01 00 06", 64), _q("0C 02 03 01 00 48", 64)]), None),
+    "hyperx_cloud_flight": _poll_lane("HyperX Cloud Flight", _exact_poll("HyperX Cloud Flight", [
+        _q("21 FF 05", 20)]), None),
+    "hyperx_stinger_core": _poll_lane("HyperX Stinger Core", None, _hyperx_stinger_poll_feature),
+    "ikf_headset": _poll_lane("IKF", _exact_poll("IKF", [_q("02 55 80 00 06 00 FF 00 02 FA 0C AA", 64)]), None),
+    "keychron": _poll_lane("Keychron", _exact_poll("Keychron", [_KEYCHRON_STATUS_64B]),
+                           _exact_poll("Keychron", [_KEYCHRON_STATUS_64B])),
+    "lofree": _poll_lane("Lofree", _lofree_poll_output, None),
+    "logitech_centurion": _poll_lane("Logitech Centurion", _logitech_centurion_poll_output, None),
+    "lunafury": _poll_lane("LUNAFURY", None, _exact_poll("LUNAFURY", [_q("00 00 00 02 02 00 83", 65)])),
+    "mchose_by_keyboard": _poll_lane("MCHOSE BY", _exact_poll("MCHOSE BY", [_BY_IDENTITY_20B, _BY_BATTERY_20B]), None),
+    "mchose_g3v2": _poll_lane("MCHOSE G3 V2", _exact_poll("MCHOSE G3 V2", [
+        _q("00 55 ED", 65), _q("00 55 30 A5 0B 2E 01 01 01", 65)]), None),
+    "mchose_glw_keyboard": _poll_lane("MCHOSE GLW", _exact_poll("MCHOSE GLW", _GLW_READS), None),
+    "mchose_headset": _poll_lane("MCHOSE headset", _exact_poll("MCHOSE headset", [_q("55 65 01", 64)]),
+                                 _exact_poll("MCHOSE headset", [_q("AA 01 01", 64)])),
+    "mchose_k99v3": _poll_lane("MCHOSE K99 V3", _exact_poll("MCHOSE K99 V3", _GLW_READS), None),
+    "mchose_qhw_keyboard": _poll_lane("MCHOSE QHW", _mchose_qhw_poll_output, None),
+    "mchose_v9pro2": _poll_lane("MCHOSE V9 Pro 2", _exact_poll("MCHOSE V9 Pro 2", [
+        _q("55 AA 01 00 01 00 01 0B 00", 64)]), None),
+    "moondrop": _poll_lane("Moondrop", _moondrop_poll_output, None),
+    "nzxt": _poll_lane("NZXT", _exact_poll("NZXT", [_q("4E 02 81 00 B0", 64)]), None),
+    "pmo_keyboard": _poll_lane("PMO keyboard", _pmo_keyboard_poll_output, None),
+    "sony_inzone": _poll_lane("Sony INZONE", _sony_inzone_poll_output, None),
+    "vgn_beiying": _poll_lane("VGN BY", _exact_poll("VGN BY", [_BY_BATTERY_20B]), None),
+    "vgn_dragonfly3": _poll_lane("VGN Dragonfly3", _exact_poll("VGN Dragonfly3", [_q("00 55 30", 65)]), None),
+    "vgn_kc2": _poll_lane("VGN KC2", _exact_poll("VGN KC2", [_KEYCHRON_STATUS_64B]), None),
+    "vgn_keyboard": _poll_lane("VGN keyboard", _exact_poll("VGN keyboard", [_q("04 00 00 1A 06", 64)]), None),
+    "vgn_keyboard_wired": _poll_lane("VGN wired keyboard", _exact_poll("VGN wired keyboard", [
+        _q("04 01 00 1A", 64)]), None),
+    "vgn_ry_ms": _poll_lane("VGN ryMs", None, _exact_poll("VGN ryMs", [
+        _q("00 F7 00 00 00 00 00 00 08", 65), _q("00 8A 00 00 00 00 00 00 75", 65)])),
+    "vgn_v4_keyboard": _poll_lane("VGN V4", _vgn_v4_poll_output, None),
+    "xiaomi_mouse": _poll_lane("Xiaomi mouse", _exact_poll("Xiaomi mouse", [_q("00 00 16", 33)]), None),
+    "zhuaudio": _poll_lane("ZhuAudio", _zhuaudio_poll_output, None),
+}
+
+
 _POLL_CHECKS = {
+    **_CLEARED_POLL_CHECKS,
     "aula_f87v2c": (_aula_f87v2c_poll, None),
     "logitech": (_logitech_poll, None),
     "mchose": (_mchose_poll_output, _mchose_poll_feature_validator),
@@ -1281,12 +1620,14 @@ _POLL_CHECKS = {
 
 
 # --- Default-deny background poll floor --------------------------------------------------------
-# Every other registered reader sends a handful of fixed, documented battery queries per poll
-# (measured 2026-12 with a frame probe over engine/tests + tests: at most 20 distinct frames in one
-# scope, logitech_centurion's HID++ identity/battery walk). A channel without a reviewed frame
-# allowlist is therefore held to that shape: a bounded number of distinct frames and a bounded
-# total per scope. A blind multi-chunk flash/EEPROM sweep, a scanning loop or a runaway retry is
-# stopped at the HID boundary instead of reaching the device. 24 = measured maximum + 4 margin.
+# Since v2.4 every registered reader has a reviewed _POLL_CHECKS allowlist (poll_floor_gap_register()
+# is empty). The floor stays as the fail-closed default for any reader registered later without one.
+# It was sized while 59 readers still relied on it (measured 2026-12 with a frame probe over
+# engine/tests + tests: at most 20 distinct frames in one scope, logitech_centurion's HID++
+# identity/battery walk). A channel without a reviewed frame allowlist is held to that shape: a
+# bounded number of distinct frames and a bounded total per scope. A blind multi-chunk flash/EEPROM
+# sweep, a scanning loop or a runaway retry is stopped at the HID boundary instead of reaching the
+# device. 24 = measured maximum + 4 margin.
 POLL_FLOOR_MAX_DISTINCT_FRAMES = 24
 POLL_FLOOR_MAX_FRAMES = 512
 POLL_FLOOR_MAX_FRAME_BYTES = 1024
