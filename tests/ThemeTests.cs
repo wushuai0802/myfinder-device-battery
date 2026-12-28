@@ -54,9 +54,22 @@ static class ThemeTests {
     static void Palettes(){
         VisualDesign.HighContrastOverride=false;
         Check(String.Join(",",Styles)==String.Join(",",ThemePalette.Keys),"six styles in frozen order");
+        float[] cards = { 8f, 14f, 8f, 14f, 4f, 10f };
+        float[] buttons = { 6f, 8f, 5f, 9f, 3f, 6f };
+        float[] segments = { 6f, 9f, 5f, 10f, 3f, 7f };
+        float[] thumbs = { 4f, 7f, 3f, 7f, 2f, 5f };
+        float[] rails = { 6f, 8f, 5f, 10f, 3f, 6f };
+        float[] meters = { 2f, 6f, 2f, 6f, 1f, 4f };
         foreach(string style in Styles)foreach(bool dark in new[]{true,false}){
             var t=ThemeTokens6.Get(style,dark);
             var p=ThemePalette.For(style,dark);
+            int i = Array.IndexOf(Styles, style);
+            bool outlined = style != "mica" && style != "neumorphic";
+            Check(p.ThemeKey == style && p.Tokens == t && p.Elevated == (style != "nordic" && style != "nothing"), "S1 material " + style);
+            Check(p.CardRadius == cards[i] && p.ButtonRadius == buttons[i] && p.RailItemRadius == rails[i], "S1 outer radii " + style);
+            Check(p.SegmentRadius == segments[i] && p.SegmentButtonRadius == thumbs[i] && p.MeterBarRadius == meters[i], "S1 inner radii " + style);
+            Check(p.HasCardBorder == outlined && p.CardBorderWidth == (outlined ? 1f : 0f) && p.Border.A == 255, "S1 outline and divider " + style);
+            if (style == "leica") Check(p.Accent == (dark ? Color.FromArgb(212, 172, 98) : Color.FromArgb(142, 100, 32)), "S1 brass accent " + dark);
             var card=t.OpaqueSurface;
             var border=t[ThemeColor.CardBorder];
             Color[] colors={card,ThemeTokens6.Composite(border.A==0?t[ThemeColor.Rule]:border,card),
@@ -303,10 +316,56 @@ static class ThemeTests {
         try { for(int variant=0;variant<5;variant++)using(var expected=ContrastFrame("ocean",false,variant))foreach(string style in Styles)foreach(bool dark in new[]{true,false})using(var actual=ContrastFrame(style,dark,variant))Check(SamePixels(expected,actual),"high contrast rendered colors ignore style and mode in "+variant+" / "+style+" / "+dark); }
         finally { VisualDesign.HighContrastOverride=false; }
     }
+    static void CheckMaterial(Bitmap image, ThemePalette p, string kind) {
+        string label = kind + " " + p.ThemeKey + " " + p.Tokens.Tone;
+        Color top = image.GetPixel(80, 20), bottom = image.GetPixel(80, 70);
+        Check(top.A == 255 && bottom.A == 255, "opaque layered surface " + label);
+        var gradient = p.Tokens.GradientOf(ThemeColor.CardBackground);
+        if (gradient == null) {
+            Check(top.ToArgb() == p.Card.ToArgb() && bottom.ToArgb() == p.Card.ToArgb(), "flat exact card fill " + label);
+        } else {
+            Check(Luminance(top) > Luminance(bottom), "top-lit gradient " + label);
+        }
+        if (p.ThemeKey == "nothing" || p.ThemeKey == "leica")
+            Check(image.GetPixel(0, 48).A > 0 && image.GetPixel(0, 0).A == 0, "rounded structural edge " + label);
+        if (p.ThemeKey == "nothing") {
+            Check(image.GetPixel(20, 7).ToArgb() == p.Accent.ToArgb(), "vermilion dot " + label);
+            Check(image.GetPixel(5, 8).ToArgb() != p.Card.ToArgb() && image.GetPixel(8, 5).ToArgb() != p.Card.ToArgb(),
+                "corner crosshair " + label);
+        }
+        if (p.ThemeKey == "leica") Check(image.GetPixel(3, 48).ToArgb() == p.Accent.ToArgb(), "brass indicator " + label);
+        if (p.ThemeKey == "retro") {
+            Color lip = p.Tokens.IsNight ? Color.FromArgb(16, 19, 22) : p.Border;
+            for (int y = 93; y < 96; y++)
+                Check(image.GetPixel(100, y).ToArgb() == lip.ToArgb(), "three-pixel solid keycap lip " + label + " y=" + y);
+        }
+    }
     static void Surfaces(){
         foreach(string style in Styles)foreach(bool dark in new[]{true,false})using(var f=new Fixture(style)){
             var p=ThemePalette.Current(dark);
-            using(var card=RenderPanel(new Size(260,96),1,delegate(Graphics g){CompactRenderer.DrawSurface(g,new RectangleF(.5f,.5f,259,95),dark);}))Check(card.GetPixel(80,20).ToArgb()==p.Card.ToArgb()&&card.GetPixel(80,70).ToArgb()==p.Card.ToArgb(),"flat exact card fill");
+            Check(p.ThemeKey == style, "surface fixture has the requested theme " + style);
+            using (var card = RenderPanel(new Size(260, 96), 1, delegate(Graphics g) {
+                CompactRenderer.DrawSurface(g, new RectangleF(.5f, .5f, 259, 95), dark);
+            })) CheckMaterial(card, p, "popup");
+            using (var panel = RenderPanel(new Size(260, 98), 1, delegate(Graphics g) {
+                CompactRenderer.DrawPanelSurface(g, VisualDesign.PanelCardRect(0, 96), dark, null);
+            })) {
+                CheckMaterial(panel, p, "panel");
+                Check(panel.GetPixel(100, 96).A == 0, "no shadow overflow " + style);
+            }
+            // Retain the donor fixture for all six styles, even when system colors override them.
+            try {
+                VisualDesign.HighContrastOverride = true;
+                using (var panel = RenderPanel(new Size(260, 98), 1, delegate(Graphics g) {
+                    CompactRenderer.DrawPanelSurface(g, VisualDesign.PanelCardRect(0, 96), dark, null);
+                })) {
+                    Check(ThemePalette.Current(dark).ThemeKey == style, "high contrast fixture " + style);
+                    Check(panel.GetPixel(0, 48).ToArgb() == SystemColors.WindowText.ToArgb()
+                        && panel.GetPixel(20, 7).ToArgb() == SystemColors.Window.ToArgb()
+                        && panel.GetPixel(100, 94).ToArgb() == SystemColors.Window.ToArgb(),
+                        "one system outline, no marks or lip " + style);
+                }
+            } finally { VisualDesign.HighContrastOverride = false; }
             using(var main=RenderPanel(VisualDesign.PanelSizeFor(true,f.Owner.Dpi),1,delegate(Graphics g){CompactRenderer.Paint(g,f.Owner.Current,null,null,false,f.Owner.Dpi,null,false,dark,null,f.Owner.Audio);}))Check(main.GetPixel(78,71).ToArgb()==p.SegmentFill.ToArgb()&&main.GetPixel(100,90).ToArgb()==p.Accent.ToArgb(),"neutral floating selected segment and 12px accent pip");
             using(var image=new Bitmap(1,1))using(var g=Graphics.FromImage(image)){
                 var status=VisualDesign.FooterTextRect(0,VisualDesign.FooterTextRight(false));
@@ -615,7 +674,7 @@ static class ThemeTests {
             SupporterBadgeVerifier.PublicKeyOverride=rsa.ToXmlString(false);
             donorToken=BuildTestSupporterToken(rsa,"Test","star","supporter");
         }
-        try{VisualDesign.HighContrastOverride=false;if(render){RenderThemes();return 0;}Run("ThemeStyle compatibility",Configuration);Run("exact palette and WCAG contrast",Palettes);Run("choice save and stay",Choices);Run("noninteractive preference groups and paging",Groups);Run("group-aligned preferences and bounded fallback",PreferencePages);Run("toggle knob rendering and contrast",ToggleKnobs);Run("mini swatches, selection and label spacing",ThemeSwatches);Run("icon/detail aligned rendering",IconDetailRows);Run("unchanged single-line, icon-free and special rows",UnchangedRowContent);Run("geometry and hit targets",Geometry);Run("fresh low battery rendering",LowBattery);Run("high contrast system roles and rendered frames",HighContrast);Run("flat surfaces, swatches, sync sizing and title feedback",Surfaces);Run("round volume knob states",VolumeKnobs);Run("ThemeStyle repaint cache",RepaintCache);Run("TrayGlyph percent clamping across render styles",TrayGlyphPercentClamping);Run("ControlCenterForm DPI, search theme, supporter save and null guards",ControlCenterFormHardening);Run("VisualDesign settings null guards and selection/knob bounds",VisualDesignHardening);Console.WriteLine(checks+" checks, "+failures+" failed groups; injected readers and TEMP settings only");return failures==0?0:1;}
+        try{VisualDesign.HighContrastOverride=false;if(render){RenderThemes();return 0;}Run("ThemeStyle compatibility",Configuration);Run("exact palette and WCAG contrast",Palettes);Run("choice save and stay",Choices);Run("noninteractive preference groups and paging",Groups);Run("group-aligned preferences and bounded fallback",PreferencePages);Run("toggle knob rendering and contrast",ToggleKnobs);Run("mini swatches, selection and label spacing",ThemeSwatches);Run("icon/detail aligned rendering",IconDetailRows);Run("unchanged single-line, icon-free and special rows",UnchangedRowContent);Run("geometry and hit targets",Geometry);Run("fresh low battery rendering",LowBattery);Run("high contrast system roles and rendered frames",HighContrast);Run("S1 surfaces, swatches, sync sizing and title feedback",Surfaces);Run("round volume knob states",VolumeKnobs);Run("ThemeStyle repaint cache",RepaintCache);Run("TrayGlyph percent clamping across render styles",TrayGlyphPercentClamping);Run("ControlCenterForm DPI, search theme, supporter save and null guards",ControlCenterFormHardening);Run("VisualDesign settings null guards and selection/knob bounds",VisualDesignHardening);Console.WriteLine(checks+" checks, "+failures+" failed groups; injected readers and TEMP settings only");return failures==0?0:1;}
         finally{SupporterBadgeVerifier.PublicKeyOverride=oldOverride;VisualDesign.HighContrastOverride=null;DeviceSettings.UseTransientConfiguration(previous);}
     }
 }

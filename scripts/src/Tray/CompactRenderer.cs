@@ -409,46 +409,24 @@ namespace AtkBatteryTray {
         static Color Muted(bool dark){return PopupPages.Muted(dark);}
         static Color Track(bool dark){return PopupPages.Track(dark);}
         static Color Blue(bool dark){return PopupPages.Blue(dark);}
-        static void DrawTopSpecularBevel(Graphics g,RectangleF rect,bool dark,float radius) {
-            if(VisualDesign.HighContrast||rect.Width<=radius*2f+4f||rect.Height<=6f)return;
-            float left=rect.X+Math.Max(4f,radius*0.75f);
-            float right=rect.Right-Math.Max(4f,radius*0.75f);
-            if(right-left<=2f)return;
-            float y=rect.Y+1.0f;
-            Color peak=Color.FromArgb(dark?42:185,Color.White);
-            var band=new RectangleF(left,y-0.5f,right-left,1.5f);
-            using(var lgb=new LinearGradientBrush(band,Color.Transparent,Color.Transparent,LinearGradientMode.Horizontal)){
-                var cb=new ColorBlend(3);
-                cb.Positions=new[]{0f,0.5f,1f};
-                cb.Colors=new[]{Color.FromArgb(0,Color.White),peak,Color.FromArgb(0,Color.White)};
-                lgb.InterpolationColors=cb;
-                using(var pen=new Pen(lgb,1f))g.DrawLine(pen,left,y,right,y);
-            }
-        }
-        public static void DrawSurface(Graphics g,RectangleF rect,bool dark,BatteryView battery=null) {
-            var palette=ThemePalette.Current(dark);bool low=ThemePalette.IsLow(battery,DeviceSettings.Current.WarningThreshold)&&!VisualDesign.HighContrast;
-            using(var shape=VisualDesign.RoundRect(rect.X,rect.Y,rect.Width,rect.Height,VisualDesign.PanelRadius)) {
-                using(var fill=new SolidBrush(palette.Card))g.FillPath(fill,shape);
-                if(low)using(var tint=new SolidBrush(ThemePalette.WarningOverlay(dark)))g.FillPath(tint,shape);
-                DrawTopSpecularBevel(g,rect,dark,VisualDesign.PanelRadius);
-                using(var pen=new Pen(low?palette.WarningBorder:palette.Border,1))g.DrawPath(pen,shape);
-            }
+        public static void DrawSurface(Graphics g, RectangleF rect, bool dark, BatteryView battery = null) {
+            var palette = ThemePalette.Current(dark);
+            bool low = !VisualDesign.HighContrast && battery != null && ThemePalette.IsLow(battery, DeviceSettings.Current.WarningThreshold);
+            ThemeSurfaceRenderer.DrawCard(g, rect, palette, layered: true, prominent: true,
+                accent: low && palette.HasCardBorder ? (Color?)palette.WarningBorder : null,
+                tint: low ? (Color?)ThemePalette.WarningOverlay(dark) : null);
         }
         internal static void DrawPanelCard(Graphics g,float top,float height,bool dark,BatteryView battery) {
             DrawPanelSurface(g,VisualDesign.PanelCardRect(top,height),dark,battery);
         }
-        static void DrawPanelSurface(Graphics g,RectangleF rect,bool dark,BatteryView battery,float radius=VisualDesign.MainCardRadius) {
-            var palette=ThemePalette.Current(dark);
-            if(!VisualDesign.HighContrast) {
-                Fill(g,VisualDesign.PanelShadowRect(rect,2),palette.PanelShadowFar,radius);
-                Fill(g,VisualDesign.PanelShadowRect(rect,1),palette.PanelShadowNear,radius);
-            }
-            using(var shape=VisualDesign.RoundRect(rect.X,rect.Y,rect.Width,rect.Height,radius)) {
-                using(var fill=new SolidBrush(palette.Card))g.FillPath(fill,shape);
-                if(ThemePalette.IsLow(battery,DeviceSettings.Current.WarningThreshold)&&!VisualDesign.HighContrast)using(var tint=new SolidBrush(ThemePalette.WarningOverlay(dark)))g.FillPath(tint,shape);
-                DrawTopSpecularBevel(g,rect,dark,radius);
-                using(var pen=new Pen(palette.PanelBorder,1))g.DrawPath(pen,shape);
-            }
+        internal static RectangleF DrawPanelSurface(Graphics g, RectangleF rect, bool dark, BatteryView battery, Color? tint = null) {
+            var palette = ThemePalette.Current(dark);
+            // PanelCardSurface reserves two pixels below the old face. Reclaim the full
+            // slot, then fit the theme's shadow (including Retro's third pixel) inside.
+            rect.Height += 2f;
+            if (!VisualDesign.HighContrast && battery != null && ThemePalette.IsLow(battery, DeviceSettings.Current.WarningThreshold))
+                tint = ThemePalette.WarningOverlay(dark);
+            return ThemeSurfaceRenderer.DrawCard(g, rect, palette, layered: true, prominent: rect.Height >= 60f, tint: tint);
         }
         static bool IsTabularCandidate(string text) {
             if(String.IsNullOrEmpty(text))return false;
@@ -1019,7 +997,7 @@ namespace AtkBatteryTray {
             var palette=ThemePalette.Current(dark);
             if(pending)label+="…";
             if(selected) {
-                if(!VisualDesign.HighContrast&&!dark&&enabled)Fill(g,VisualDesign.PanelShadowRect(rect,1),palette.PanelShadowNear,VisualDesign.SelectionRadius);
+                if(palette.Elevated&&!VisualDesign.HighContrast&&!dark&&enabled)Fill(g,VisualDesign.PanelShadowRect(rect,1),palette.PanelShadowNear,VisualDesign.SelectionRadius);
                 Fill(g,rect,enabled?palette.SegmentFill:Track(dark),VisualDesign.SelectionRadius);
                 using(var path=VisualDesign.RoundRect(rect.X+.5f,rect.Y+.5f,rect.Width-1,rect.Height-1,VisualDesign.SelectionRadius))using(var pen=new Pen(palette.SegmentBorder,1))g.DrawPath(pen,path);
             }
@@ -1169,7 +1147,11 @@ namespace AtkBatteryTray {
         static void RingSeparator(Graphics g,float top,bool dark){using(var pen=new Pen(ThemePalette.Current(dark).PanelBorder,1))g.DrawLine(pen,12,top-.5f,VisualDesign.PanelWidth-12,top-.5f);}
         static GraphicsState BeginRingPanel(Graphics g,float bottom,bool dark) {
             g.SmoothingMode=SmoothingMode.AntiAlias;g.PixelOffsetMode=PixelOffsetMode.HighQuality;g.TextRenderingHint=TextRenderingHint.AntiAliasGridFit;
-            var surface=VisualDesign.PanelCardRect(0,bottom);DrawPanelSurface(g,surface,dark,null,14);var saved=g.Save();using(var clip=VisualDesign.RoundRect(surface.X,surface.Y,surface.Width,surface.Height,14))g.SetClip(clip,CombineMode.Intersect);return saved;
+            var surface = DrawPanelSurface(g, VisualDesign.PanelCardRect(0, bottom), dark, null);
+            var saved = g.Save();
+            using (var clip = VisualDesign.RoundRect(surface.X, surface.Y, surface.Width, surface.Height, ThemeSurfaceRenderer.CardRadius(ThemePalette.Current(dark))))
+                g.SetClip(clip, CombineMode.Intersect);
+            return saved;
         }
         static void PaintRing(Graphics g,BatteryReading current,BatteryReading lastGood,DpiConfig dpi,string dpiError,bool dark,HeadsetReading headset,AudioReading audio,float headsetProgress,PanelFeedback feedback,float batteryProgress) {
             feedback=feedback??new PanelFeedback();var pref=DeviceSettings.Current;var mouse=UiState.Mouse(current,lastGood,DateTime.UtcNow);var ear=UiState.Headset(headset,DateTime.UtcNow);var audioCard=VisualDesign.AudioCardFor(headset,audio);
@@ -1269,6 +1251,7 @@ namespace AtkBatteryTray {
         static void DrawPanelShadowOnly(Graphics g, RectangleF rect, bool dark, float radius) {
             if (VisualDesign.HighContrast) return;
             var palette = ThemePalette.Current(dark);
+            if (!palette.Elevated) return;
             Fill(g, VisualDesign.PanelShadowRect(rect, 2), palette.PanelShadowFar, radius);
             Fill(g, VisualDesign.PanelShadowRect(rect, 1), palette.PanelShadowNear, radius);
         }
@@ -1594,7 +1577,7 @@ namespace AtkBatteryTray {
             bool focused = feedback != null && feedback.KeyboardFocus == PopupPages.SupporterBannerActionId;
             var surface = new RectangleF(rect.X + 0.5f, rect.Y + 0.5f, rect.Width - 1f, rect.Height - 1f);
             // Draw opaque panel backing first so WS_EX_LAYERED never leaks desktop wallpaper through the strip.
-            DrawPanelSurface(g, surface, dark, null, 9f);
+            Fill(g, surface, ThemePalette.Current(dark).Card, 9f);
             if (badge != null) {
                 string cardTheme = DeviceSettings.Current != null ? DeviceSettings.Current.SupporterBadgeTheme : "gold";
                 string effTheme = SupporterBadgeVerifier.EffectiveCardTheme(cardTheme, badge);
@@ -1624,10 +1607,11 @@ namespace AtkBatteryTray {
                     } else {
                         Fill(g, surface, SystemColors.Window, 9f);
                     }
-                    using (var pen = new Pen(VisualDesign.HighContrast ? SystemColors.Highlight : Color.FromArgb(hovered ? 235 : 175, tone), hovered ? 1.4f : 1.1f)) g.DrawPath(pen, path);
+                    using (var pen = new Pen(VisualDesign.HighContrast ? SystemColors.Highlight : Color.FromArgb(hovered ? 235 : 175, tone), VisualDesign.HighContrast ? 1f : hovered ? 1.4f : 1.1f)) g.DrawPath(pen, path);
                 }
                 string sym = (badge.BadgeStyle == "star" && badge.IsFounder) ? "crown" : badge.BadgeStyle;
-                DrawSymbol(g, sym, new RectangleF(surface.X + 9f, surface.Y + (surface.Height - 13f) / 2f, 13f, 13f), VisualDesign.HighContrast ? SystemColors.WindowText : tone);
+                var iconRect = new RectangleF(surface.X + 6f, surface.Y + (surface.Height - 18f) / 2f, 18f, 18f);
+                SupporterBadgeVerifier.DrawBadge(g, sym, iconRect, VisualDesign.HighContrast ? SystemColors.WindowText : tone, false);
                 DrawLabel(g, badge.Nickname + " · " + badge.TierLabel, new RectangleF(surface.X + 27f, surface.Y, surface.Width - 82f, surface.Height), VisualDesign.LargeFont ? 11.5f : 10.5f, true, VisualDesign.HighContrast ? SystemColors.WindowText : fgMain, StringAlignment.Near);
                 DrawLabel(g, "荣誉卡 ›", new RectangleF(surface.Right - 55f, surface.Y, 46f, surface.Height), VisualDesign.LargeFont ? 11f : 10f, true, VisualDesign.HighContrast ? SystemColors.Highlight : fgSub, StringAlignment.Far);
             } else {
@@ -1638,9 +1622,9 @@ namespace AtkBatteryTray {
                 using (var path = VisualDesign.RoundRect(surface.X, surface.Y, surface.Width, surface.Height, 9f)) {
                     Color baseBg = dark ? ThemePalette.Blend(ThemePalette.Current(dark).Card, c1, hovered ? 42 : 28) : ThemePalette.Blend(Color.White, c1, hovered ? 32 : 20);
                     Fill(g, surface, VisualDesign.HighContrast ? SystemColors.Window : baseBg, 9f);
-                    using (var pen = new Pen(VisualDesign.HighContrast ? SystemColors.Highlight : Color.FromArgb(hovered ? 210 : 140, c1), 1.1f)) g.DrawPath(pen, path);
+                    using (var pen = new Pen(VisualDesign.HighContrast ? SystemColors.Highlight : Color.FromArgb(hovered ? 210 : 140, c1), VisualDesign.HighContrast ? 1f : 1.1f)) g.DrawPath(pen, path);
                 }
-                DrawSymbol(g, "star", new RectangleF(surface.X + 9f, surface.Y + (surface.Height - 12f) / 2f, 12f, 12f), c1);
+                DrawSymbol(g, "star", new RectangleF(surface.X + 9f, surface.Y + (surface.Height - 12f) / 2f, 12f, 12f), VisualDesign.HighContrast ? SystemColors.WindowText : c1);
                 string trialText = rem > 0 ? ("典藏质感体验中 · 剩余 " + rem + " 秒") : "解锁典藏流光铭牌与直连更新";
                 DrawLabel(g, trialText, new RectangleF(surface.X + 25f, surface.Y, surface.Width - 78f, surface.Height), VisualDesign.LargeFont ? 11f : 10f, false, Fg(dark), StringAlignment.Near);
                 DrawLabel(g, rem > 0 ? "赞赏 ›" : "了解 ›", new RectangleF(surface.Right - 50f, surface.Y, 41f, surface.Height), VisualDesign.LargeFont ? 11f : 10f, true, VisualDesign.HighContrast ? SystemColors.Highlight : dark ? c1 : ThemePalette.Blend(c1, Color.Black, 140), StringAlignment.Far);
@@ -1699,10 +1683,11 @@ namespace AtkBatteryTray {
             bool preRich=false,preDark=dark;Color preTone=Color.Empty,preFgMain=Color.Empty,preFgSub=Color.Empty;
             if(card.ShowcaseDisplay)ResolveShowcaseCardPalette(preEffStyle,dark,feedback.ActiveSupporterBadge,out preRich,out preDark,out preTone,out preFgMain,out preFgSub);
             if(card.ShowcaseDisplay&&preRich&&!VisualDesign.HighContrast)DrawPanelShadowOnly(g,surface,dark,10f);
-            else DrawPanelSurface(g,surface,dark,sleeping||card.IsShowcase?null:view);
+            else surface=DrawPanelSurface(g,surface,dark,sleeping||card.IsShowcase?null:view);
+            float tileRadius = card.ShowcaseDisplay && preRich ? 10f : ThemeSurfaceRenderer.CardRadius(palette);
             bool active=feedback.HoverAction==action||feedback.PressedAction==action,reveal=active||feedback.KeyboardFocus==action;
-            if(active){if(VisualDesign.HighContrast)FocusRing(g,surface,palette.Accent,10,1);else if(!(card.ShowcaseDisplay&&preRich))Fill(g,surface,palette.SegmentHover,10);}
-            if(card.IsShowcase&&card.Showcase!=null)DrawShowcaseAmbientBorder(g,surface,card.Showcase,feedback,dark,active,feedback.PressedAction==action,10f,null,null,card.ShowcaseDisplay);
+            if(active){if(VisualDesign.HighContrast)FocusRing(g,surface,palette.Accent,tileRadius,1);else if(!(card.ShowcaseDisplay&&preRich))Fill(g,surface,palette.SegmentHover,tileRadius);}
+            if(card.IsShowcase&&card.Showcase!=null)DrawShowcaseAmbientBorder(g,surface,card.Showcase,feedback,dark,active,feedback.PressedAction==action,tileRadius,null,null,card.ShowcaseDisplay);
             var focus=surface;focus.Inflate(-2,-2);
             InteractionLayout.Paint(g,tile,tile,action,feedback,dark,false,delegate{
                 string icon=(card.Id=="empty"||String.IsNullOrEmpty(card.Kind)||card.Kind=="info")?"info":ControlCenterTokens.SymbolForKind(card.Kind);
@@ -2018,18 +2003,9 @@ namespace AtkBatteryTray {
             float cardHeight=VisualDesign.FooterCardHeight+(includeReaderNotice?WirelessLayout.ReaderNoticeHeight:0);
             var surface=VisualDesign.PanelCardRect(cardTop,cardHeight);
             var palette=ThemePalette.Current(dark);
-            if(!VisualDesign.HighContrast){
-                Fill(g,VisualDesign.PanelShadowRect(surface,2),palette.PanelShadowFar,VisualDesign.MainCardRadius);
-                Fill(g,VisualDesign.PanelShadowRect(surface,1),palette.PanelShadowNear,VisualDesign.MainCardRadius);
-            }
-            using(var shape=VisualDesign.RoundRect(surface.X,surface.Y,surface.Width,surface.Height,VisualDesign.MainCardRadius)) {
-                using(var fill=new SolidBrush(FooterSurfaceFill(dark)))g.FillPath(fill,shape);
-                if(!VisualDesign.HighContrast){
-                    Color topDiv=dark?Color.FromArgb(30,Color.White):Color.FromArgb(20,palette.Foreground);
-                    using(var pen=new Pen(topDiv,1f))g.DrawLine(pen,surface.X+VisualDesign.MainCardRadius*0.7f,surface.Y+0.8f,surface.Right-VisualDesign.MainCardRadius*0.7f,surface.Y+0.8f);
-                }
-                using(var pen=new Pen(palette.PanelBorder,1))g.DrawPath(pen,shape);
-            }
+            // Preserve the footer's deeper tone while keeping the same material and edge.
+            var tint = dark ? Color.FromArgb(138, palette.WindowBackground) : Color.FromArgb(58, palette.Track);
+            DrawPanelSurface(g, surface, dark, null, tint);
             if(includeReaderNotice)RingSeparator(g,top+VisualDesign.FooterHeight,dark);
         }
         static void DrawFooterUtilities(Graphics g,float top,bool paged,RectangleF compactSupporterRect,bool dark,PanelFeedback feedback) {

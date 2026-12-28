@@ -5603,7 +5603,30 @@ static class ControlCenterTests {
                 string token = BuildTestSupporterToken(rsa, "RailSyncTester", "coffee", "founder");
                 using (var f = new Fixture("pro-ui-smoke")) {
                     var smokePref = new AudioBindings { SupporterToken = token, SupporterBadgeStyle = "coffee", SupporterBadgeTheme = "gold", ReducedMotion = true, RememberReadings = false };
+                    smokePref.PopupSupporterMode = "card";
                     DeviceSettings.UseTransientConfiguration(smokePref);
+                    // Observe the actual strip drawn by PaintWireless, including the preview's feedback.
+                    var previousObserver = CompactRenderer.LabelObserver;
+                    try {
+                        var labels = new List<DrawnLabel>();
+                        CompactRenderer.LabelObserver = labels.Add;
+                        using (var preview = new ControlCenterLivePreview(f.Owner, ThemePalette.Current(false), false))
+                        using (var frame = new Bitmap(preview.Width, preview.Height)) {
+                            preview.DrawToBitmap(frame, preview.ClientRectangle);
+                            Check(labels.Exists(delegate(DrawnLabel label) { return label.Text.Contains("RailSyncTester"); }),
+                                "live preview paints the active supporter nickname in the honor strip");
+                            labels.Clear();
+                            var hidden = smokePref.Clone();
+                            hidden.HideSupporterBadge = true;
+                            DeviceSettings.UseTransientConfiguration(hidden);
+                            preview.DrawToBitmap(frame, preview.ClientRectangle);
+                            Check(labels.Count > 1 && !labels.Exists(delegate(DrawnLabel label) { return label.Text.Contains("RailSyncTester"); }),
+                                "live preview respects the hidden supporter badge");
+                        }
+                    } finally {
+                        CompactRenderer.LabelObserver = previousObserver;
+                        DeviceSettings.UseTransientConfiguration(smokePref);
+                    }
                     using (var form = new ControlCenterForm(f.Owner, ControlCenterPage.Devices, delegate { }, delegate { })) {
                         var unused = form.Handle;
                         // Verify SyncSupporterRail(workingPref) overrides Clone() staleness
@@ -7344,6 +7367,55 @@ static class ControlCenterTests {
         }
     }
 
+    static void ThemeSurfaceMatrix() {
+        var previous = VisualDesign.HighContrastOverride;
+        try {
+            foreach (bool hc in new[] { false, true }) foreach (bool dark in new[] { false, true }) {
+                VisualDesign.HighContrastOverride = hc;
+                var host = ThemePalette.For("nordic", dark);
+                foreach (string style in ThemePalette.Keys) {
+                    var p = ThemePalette.For(style, dark);
+                    string test = style + " dark=" + dark + " hc=" + hc;
+                    using (var swatch = new ControlCenterSwatchCard(style, ThemePalette.Name(style), ThemeTokens6.IsDonorOnly(style), host, dark))
+                    using (var card = new ControlCenterCard(p, dark, Padding.Empty))
+                    using (var button = new ControlCenterButton("OK", p, dark, SystemFonts.MessageBoxFont))
+                    using (var segments = new ControlCenterSegments(new[] { "A", "B" }, 0, null, p, SystemFonts.MessageBoxFont, SystemFonts.MessageBoxFont))
+                    using (var rail = new ControlCenterRail(p, dark))
+                    using (var frame = new Bitmap(224, 160)) {
+                        swatch.Size = new Size(160, 100);
+                        swatch.UpdateState(host, dark, true);
+                        swatch.DrawToBitmap(frame, swatch.ClientRectangle);
+                        Check(swatch.AccessibleRole == AccessibleRole.RadioButton && swatch.AccessibleName.Contains(ThemePalette.Name(style)), "swatch identity " + test);
+                        bool found = false;
+                        for (int y = 8; y < 60 && !found; y++) for (int x = 12; x < 151; x++) {
+                            if (frame.GetPixel(x, y).ToArgb() == p.Selected.ToArgb()) { found = true; break; }
+                        }
+                        Check(found, "thumbnail uses target primary color " + test);
+                        card.AutoSize = false;
+                        card.Size = frame.Size;
+                        card.AccentBorderColor = p.Accent;
+                        card.DrawToBitmap(frame, card.ClientRectangle);
+                        var top = frame.GetPixel(112, 36);
+                        var bottom = frame.GetPixel(112, 124);
+                        Check(top.A == 255 && bottom.A == 255, "opaque card host " + test);
+                        if (hc) Check(top.ToArgb() == SystemColors.Window.ToArgb() && top == bottom, "solid system card " + test);
+                        else Check((top != bottom) == (p.Tokens.GradientOf(ThemeColor.CardBackground) != null), "card material " + test);
+                        if (!hc && style == "neumorphic") {
+                            var face = card.PaintedFace;
+                            Color light = frame.GetPixel((int)face.Left - 2, frame.Height / 2);
+                            Color shade = frame.GetPixel((int)face.Right + 2, frame.Height / 2);
+                            Check(light.R > p.WindowBackground.R && shade.R < p.WindowBackground.R, "both raised shadows inside card bounds " + test);
+                        }
+                        rail.Size = new Size(188, 640);
+                        using (var railFrame = new Bitmap(rail.Width, rail.Height)) rail.DrawToBitmap(railFrame, rail.ClientRectangle);
+                        button.DrawToBitmap(frame, button.ClientRectangle);
+                        segments.DrawToBitmap(frame, segments.ClientRectangle);
+                    }
+                }
+            }
+        } finally { VisualDesign.HighContrastOverride = previous; }
+    }
+
     static void ThemePicker() {
         using (var f = new Fixture("mist", "light"))
         using (var form = new ControlCenterForm(f.Owner, ControlCenterPage.Appearance, delegate { }, delegate { })) {
@@ -7352,6 +7424,17 @@ static class ControlCenterTests {
             var swatches = new List<Control>();
             CollectControls(form, delegate(Control c) { return c is ControlCenterSwatchCard; }, swatches);
             Check(swatches.Count == 6, "appearance shows all six theme swatches");
+            var page = (Panel)Field(form, "pageHost");
+            using (var canvas = new Bitmap(page.ClientSize.Width, page.ClientSize.Height))
+            using (var graphics = Graphics.FromImage(canvas)) {
+                form.DrawMicaBackdrop(graphics, page);
+                var cache = (Bitmap)Field(form, "micaBackdrop");
+                form.DrawMicaBackdrop(graphics, page);
+                Check(cache != null && ReferenceEquals(cache, Field(form, "micaBackdrop")), "Mica reuses one field for the viewport");
+                var blue = canvas.GetPixel(canvas.Width * 14 / 100, canvas.Height * 12 / 100);
+                var teal = canvas.GetPixel(canvas.Width * 86 / 100, canvas.Height * 82 / 100);
+                Check(blue.B > blue.G && teal.G > teal.B && blue.A == 255 && teal.A == 255, "opaque blue and teal Mica pools");
+            }
             int saves = f.Saves;
             var keys = new HashSet<string>();
             foreach (ControlCenterSwatchCard card in swatches) {
@@ -7367,6 +7450,7 @@ static class ControlCenterTests {
             var free = swatches.Find(delegate(Control c) { return ((ControlCenterSwatchCard)c).StyleKey == "leica"; });
             PressKey(free, Keys.Enter);
             Check(f.Saves == saves + 1 && DeviceSettings.Current.ThemeStyle == "leica", "free swatch saves its v2.3 key");
+            Check(Field(form, "micaBackdrop") == null, "leaving Mica releases the background field");
             form.Close();
         }
     }
@@ -8254,6 +8338,7 @@ static class ControlCenterTests {
         DialogVisibility.ConsumeStartupShowCommand();
         VisualDesign.HighContrastOverride = false;
 
+        Run("S1 swatches, cards and controls in both tones and high contrast", ThemeSurfaceMatrix);
         Run("six swatches and tier gates", ThemePicker);
         Run("B1/B3/P1 artwork and fallback", UiV2AssetRendering);
         Run("large desktop test precondition helper", LargeDesktopPreconditionHelper);
