@@ -1316,7 +1316,7 @@ static class UpdateTests {
                 }
                 string extracted=Path.Combine(root,"extracted");string file=Path.Combine(root,"package.zip");File.WriteAllBytes(file,zip);
                 UpdatePackageVerifier.ExtractAndValidate(file,extracted,"1.3.6",CancellationToken.None);Check(File.Exists(Path.Combine(extracted,"release.json")),"safe package validates");
-                foreach(string path in new[]{"../outside.txt","/absolute.txt","C:/drive.txt","engine/a:stream","engine/../outside","engine\\..\\outside","engine/NUL.txt","engine/alias.","engine/link"}){
+                foreach(string path in new[]{"../outside.txt","/absolute.txt","C:/drive.txt","engine/a:stream","engine/../outside","engine\\..\\outside","engine\\server.py","engine/NUL.txt","engine/alias.","engine/link"}){
                     File.WriteAllBytes(file,Zip("1.3.6","myfinder-device-battery",path,false,path=="engine/link"?unchecked((int)0xA1FF0000):0));
                     Reject(()=>UpdatePackageVerifier.ExtractAndValidate(file,Path.Combine(root,Guid.NewGuid().ToString("N")),"1.3.6",CancellationToken.None),"unsafe ZIP "+path);
                 }

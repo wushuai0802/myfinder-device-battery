@@ -1730,7 +1730,10 @@ static class ControlCenterTests {
                     Check(Math.Abs(form.CurrentDpiScale - 2.0f) < 0.01f, "ControlCenterForm initializes at 2.0x scale under 192 DPI");
                     ControlCenterRail rail = null;
                     foreach (Control c in form.Controls) if (c is ControlCenterRail) rail = (ControlCenterRail)c;
-                    Check(rail != null && rail.Width == ControlCenterTokens.SidebarWidth * 2, "ControlCenterRail scales to 2x width under 192 DPI");
+                    int logicalFormWidth = (int)Math.Round(form.ClientSize.Width / form.CurrentDpiScale);
+                    int expectedRailWidth = ControlCenterTokens.Px(ControlCenterForm.ResolveSidebarLogicalWidth(logicalFormWidth), form.CurrentDpiScale);
+                    Check(rail != null && rail.Width == expectedRailWidth, "ControlCenterRail scales to 2x width under 192 DPI (actual=" + (rail != null ? rail.Width.ToString() : "null") + ", expected=" + expectedRailWidth + ")");
+                    Check(ControlCenterForm.ResolveSidebarLogicalWidth(1000) == ControlCenterTokens.SidebarWidth && ControlCenterForm.ResolveSidebarLogicalWidth(600) == ControlCenterRail.CollapsedSidebarWidth, "ResolveSidebarLogicalWidth preserves full width on wide screens and collapses on narrow screens");
 
                     form.SelectPage(ControlCenterPage.Settings);
                     Application.DoEvents();

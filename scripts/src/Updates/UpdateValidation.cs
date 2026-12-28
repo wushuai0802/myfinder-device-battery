@@ -321,7 +321,7 @@ namespace AtkBattery {
                 ZipArchiveEntry manifestEntry=null,signatureEntry=null;
                 foreach(var entry in inspect.Entries){
                     token.ThrowIfCancellationRequested();
-                    string norm=entry.FullName.Replace('\\','/');
+                    if(entry.FullName.IndexOf('\\')>=0)throw new InvalidDataException("Archive entry path contains backslash.");string norm=entry.FullName;
                     if(norm.Equals("package-manifest.json",StringComparison.OrdinalIgnoreCase)){
                         if(manifestEntry!=null)throw new InvalidDataException("Duplicate package-manifest.json in archive.");
                         manifestEntry=entry;
@@ -390,7 +390,7 @@ namespace AtkBattery {
                     bool hasRootManifest=false;
                     var topSegments=new HashSet<string>(StringComparer.OrdinalIgnoreCase);
                     foreach(var entry in inspect.Entries){
-                        string norm=entry.FullName.Replace('\\','/');
+                        if(entry.FullName.IndexOf('\\')>=0)throw new InvalidDataException("Archive entry path contains backslash.");string norm=entry.FullName;
                         if(norm.Equals("package-manifest.json",StringComparison.OrdinalIgnoreCase)||norm.Equals("release.json",StringComparison.OrdinalIgnoreCase)){
                             hasRootManifest=true;
                         }
@@ -406,7 +406,7 @@ namespace AtkBattery {
                     ZipArchiveEntry releaseEntry=null,manifestEntry=null,manifestSigEntry=null;
                     foreach(var entry in inspect.Entries){
                         token.ThrowIfCancellationRequested();
-                        string norm=entry.FullName.Replace('\\','/');
+                        if(entry.FullName.IndexOf('\\')>=0)throw new InvalidDataException("Archive entry path contains backslash.");string norm=entry.FullName;
                         if(wrapperPrefix.Length>0){
                             if(!norm.StartsWith(wrapperPrefix,StringComparison.OrdinalIgnoreCase))throw new InvalidDataException("Archive contains entries outside wrapper folder.");
                             norm=norm.Substring(wrapperPrefix.Length);
@@ -584,7 +584,7 @@ namespace AtkBattery {
                     // Inspect the entire archive before writing the first entry.
                     foreach(var entry in zip.Entries){
                         token.ThrowIfCancellationRequested();
-                        string norm=entry.FullName.Replace('\\','/');
+                        if(entry.FullName.IndexOf('\\')>=0)throw new InvalidDataException("Archive entry path contains backslash.");string norm=entry.FullName;
                         if(!String.IsNullOrEmpty(stripWrapperPrefix)){
                             if(!norm.StartsWith(stripWrapperPrefix,StringComparison.OrdinalIgnoreCase))throw new InvalidDataException("Archive entry outside wrapper folder.");
                             norm=norm.Substring(stripWrapperPrefix.Length);
@@ -598,7 +598,7 @@ namespace AtkBattery {
                     Directory.CreateDirectory(directory);
                     foreach(var entry in zip.Entries){
                         token.ThrowIfCancellationRequested();
-                        string norm=entry.FullName.Replace('\\','/');
+                        if(entry.FullName.IndexOf('\\')>=0)throw new InvalidDataException("Archive entry path contains backslash.");string norm=entry.FullName;
                         if(!String.IsNullOrEmpty(stripWrapperPrefix)){
                             norm=norm.Substring(stripWrapperPrefix.Length);
                             if(norm.Length==0||norm=="/")continue;

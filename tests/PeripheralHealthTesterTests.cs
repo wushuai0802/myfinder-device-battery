@@ -488,7 +488,14 @@ static class PeripheralHealthTesterTests {
                     d.Show();
                     Application.DoEvents();
                     float scale = dpi / 96f;
-                    Check(Near(d.ClientSize.Width, 780 * scale, 2) && Near(d.ClientSize.Height, 558 * scale, 2), "window scales with " + dpi + " DPI (" + d.ClientSize + ")");
+                    Size trackMax = SystemInformation.MaxWindowTrackSize;
+                    int maxClientW = trackMax.Width - Math.Max(0, d.Width - d.ClientSize.Width);
+                    int maxClientH = trackMax.Height - Math.Max(0, d.Height - d.ClientSize.Height);
+                    bool clampedW = 780 * scale > maxClientW - 16;
+                    bool clampedH = 558 * scale > maxClientH - 16;
+                    bool okW = clampedW ? (d.ClientSize.Width > 780 && d.ClientSize.Width >= maxClientW - 24 && d.ClientSize.Width <= maxClientW + 24) : Near(d.ClientSize.Width, 780 * scale, 2);
+                    bool okH = clampedH ? (d.ClientSize.Height > 558 && d.ClientSize.Height >= maxClientH - 24 && d.ClientSize.Height <= maxClientH + 24) : Near(d.ClientSize.Height, 558 * scale, 2);
+                    Check(okW && okH, "window scales with " + dpi + " DPI (" + d.ClientSize + ", trackMax=" + trackMax + ")");
                     FillSamples(d);
                     for (int tab = 0; tab < 2; tab++) {
                         d.SelectTab(tab);
