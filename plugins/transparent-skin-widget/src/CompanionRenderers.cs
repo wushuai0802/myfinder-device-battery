@@ -721,10 +721,9 @@ namespace MyFinderSkinWidget {
         static void PaintPlate(Graphics g, ApiDeviceSnapshot dev, int variantRank, PluginAppearance look) {
             CompanionPaint.Prepare(g);
             bool founder = variantRank >= 3;
-            CompanionPaint.StatusJewel(g, 28f, 189f, 2.8f, dev);
             Color ink = CompanionPaint.Ink(look);
             Color gold = look.HighContrast ? ink : CompanionMaterial.C(look.Dark ? 0xFFF5D694u : 0xFF7A5318u);
-            float nameX = 35f;
+            float nameX = 24f;
             CompanionPaint.Text(g, CompanionPaint.DeviceName(dev), CompanionPaint.TextFont, 11.5f, true, ink, new RectangleF(nameX, 179f, 160f - nameX, 20f), StringAlignment.Near);
             Color percentInk = CompanionPaint.PercentInk(dev, look);
             CompanionPaint.Text(g, CompanionPaint.PercentText(dev), CompanionPaint.DisplayFont, 14.5f, false, founder && percentInk == ink ? gold : percentInk, new RectangleF(156f, 178f, 58f, 22f), StringAlignment.Far);
@@ -776,7 +775,7 @@ namespace MyFinderSkinWidget {
                 if (sample && seated) PaintSampleTag(g, variantRank, night, upper);
                 RectangleF lower = shell.Cavity(ShellCatalog.PedestalLower, frame);
                 ShellCatalog.PaintMapped(g, PocketRect, lower, false, delegate(Graphics mg) { CompanionPaint.MilledTrack(mg, TrackRect, true); });
-                ShellCatalog.DrawBadge(g, tierRank, frame, 7f, true);
+                ShellCatalog.DrawBadge(g, tierRank, frame, 6f, true, 22f);
                 return;
             }
 
@@ -962,7 +961,7 @@ namespace MyFinderSkinWidget {
             CompanionMaterial.EdgeRing(g, RectangleF.Inflate(ChamberRect, 1.1f, 1.1f), ChamberRadius + 1.1f, 90f, 1.1f, CompanionMaterial.P(0f, 0.5f, 1f), ring);
         }
 
-        // Recessed pocket that carries the status jewel, name, percentage and battery channel.
+        // Recessed pocket that carries the name, percentage and battery channel.
         static void PaintNameplate(Graphics g, int variantRank, PluginAppearance look) {
             bool n = look.Dark;
             uint fill = n ? (variantRank <= 0 ? 0xFF1A1B1Eu : variantRank >= 3 ? 0xFF0C0A08u : 0xFF0B101Au) : (variantRank <= 0 ? 0xFFE9E5DBu : variantRank >= 3 ? 0xFFE4DAC5u : 0xFFD6DBE1u);
@@ -978,79 +977,179 @@ namespace MyFinderSkinWidget {
 
     internal enum ConsoleRegion { None, OutputMute, MicMute, Fader, OutputSwitch }
 
-    // Console geometry for one frame: the vector intercom (0) / broadcast desk (2), or the v2.3 P6 five-cavity
-    // shell (always the broadcast family). Painting and hit-testing both read it, so they can never disagree.
+    // Colours and scale positions of one P6 material (P6-OutputSwitch-Compare-Studio, mode 1).
+    // The float fields are in the studio's @2x pixels.
+    internal sealed class ConsoleMaterial {
+        internal bool DarkFace;
+        internal float StatusY, CapH, ScaleY, LabelOffset;
+        internal Color StatusInk, StatusAlert, TickInk, TickEndInk, SaddleAccent, CapStroke;
+        internal Color[] Meter, FillStops, CapStops;
+        // Output-switch key.
+        internal Color Key0, Key1, Rim, HeadsetRing, SpeakerRing, HeadsetIcon, SpeakerIcon, HeadsetInk, DotIdle;
+        // Twin mute keys.
+        internal Color Idle0, Idle1, IdleStroke, IdleInk, LedIdle, LedMuted;
+
+        static Color C(uint argb) { return CompanionMaterial.C(argb); }
+
+        internal static readonly ConsoleMaterial Silver = new ConsoleMaterial {
+            StatusY = 20f, CapH = 28f, ScaleY = 174f, LabelOffset = 14f,
+            StatusInk = C(0xFF1E2733), StatusAlert = C(0xFFA62B1E), TickInk = C(0xFF2E3845), TickEndInk = C(0xFFB83A20), SaddleAccent = C(0xFFE25A34), CapStroke = C(0x85000000),
+            Meter = CompanionMaterial.Cs(0xFFD8E6F4, 0xFFE6B95E, 0xFFE35742), FillStops = CompanionMaterial.Cs(0xFF4F7499, 0xFF7BA4CC, 0xFFAED0EC),
+            CapStops = CompanionMaterial.Cs(0xFF525861, 0xFF383E46, 0xFF21252B, 0xFF181C21, 0xFF4B525B, 0xFF2E333B),
+            Key0 = C(0xFF47505C), Key1 = C(0xFF232830), Rim = C(0x3DFFFFFF), HeadsetRing = C(0xFF9BD0FA), SpeakerRing = C(0xFFD6A468),
+            HeadsetIcon = C(0xFFDCE8F5), SpeakerIcon = C(0xFFF5DFC2), HeadsetInk = C(0xFFF3F7FB), DotIdle = C(0x4DDCE8F4),
+            Idle0 = C(0xFFF6F8FB), Idle1 = C(0xFFCFD7E2), IdleStroke = C(0x3D1C2430), IdleInk = C(0xFF1F2833), LedIdle = C(0xFF2EC486), LedMuted = C(0xFFFF9B8B)
+        };
+
+        internal static readonly ConsoleMaterial Walnut = new ConsoleMaterial {
+            StatusY = 42f, CapH = 34f, ScaleY = 194f, LabelOffset = 16f,
+            StatusInk = C(0xFF2B2016), StatusAlert = C(0xFFA62B1E), TickInk = C(0xFF3D2F22), TickEndInk = C(0xFFA34822), SaddleAccent = C(0xFFF0D088), CapStroke = C(0x85000000),
+            Meter = CompanionMaterial.Cs(0xFFF3E2BA, 0xFFE3AC4C, 0xFFD8523A), FillStops = CompanionMaterial.Cs(0xFF9A7030, 0xFFCDA154, 0xFFEED18F),
+            CapStops = CompanionMaterial.Cs(0xFF6B5535, 0xFF4E3C23, 0xFF2E2212, 0xFF23190D, 0xFF624C2E, 0xFF3D2E1B),
+            Key0 = C(0xFF4F402F), Key1 = C(0xFF261D14), Rim = C(0x47F0D294), HeadsetRing = C(0xFFF1D48A), SpeakerRing = C(0xFFCEB69A),
+            HeadsetIcon = C(0xFFF2E2C4), SpeakerIcon = C(0xFFF4E8D8), HeadsetInk = C(0xFFFBF3E0), DotIdle = C(0x4DF0DCB2),
+            Idle0 = C(0xFFF7EFE0), Idle1 = C(0xFFD5C0A0), IdleStroke = C(0x42362612), IdleInk = C(0xFF2B2016), LedIdle = C(0xFF2EB87D), LedMuted = C(0xFFFF9E8A)
+        };
+
+        internal static readonly ConsoleMaterial Obsidian = new ConsoleMaterial {
+            DarkFace = true, StatusY = 39f, CapH = 32f, ScaleY = 195f, LabelOffset = 16f,
+            StatusInk = C(0xFFEFE6D2), StatusAlert = C(0xFFFF9E8E), TickInk = C(0xFFC9BFA9), TickEndInk = C(0xFFF0CA7A), SaddleAccent = C(0xFFFFF0C2), CapStroke = C(0x73FFF0C2),
+            Meter = CompanionMaterial.Cs(0xFFF5E0A6, 0xFFDF9E42, 0xFFEB5344), FillStops = CompanionMaterial.Cs(0xFF8C6B2C, 0xFFC8A04C, 0xFFF5DC9C),
+            CapStops = CompanionMaterial.Cs(0xFFD8C89E, 0xFF9E854E, 0xFF57482A, 0xFF473A20, 0xFFBFA872, 0xFF756137),
+            Key0 = C(0xFF423C32), Key1 = C(0xFF1E1B16), Rim = C(0x52F2D48E), HeadsetRing = C(0xFFF7DF9C), SpeakerRing = C(0xFFBFAEA0),
+            HeadsetIcon = C(0xFFF4E4C0), SpeakerIcon = C(0xFFEDE2D6), HeadsetInk = C(0xFFFBF4E4), DotIdle = C(0x4DF2DAA2),
+            Idle0 = C(0xFF494338), Idle1 = C(0xFF25221C), IdleStroke = C(0x57F2D48E), IdleInk = C(0xFFF5E7C6), LedIdle = C(0xFF3FD092), LedMuted = C(0xFFFFA092)
+        };
+
+        // The free console: cold titanium by day, charcoal by night. It has no display or fader.
+        static ConsoleMaterial Free(bool night) {
+            return new ConsoleMaterial {
+                DarkFace = night,
+                Key0 = C(night ? 0xFF3B4452u : 0xFF444E5Cu), Key1 = C(night ? 0xFF1C2128u : 0xFF232830u), Rim = C(0x38FFFFFF), HeadsetRing = C(0xFF9BD0FA), SpeakerRing = C(0xFFD6A468),
+                HeadsetIcon = C(0xFFDCE8F5), SpeakerIcon = C(0xFFF5DFC2), HeadsetInk = C(0xFFF3F7FB), DotIdle = C(0x4DDCE8F4),
+                Idle0 = C(night ? 0xFF4E5460u : 0xFFFFFFFFu), Idle1 = C(night ? 0xFF2D3139u : 0xFFE4E9F0u), IdleStroke = C(night ? 0x29FFFFFFu : 0x241E2836u), IdleInk = C(night ? 0xFFF2F5F9u : 0xFF1E2733u),
+                LedIdle = C(0xFF2DC486), LedMuted = C(0xFFFFB3A4)
+            };
+        }
+
+        static readonly ConsoleMaterial FreeDay = Free(false), FreeNight = Free(true);
+
+        // Shells carry their own material whatever the tone; the vector consoles follow day and night.
+        internal static ConsoleMaterial For(ConsoleLayout layout, PluginAppearance look) {
+            if (layout.Shell != null) return ForShell(layout.Shell);
+            if (!layout.Wide) return look.Dark ? FreeNight : FreeDay;
+            return look.Dark ? Obsidian : Silver;
+        }
+
+        internal static ConsoleMaterial ForShell(ShellSpec shell) {
+            if (ReferenceEquals(shell, ShellCatalog.ConsoleFor(3))) return Obsidian;
+            return ReferenceEquals(shell, ShellCatalog.ConsoleFor(2)) ? Walnut : Silver;
+        }
+    }
+
+    // Console geometry for one frame: the free vector console (0), the vector broadcast desk (2), or the v2.3 P6
+    // five-cavity shell (always the desk family). Painting and hit-testing both read it, so they can never disagree.
     internal sealed class ConsoleLayout {
         internal readonly int VariantRank;
         internal readonly ShellSpec Shell;
         internal readonly RectangleF ShellRect;
+        // Logical pixels per @2x studio pixel.
+        internal readonly float Unit;
+        internal readonly RectangleF Circle, Display, Speaker, Mic, Slot;
+        // Centre line of the status text, top of the scale ticks and centre line of the scale labels.
+        internal readonly float StatusY, ScaleY, LabelY, CapHeight;
 
         ConsoleLayout(int variantRank, ShellSpec shell) {
             Shell = shell;
             VariantRank = shell != null || variantRank >= 2 ? 2 : 0;
-            if (shell != null) ShellRect = new RectangleF(5f, 4f, 294f, Math.Min(118f, 294f / shell.Aspect));
+            if (shell != null) {
+                // Uniform scale, clear of the trial watermark: a stretched shell would turn its round key into an oval.
+                ShellRect = shell.FitInto(new RectangleF(5f, 4f, 294f, 116f));
+                Unit = ShellRect.Width / shell.Source.Width;
+                Circle = shell.Cavity(ShellCatalog.ConsoleCircle, ShellRect);
+                Display = shell.Cavity(ShellCatalog.ConsoleDisplay, ShellRect);
+                Speaker = shell.Cavity(ShellCatalog.ConsoleSpeaker, ShellRect);
+                Mic = shell.Cavity(ShellCatalog.ConsoleMic, ShellRect);
+                Slot = shell.Cavity(ShellCatalog.ConsoleSlot, ShellRect);
+                ConsoleMaterial m = ConsoleMaterial.ForShell(shell);
+                StatusY = ShellRect.Y + m.StatusY * Unit;
+                ScaleY = ShellRect.Y + m.ScaleY * Unit;
+                LabelY = ScaleY + m.LabelOffset * Unit;
+                CapHeight = m.CapH * Unit;
+                return;
+            }
+            Unit = 0.5f;
+            if (VariantRank >= 2) {
+                Circle = new RectangleF(24f, 23f, 76f, 76f);
+                Display = new RectangleF(118f, 28f, 88f, 34f);
+                Speaker = new RectangleF(212f, 28f, 34f, 34f);
+                Mic = new RectangleF(250f, 28f, 34f, 34f);
+                Slot = new RectangleF(122f, 78.5f, 162f, 5f);
+                StatusY = 18f;
+                ScaleY = 91f;
+                LabelY = 100f;
+                CapHeight = 17f;
+            } else {
+                Circle = new RectangleF(11.5f, 10f, 56f, 56f);
+                Speaker = new RectangleF(78f, 13f, 78f, 50f);
+                Mic = new RectangleF(163f, 13f, 78f, 50f);
+            }
         }
 
         internal static ConsoleLayout For(int variantRank, ShellSpec shell) { return new ConsoleLayout(variantRank, shell); }
 
         internal bool Wide { get { return VariantRank >= 2; } }
 
+        internal RectangleF StatusRect { get { return new RectangleF(Display.X, StatusY - 6.5f, Mic.Right - Display.X, 13f); } }
+
+        // The fader spans the painted group: saddle, slot and scale. Its first and last 10 px are the saddle's overhang.
         internal RectangleF Bounds(ConsoleRegion region) {
-            if (Shell == null) return ConsoleRenderer.VectorBounds(region, VariantRank);
             switch (region) {
-                case ConsoleRegion.MicMute: return Shell.Cavity(ShellCatalog.ConsoleCircle, ShellRect);
-                case ConsoleRegion.OutputMute: return Shell.Cavity(ShellCatalog.ConsoleSpeaker, ShellRect);
-                case ConsoleRegion.OutputSwitch: return Shell.Cavity(ShellCatalog.ConsoleSwitch, ShellRect);
+                case ConsoleRegion.OutputSwitch: return Circle;
+                case ConsoleRegion.OutputMute: return Speaker;
+                case ConsoleRegion.MicMute: return Mic;
                 case ConsoleRegion.Fader: {
-                    RectangleF slot = Shell.Cavity(ShellCatalog.ConsoleSlot, ShellRect);
-                    return new RectangleF(slot.X, slot.Y + slot.Height / 2f - 16f, slot.Width, 32f);
+                    if (!Wide) return RectangleF.Empty;
+                    float left = Slot.X + 18f * Unit, right = Slot.Right - 18f * Unit, top = Slot.Y + Slot.Height / 2f - CapHeight / 2f - 2f;
+                    return new RectangleF(left - 10f, top, right - left + 20f, LabelY + 4f - top);
                 }
                 default: return RectangleF.Empty;
             }
         }
+
+        // The output switch is a round key, so the corners around it are not part of it.
+        internal bool Hit(ConsoleRegion region, PointF p) {
+            RectangleF r = Bounds(region);
+            if (r.IsEmpty || !r.Contains(p)) return false;
+            if (region != ConsoleRegion.OutputSwitch) return true;
+            float dx = p.X - (r.X + r.Width / 2f), dy = p.Y - (r.Y + r.Height / 2f), radius = Math.Min(r.Width, r.Height) / 2f;
+            return dx * dx + dy * dy <= radius * radius;
+        }
     }
 
-    // Shared geometry so painting and hit-testing can never disagree.
+    // P6 mode 1: a round output-switch key, twin latching mute keys and (paid) a display with a fader.
     internal static class ConsoleRenderer {
         internal const int DetentStep = 1;
         internal const string OutputToggleCapability = "output_toggle";
 
         internal static Size Measure(int variantRank) {
-            return variantRank >= 2 ? new Size(304, 142) : new Size(232, 72);
+            return variantRank >= 2 ? new Size(304, 142) : new Size(252, 80);
         }
 
         internal static RectangleF Bounds(ConsoleRegion region, int variantRank) {
-            return VectorBounds(region, variantRank);
-        }
-
-        internal static RectangleF VectorBounds(ConsoleRegion region, int variantRank) {
-            if (variantRank >= 2) {
-                if (region == ConsoleRegion.MicMute) return new RectangleF(20, 20, 84, 84);
-                if (region == ConsoleRegion.OutputMute) return new RectangleF(250, 20, 34, 34);
-                if (region == ConsoleRegion.Fader) return new RectangleF(122, 64, 162, 40);
-                if (region == ConsoleRegion.OutputSwitch) return new RectangleF(196, 17, 50, 20);
-            } else {
-                if (region == ConsoleRegion.OutputMute) return new RectangleF(12, 11, 70, 44);
-                if (region == ConsoleRegion.MicMute) return new RectangleF(90, 11, 70, 44);
-            }
-            return RectangleF.Empty;
-        }
-
-        internal static ConsoleRegion HitTest(PointF p, int variantRank) {
-            return HitTest(p, ConsoleLayout.For(variantRank, null), false);
+            return ConsoleLayout.For(variantRank, null).Bounds(region);
         }
 
         internal static ConsoleRegion HitTest(PointF p, ConsoleLayout layout, bool outputSwitch) {
-            ConsoleRegion[] regions = { ConsoleRegion.MicMute, ConsoleRegion.OutputMute, ConsoleRegion.OutputSwitch, ConsoleRegion.Fader };
+            ConsoleRegion[] regions = { ConsoleRegion.OutputSwitch, ConsoleRegion.OutputMute, ConsoleRegion.MicMute, ConsoleRegion.Fader };
             for (int i = 0; i < regions.Length; i++) {
                 if (regions[i] == ConsoleRegion.OutputSwitch && !outputSwitch) continue;
-                RectangleF r = layout.Bounds(regions[i]);
-                if (!r.IsEmpty && r.Contains(p)) return regions[i];
+                if (layout.Hit(regions[i], p)) return regions[i];
             }
             return ConsoleRegion.None;
         }
 
-        // P6 Mode 2: offered while the host has both a speaker and a headset and speaks the output-switch contract.
+        // Offered while the host has both a speaker and a headset and speaks the output-switch contract.
         internal static bool OutputSwitchOffered(ApiSnapshot snapshot) {
             if (snapshot == null || snapshot.Audio == null) return false;
             if (!snapshot.Audio.SpeakerAvailable || !snapshot.Audio.HeadsetAvailable) return false;
@@ -1062,35 +1161,40 @@ namespace MyFinderSkinWidget {
             return OutputSwitchOffered(snapshot) && !snapshot.Audio.SwitchPending && snapshot.AudioControlAuthorized != false;
         }
 
+        // The active output, or the only present one when the host does not name it.
         internal static bool IsHeadsetActive(ApiAudioState audio) {
-            return audio != null && String.Equals(audio.ActiveOutput, "headset", StringComparison.OrdinalIgnoreCase);
+            if (audio == null) return false;
+            if (String.Equals(audio.ActiveOutput, "headset", StringComparison.OrdinalIgnoreCase)) return true;
+            return String.IsNullOrEmpty(audio.ActiveOutput) && audio.HeadsetAvailable && !audio.SpeakerAvailable;
+        }
+
+        internal static bool IsSpeakerActive(ApiAudioState audio) {
+            if (audio == null) return false;
+            if (String.Equals(audio.ActiveOutput, "speaker", StringComparison.OrdinalIgnoreCase)) return true;
+            return String.IsNullOrEmpty(audio.ActiveOutput) && audio.SpeakerAvailable && !audio.HeadsetAvailable;
         }
 
         internal static string ActiveOutputLabel(ApiAudioState audio) {
             if (audio == null) return PluginText.T("输出");
             if (audio.SwitchPending) return PluginText.T("切换中");
             if (IsHeadsetActive(audio)) return PluginText.T("耳机");
-            return String.Equals(audio.ActiveOutput, "speaker", StringComparison.OrdinalIgnoreCase) ? PluginText.T("扬声器") : PluginText.T("输出");
+            return IsSpeakerActive(audio) ? PluginText.T("扬声器") : PluginText.T("输出");
         }
 
-        // The battery of the online headset, when the main app reports one.
-        internal static int? HeadsetBattery(ApiSnapshot snapshot) {
-            if (snapshot == null || snapshot.Devices == null) return null;
-            for (int i = 0; i < snapshot.Devices.Count; i++) {
-                var dev = snapshot.Devices[i];
-                if (dev == null || !dev.Online || !dev.Percent.HasValue) continue;
-                if (!String.Equals(dev.Kind, "headset", StringComparison.OrdinalIgnoreCase)) continue;
-                if (String.Equals(dev.Capability, "none", StringComparison.OrdinalIgnoreCase)) continue;
-                return Math.Max(0, Math.Min(100, dev.Percent.Value));
-            }
-            return null;
-        }
-
-        internal static string OutputSwitchCaption(ApiSnapshot snapshot) {
-            ApiAudioState audio = snapshot == null ? null : snapshot.Audio;
-            string label = ActiveOutputLabel(audio);
-            int? battery = audio != null && !audio.SwitchPending && IsHeadsetActive(audio) ? HeadsetBattery(snapshot) : null;
-            return battery.HasValue ? label + " " + battery.Value.ToString(CultureInfo.InvariantCulture) + "%" : label;
+        // The line above the display. alert marks the muted states.
+        internal static string StatusText(ApiAudioState audio, out bool alert) {
+            alert = false;
+            if (audio == null) return PluginText.T("离线");
+            bool outMuted = audio.Available && audio.OutputMuted == true, micMuted = audio.MicAvailable && audio.MicMuted == true;
+            alert = outMuted || micMuted;
+            if (outMuted && micMuted) return PluginText.T("双路已静音");
+            if (outMuted) return PluginText.T("系统已静音");
+            if (micMuted) return PluginText.T("麦克风已静音");
+            if (audio.SwitchPending) return PluginText.T("切换中");
+            if (!audio.Available) return PluginText.T("输出不可用");
+            if (!audio.MicAvailable) return PluginText.T("麦克风不可用");
+            if (IsHeadsetActive(audio)) return PluginText.T("输出：耳机 · 双路就绪");
+            return IsSpeakerActive(audio) ? PluginText.T("输出：扬声器 · 双路就绪") : PluginText.T("双路就绪");
         }
 
         internal static bool TryVolumeAt(float x, int variantRank, out int volume) {
@@ -1107,8 +1211,8 @@ namespace MyFinderSkinWidget {
         }
 
         // Saddle centre for a volume: the inverse of TryVolumeAt.
-        internal static float FaderX(RectangleF fader, int volume) {
-            return fader.X + 10f + (fader.Width - 20f) * Math.Max(0, Math.Min(100, volume)) / 100f;
+        internal static float FaderX(RectangleF fader, float volume) {
+            return fader.X + 10f + (fader.Width - 20f) * Math.Max(0f, Math.Min(100f, volume)) / 100f;
         }
 
         internal static int VolumeAt(float x, int variantRank) {
@@ -1130,112 +1234,85 @@ namespace MyFinderSkinWidget {
             return (int)Math.Max(0L, Math.Min(100L, clamped + steps * DetentStep));
         }
 
-        internal static void Paint(Graphics g, SizeF size, CompanionViewState state, int variantRank, int? previewVolume, ConsoleRegion pressed, bool audioDenied = false) {
-            Paint(g, size, state, variantRank, previewVolume, pressed, audioDenied, PluginAppearance.Night, null);
-        }
-
-        internal static void Paint(Graphics g, SizeF size, CompanionViewState state, int variantRank, int? previewVolume, ConsoleRegion pressed, bool audioDenied, PluginAppearance look, ChassisCache cache = null) {
-            Paint(g, size, state, ConsoleLayout.For(variantRank, null), previewVolume, pressed, audioDenied, false, false, look, cache);
-        }
-
         internal static void Paint(Graphics g, SizeF size, CompanionViewState state, ConsoleLayout layout, int? previewVolume, ConsoleRegion pressed, bool audioDenied, bool switchOffered, bool switchEnabled, PluginAppearance look, ChassisCache cache) {
             CompanionPaint.Prepare(g);
+            bool switchLive = switchOffered && switchEnabled;
+            ConsoleMaterial m = ConsoleMaterial.For(layout, look);
             if (layout.Shell != null) {
                 ShellSpec shell = layout.Shell;
-                RectangleF dest = layout.ShellRect;
                 ChassisCache.Draw(g, size, cache, "console-shell", 2, look, shell.Stem, delegate(Graphics cg, SizeF cs) {
-                    if (!ShellCatalog.Draw(cg, shell, dest, look)) PaintBroadcastChassis(cg, look);
+                    if (!ShellCatalog.Draw(cg, shell, layout.ShellRect, look)) PaintDeskChassis(cg, layout, look);
+                    PaintScale(cg, layout, m, look);
                 });
-                PaintShellDesk(g, layout, state, previewVolume, pressed, switchOffered, switchEnabled, look);
+                PaintDesk(g, layout, state.Audio, previewVolume, pressed, audioDenied, switchLive, m, look);
             } else if (layout.Wide) {
-                ChassisCache.Draw(g, size, cache, "console", 2, look, null, delegate(Graphics cg, SizeF cs) { PaintBroadcastChassis(cg, look); });
-                PaintBroadcast(g, state.Audio, previewVolume, pressed, look, switchOffered);
-                if (switchOffered) PaintOutputSwitch(g, VectorBounds(ConsoleRegion.OutputSwitch, 2), state.Snapshot, switchEnabled, pressed == ConsoleRegion.OutputSwitch, look, false);
+                ChassisCache.Draw(g, size, cache, "console", 2, look, null, delegate(Graphics cg, SizeF cs) {
+                    PaintDeskChassis(cg, layout, look);
+                    PaintScale(cg, layout, m, look);
+                });
+                PaintDesk(g, layout, state.Audio, previewVolume, pressed, audioDenied, switchLive, m, look);
             } else {
-                ChassisCache.Draw(g, size, cache, "console", 0, look, null, delegate(Graphics cg, SizeF cs) { PaintIntercomChassis(cg, look); });
-                PaintIntercom(g, state.Audio, pressed, look);
+                ChassisCache.Draw(g, size, cache, "console", 0, look, null, delegate(Graphics cg, SizeF cs) { PaintFreeChassis(cg, layout, look); });
+                PaintOutputKey(g, layout, state.Audio, switchLive, pressed == ConsoleRegion.OutputSwitch, m, look);
+                PaintMuteKeys(g, layout, state.Audio, pressed, m, look);
+                if (audioDenied) PaintDeniedPill(g, DeniedStripRect(layout), StringAlignment.Center, look.Dark);
             }
-            if (!audioDenied) return;
-            RectangleF strip = DeniedStripRect(layout.VariantRank);
-            CompanionPaint.FillRound(g, strip, strip.Height / 2f, CompanionMaterial.C(look.Dark ? 0xFF42341Eu : 0xFFFFF0CEu));
-            CompanionPaint.StrokeRound(g, strip, strip.Height / 2f, CompanionMaterial.C(look.Dark ? 0x96E8B868u : 0xFFB98A48u), 1f);
-            CompanionPaint.Text(g, DeniedText, CompanionPaint.TextFont, 10f, false, CompanionMaterial.C(look.Dark ? 0xFFFFE2ACu : 0xFF6E4712u), strip, StringAlignment.Center);
         }
 
         internal static string DeniedText { get { return PluginText.T("需在设置开启音量控制"); } }
 
-        // Below the controls and clear of the trial watermark in both layouts.
-        internal static RectangleF DeniedStripRect(int variantRank) {
-            return variantRank >= 2 ? new RectangleF(134, 102.5f, 138, 14) : new RectangleF(20, 56, 132, 14);
+        // The desk shows the notice instead of its status line; the free console hangs it from the lower edge, clear of the keys.
+        internal static RectangleF DeniedStripRect(ConsoleLayout layout) {
+            return layout.Wide ? layout.StatusRect : new RectangleF(layout.Speaker.X, 64.5f, layout.Mic.Right - layout.Speaker.X, 13f);
         }
 
-        // Braun intercom: ceramic shell, 61 drilled speaker holes in five rings, two wells for the travelling keys.
-        static void PaintIntercomChassis(Graphics g, PluginAppearance look) {
+        static void PaintDeniedPill(Graphics g, RectangleF area, StringAlignment align, bool dark) {
+            float px = 9f, width;
+            for (; ; px -= 0.5f) {
+                using (var font = SkinRenderer.CreateFontSafe(CompanionPaint.TextFont, px, true)) width = g.MeasureString(DeniedText, font).Width + 8f;
+                if (width <= area.Width || px <= 6f) break;
+            }
+            width = Math.Min(area.Width, width);
+            var pill = new RectangleF(align == StringAlignment.Center ? area.X + (area.Width - width) / 2f : area.X, area.Y, width, area.Height);
+            CompanionPaint.FillRound(g, pill, pill.Height / 2f, CompanionMaterial.C(dark ? 0xFF443416u : 0xFFFFF0C8u));
+            CompanionPaint.StrokeRound(g, pill, pill.Height / 2f, CompanionMaterial.C(dark ? 0xB8F2CA76u : 0xB8B07C2Cu), 0.8f);
+            CompanionPaint.Text(g, DeniedText, CompanionPaint.TextFont, px, true, CompanionMaterial.C(dark ? 0xFFFFE2A8u : 0xFF633E0Au), pill, StringAlignment.Center);
+        }
+
+        // Free chassis: a rounded titanium body with a round well and two key wells.
+        static void PaintFreeChassis(Graphics g, ConsoleLayout layout, PluginAppearance look) {
             bool n = look.Dark;
             CompanionPaint.Prepare(g);
-            var shell = new RectangleF(4, 3, 224, 60);
-            using (var body = CompanionMaterial.Round(shell, 15f)) {
-                CompanionMaterial.DropShadow(g, body, 0, 3, 4, n ? 0x80000000u : 0x40221E18u);
-                CompanionMaterial.FillStops(g, body, 58f, CompanionMaterial.P(0f, 0.55f, 1f), CompanionPaint.CeramicStops(n));
-                CompanionMaterial.Grain(g, body, 1.2f);
-                CompanionMaterial.EdgeRing(g, shell, 15f, 90f, 1.4f, CompanionMaterial.P(0f, 0.5f, 1f), CompanionPaint.CeramicRim(n));
-                CompanionMaterial.Stroke(g, body, n ? 0xCC08090Au : 0x2E2A2620u, 0.8f);
+            var shell = new RectangleF(5f, 5f, 242f, 66f);
+            using (var body = CompanionMaterial.Round(shell, 13f)) {
+                CompanionMaterial.DropShadow(g, body, 0, 2.5f, 4, n ? 0x9E000000u : 0x47141E2Cu);
+                CompanionMaterial.FillStops(g, body, 70f, CompanionMaterial.P(0f, 0.55f, 1f), n ? CompanionMaterial.Cs(0xFF363E4A, 0xFF252B34, 0xFF191D24) : CompanionMaterial.Cs(0xFFF5F7FA, 0xFFE2E8F0, 0xFFCCD5E0));
+                CompanionMaterial.EdgeRing(g, shell, 13f, 90f, 1.2f, CompanionMaterial.P(0f, 0.5f, 1f), n ? CompanionMaterial.Cs(0x47FFFFFF, 0x24FFFFFF, 0x14FFFFFF) : CompanionMaterial.Cs(0xFFFFFFFF, 0xCCFFFFFF, 0x80FFFFFF));
+                CompanionMaterial.Stroke(g, body, n ? 0xB8000000u : 0x33222E3Cu, 0.7f);
                 if (look.HighContrast) CompanionMaterial.ContrastOutline(g, body, n);
             }
-            int[] holes = { 1, 6, 12, 18, 24 };
-            for (int ring = 0; ring < holes.Length; ring++) {
-                for (int i = 0; i < holes[ring]; i++) {
-                    double a = Math.PI * 2 * i / holes[ring] - Math.PI / 2;
-                    float x = 196f + (float)Math.Cos(a) * ring * 6f, y = 33f + (float)Math.Sin(a) * ring * 6f;
-                    using (var catchLight = CompanionMaterial.Ellipse(x, y + 0.55f, 1.55f, 1.55f)) CompanionMaterial.Fill(g, catchLight, n ? 0x40FFFFFFu : 0xE6FFFFFFu);
-                    using (var hole = CompanionMaterial.Ellipse(x, y, 1.45f, 1.45f)) CompanionMaterial.Fill(g, hole, n ? 0xFF070809u : 0xFF262523u);
+            PaintRoundWell(g, layout.Circle, n);
+            RectangleF[] wells = { layout.Speaker, layout.Mic };
+            for (int i = 0; i < wells.Length; i++) {
+                using (var well = CompanionMaterial.Round(wells[i], 8.5f)) {
+                    CompanionMaterial.Fill(g, well, n ? 0xFF0F1217u : 0xFFC7D1DDu);
+                    CompanionMaterial.InnerShadow(g, well, 0, 1, 2, n ? 0xB3000000u : 0x47222E3Cu);
+                    CompanionMaterial.Stroke(g, well, n ? 0x1FFFFFFFu : 0xCCFFFFFFu, 0.7f);
                 }
             }
-            ConsoleRegion[] keys = { ConsoleRegion.OutputMute, ConsoleRegion.MicMute };
-            for (int i = 0; i < keys.Length; i++) {
-                RectangleF well = Bounds(keys[i], 0);
-                using (var path = CompanionMaterial.Round(well, 11f)) {
-                    CompanionMaterial.Fill(g, path, n ? 0xFF111214u : 0xFFDBD6CBu);
-                    CompanionMaterial.InnerShadow(g, path, 0, 1.5f, 3, n ? 0xCC000000u : 0x59221E18u);
-                }
-                CompanionMaterial.EdgeRing(g, RectangleF.Inflate(well, 0.9f, 0.9f), 11.9f, 90f, 0.9f, CompanionMaterial.P(0f, 0.5f, 1f), n ? CompanionMaterial.Cs(0x66000000, 0x1A000000, 0x38FFFFFF) : CompanionMaterial.Cs(0x292A2620, 0x0A2A2620, 0xFFFFFFFF));
+        }
+
+        static void PaintRoundWell(Graphics g, RectangleF circle, bool n) {
+            float cx = circle.X + circle.Width / 2f, cy = circle.Y + circle.Height / 2f, r = circle.Width / 2f + 1.5f;
+            using (var well = CompanionMaterial.Ellipse(cx, cy, r, r)) {
+                CompanionMaterial.Fill(g, well, n ? 0xFF0B0E12u : 0xFFBCC6D3u);
+                CompanionMaterial.InnerShadow(g, well, 0, 1.5f, 3, n ? 0xCC000000u : 0x66222E3Cu);
+                CompanionMaterial.Stroke(g, well, n ? 0x29FFFFFFu : 0xCCFFFFFFu, 0.7f);
             }
         }
 
-        static void PaintIntercom(Graphics g, ApiAudioState audio, ConsoleRegion pressed, PluginAppearance look) {
-            bool outOk = audio != null && audio.Available, micOk = audio != null && audio.MicAvailable;
-            PaintKey(g, Bounds(ConsoleRegion.OutputMute, 0), false, outOk, outOk && audio.OutputMuted == true, pressed == ConsoleRegion.OutputMute, look);
-            PaintKey(g, Bounds(ConsoleRegion.MicMute, 0), true, micOk, micOk && audio.MicMuted == true, pressed == ConsoleRegion.MicMute, look);
-            CompanionMaterial.Jewel(g, 219f, 54.5f, 2.2f, CompanionMaterial.C(0xFFE5482D), outOk || micOk);
-        }
-
-        // Muted keys stay latched part-way down, so the state reads without colour.
-        static void PaintKey(Graphics g, RectangleF well, bool mic, bool available, bool muted, bool down, PluginAppearance look) {
-            bool n = look.Dark;
-            float travel = down ? 2.2f : muted ? 1.4f : 0f;
-            var cap = new RectangleF(well.X + 3f, well.Y + 2.2f + travel, 64f, 37.4f);
-            if (!down) {
-                float spread = muted ? 0.5f : 1f;
-                for (int k = 3; k >= 1; k--) CompanionPaint.FillRound(g, new RectangleF(cap.X - k * 0.5f, cap.Y + k * spread, cap.Width + k, cap.Height), 9f + k * 0.5f, CompanionMaterial.C(n ? 0x40000000u : 0x17221E18u));
-            }
-            using (var path = CompanionMaterial.Round(cap, 9f)) {
-                CompanionMaterial.FillStops(g, path, 90f, CompanionMaterial.P(0f, 0.08f, 1f), muted ? CompanionMaterial.Cs(0xFFEE6A4A, 0xFFD0452A, 0xFFB5371D)
-                    : n ? CompanionMaterial.Cs(0xFF5A5D64, 0xFF44474D, 0xFF303237)
-                    : down ? CompanionMaterial.Cs(0xFFEFEBE2, 0xFFEDE9E0, 0xFFE4DED3) : CompanionMaterial.Cs(0xFFFFFFFF, 0xFFFBF9F4, 0xFFEAE5DB));
-                CompanionMaterial.Stroke(g, path, muted ? 0x59821E0Fu : n ? 0x99000000u : 0x242A2620u, 0.8f);
-                if (look.HighContrast) CompanionMaterial.Stroke(g, path, n ? 0xFFFFFFFFu : 0xFF000000u, 1.2f);
-            }
-            CompanionMaterial.EdgeRing(g, RectangleF.Inflate(cap, -0.8f, -0.8f), 8.2f, 90f, 0.8f, CompanionMaterial.P(0f, 0.3f, 1f), muted ? CompanionMaterial.Cs(0x80FFFFFF, 0x14FFFFFF, 0x00FFFFFF)
-                : n ? CompanionMaterial.Cs(0x66FFFFFF, 0x14FFFFFF, 0x05FFFFFF) : CompanionMaterial.Cs(0xFFFFFFFF, 0x80FFFFFF, 0x00FFFFFF));
-            Color ink = muted ? CompanionMaterial.C(0xFFFFF9F4) : CompanionPaint.Ink(look);
-            if (!available) ink = Color.FromArgb(120, ink);
-            var icon = new RectangleF(cap.X + cap.Width / 2f - 10f, cap.Y + 2f, 20f, 20f);
-            if (mic) MicIcon(g, icon, ink, muted); else SpeakerIcon(g, icon, ink, muted);
-            CompanionPaint.Text(g, mic ? PluginText.T("麦克风") : PluginText.T("系统声音"), CompanionPaint.TextFont, 10f, false, ink, new RectangleF(cap.X, cap.Y + 22f, cap.Width, 13f), StringAlignment.Center);
-        }
-
-        // Broadcast desk: brushed silver by day, obsidian and brass by night.
-        static void PaintBroadcastChassis(Graphics g, PluginAppearance look) {
+        // Vector desk, drawn when the photographic shells are missing: brushed silver by day, obsidian and brass by night.
+        static void PaintDeskChassis(Graphics g, ConsoleLayout layout, PluginAppearance look) {
             bool n = look.Dark;
             CompanionPaint.Prepare(g);
             var shell = new RectangleF(5, 4, 294, 114);
@@ -1254,34 +1331,33 @@ namespace MyFinderSkinWidget {
             CompanionMaterial.Bolt(g, 13.5f, 109.5f, 2.7f, n);
             CompanionMaterial.Bolt(g, 290.5f, 109.5f, 2.7f, n);
 
-            using (var collar = CompanionMaterial.Ellipse(62, 62, 42, 42)) {
+            float cx = layout.Circle.X + layout.Circle.Width / 2f, cy = layout.Circle.Y + layout.Circle.Height / 2f;
+            using (var collar = CompanionMaterial.Ellipse(cx, cy, 41.5f, 41.5f)) {
                 CompanionMaterial.FillStops(g, collar, 55f, CompanionMaterial.P(0f, 0.18f, 0.48f, 0.52f, 0.82f, 1f), n
                     ? CompanionMaterial.Cs(0xFFFFF2BF, 0xFFC99A55, 0xFF6B4A22, 0xFF5B371B, 0xFFB98A48, 0xFF775132)
                     : CompanionMaterial.Cs(0xFFFFFFFF, 0xFFD5D8DB, 0xFF8E9399, 0xFF7E838A, 0xFFE4E6E8, 0xFFA2A7AD));
                 CompanionMaterial.Stroke(g, collar, 0x80000000, 0.8f);
             }
-            using (var socket = CompanionMaterial.Ellipse(62, 62, 38.4f, 38.4f)) {
-                CompanionMaterial.Fill(g, socket, 0xFF0C0D10);
-                CompanionMaterial.InnerShadow(g, socket, 0, 3, 5, 0xFF000000);
+            using (var socket = CompanionMaterial.Ellipse(cx, cy, 38.4f, 38.4f)) CompanionMaterial.Fill(g, socket, 0xFF0C0D10);
+            RectangleF[] recesses = { layout.Display, layout.Speaker, layout.Mic, layout.Slot };
+            for (int i = 0; i < recesses.Length; i++) {
+                using (var recess = CompanionMaterial.Round(recesses[i], i == 3 ? recesses[i].Height / 2f : 5f)) {
+                    CompanionMaterial.Fill(g, recess, 0xFF0A0B0D);
+                    CompanionMaterial.Stroke(g, recess, n ? 0x4DDFC48Cu : 0xE6FFFFFFu, 0.9f);
+                }
             }
-            using (var well = CompanionMaterial.Round(Bounds(ConsoleRegion.OutputMute, 2), 9f)) {
-                CompanionMaterial.Fill(g, well, n ? 0xFF0A0B0Du : 0xFFAEB3B9u);
-                CompanionMaterial.InnerShadow(g, well, 0, 1.5f, 3, n ? 0xD9000000u : 0x66303338u);
-            }
-            using (var window = CompanionMaterial.Round(new RectangleF(162, 42.2f, 84, 14.6f), 3f)) {
-                CompanionMaterial.Fill(g, window, 0xFF090A0C);
-                CompanionMaterial.Stroke(g, window, n ? 0x24FFFFFFu : 0xCCFFFFFFu, 0.8f);
-            }
-            using (var slot = CompanionMaterial.Round(new RectangleF(126, 77.5f, 154, 7), 3.5f)) {
-                CompanionMaterial.Fill(g, slot, 0xFF060709);
-                CompanionMaterial.Stroke(g, slot, n ? 0x38FFFFFFu : 0xE6FFFFFFu, 0.9f);
-            }
-            // The main app reports a volume percentage, so the scale is in percent.
+        }
+
+        // The main app reports a volume percentage, so the scale is in percent.
+        static void PaintScale(Graphics g, ConsoleLayout layout, ConsoleMaterial m, PluginAppearance look) {
+            CompanionPaint.Prepare(g);
+            RectangleF fader = layout.Bounds(ConsoleRegion.Fader);
+            Color ink = look.HighContrast ? (m.DarkFace ? Color.White : Color.Black) : m.TickInk;
             for (int i = 0; i <= 20; i++) {
                 bool major = i % 5 == 0;
-                float x = 132f + 142f * i / 20f;
-                using (var pen = new Pen(CompanionMaterial.C(n ? (major ? 0xB3F0ECE4u : 0x57F0ECE4u) : (major ? 0xB32C3036u : 0x572C3036u)), major ? 1f : 0.7f)) g.DrawLine(pen, x, 97f, x, major ? 101.5f : 99.5f);
-                if (major) CompanionPaint.Text(g, (i * 5).ToString(CultureInfo.InvariantCulture), CompanionPaint.DisplayFont, 7.5f, false, CompanionMaterial.C(i == 20 ? (n ? 0xFFDFC48Cu : 0xFFB5371Du) : (n ? 0xC8F0ECE4u : 0xD92C3036u)), new RectangleF(x - 12f, 102f, 24f, 10f), StringAlignment.Center);
+                float x = FaderX(fader, i * 5f);
+                using (var pen = new Pen(Color.FromArgb(major ? 217 : 107, ink), major ? 0.9f : 0.6f)) g.DrawLine(pen, x, layout.ScaleY, x, layout.ScaleY + (major ? 6f : 3.5f) * layout.Unit);
+                if (major) CompanionPaint.Text(g, (i * 5).ToString(CultureInfo.InvariantCulture), CompanionPaint.DisplayFont, 6.5f, true, i == 20 && !look.HighContrast ? m.TickEndInk : ink, new RectangleF(x - 12f, layout.LabelY - 5f, 24f, 10f), StringAlignment.Center);
             }
         }
 
@@ -1291,168 +1367,161 @@ namespace MyFinderSkinWidget {
             return volume;
         }
 
-        static void PaintBroadcast(Graphics g, ApiAudioState audio, int? previewVolume, ConsoleRegion pressed, PluginAppearance look, bool switchOffered) {
-            bool n = look.Dark;
-            PaintMicDome(g, audio, pressed);
-            Color ink = look.HighContrast ? CompanionPaint.Ink(look) : CompanionMaterial.C(n ? 0xFFECE8DEu : 0xFF24282Eu);
-            Color quiet = CompanionMaterial.C(n ? 0xFF8E9097u : 0xFF656B73u);
-            bool outOk = audio != null && audio.Available;
-            bool outMuted = outOk && audio.OutputMuted == true;
-            int? volume = DisplayVolume(audio, previewVolume);
-            // The title gives way to the Mode 2 output switch when the host offers one.
-            PaintReadout(g, audio, volume, outMuted, ink, quiet, switchOffered ? 74f : 124f);
-            PaintSpeakerKey(g, audio, pressed == ConsoleRegion.OutputMute, n, ink);
-            if (!volume.HasValue) return;
-            PaintFader(g, VectorBounds(ConsoleRegion.Fader, 2), 128f, 81f, volume.Value, outMuted, pressed == ConsoleRegion.Fader, n);
-        }
-
-        // Microphone dome with its live ring, in broadcast-desk coordinates (centre 62, 62).
-        static void PaintMicDome(Graphics g, ApiAudioState audio, ConsoleRegion pressed) {
-            bool micOk = audio != null && audio.MicAvailable;
-            bool micMuted = micOk && audio.MicMuted == true;
-            bool sunk = micMuted || pressed == ConsoleRegion.MicMute;
-            if (micOk) {
-                Color ring = CompanionMaterial.C(micMuted ? 0xFFFF4636u : 0xFF54DE8Au);
-                var halo = new RectangleF(62f - 35.6f, 62f - 35.6f, 71.2f, 71.2f);
-                using (var pen = new Pen(Color.FromArgb(60, ring), 6f)) g.DrawEllipse(pen, halo);
-                using (var pen = new Pen(ring, 2f)) g.DrawEllipse(pen, halo);
-            }
-            float r = sunk ? 30.5f : 32f, cy = sunk ? 63f : 61f;
-            if (!sunk) for (int k = 4; k >= 1; k--) using (var shadow = CompanionMaterial.Ellipse(62f, cy + k * 0.9f, r + k * 0.25f, r + k * 0.25f)) CompanionMaterial.Fill(g, shadow, 0x38000000);
-            using (var dome = CompanionMaterial.Ellipse(62f, cy, r, r)) {
-                using (var brush = new PathGradientBrush(dome)) {
-                    brush.CenterPoint = new PointF(53f, cy - 13f);
-                    brush.InterpolationColors = new ColorBlend(4) {
-                        Positions = CompanionMaterial.P(0f, 0.28f, 0.7f, 1f),
-                        Colors = !micOk ? CompanionMaterial.Cs(0xFF3E3C3A, 0xFF5A5754, 0xFF74706C, 0xFF9A9590)
-                            : micMuted ? CompanionMaterial.Cs(0xFF6E2410, 0xFF93381A, 0xFFAE4A26, 0xFFBE5A34) : CompanionMaterial.Cs(0xFFA83F1A, 0xFFD0592C, 0xFFE87442, 0xFFFFB48A)
-                    };
-                    g.FillPath(brush, dome);
-                }
-                CompanionMaterial.Stroke(g, dome, 0x66000000, 0.8f);
-            }
-            CompanionMaterial.EdgeRing(g, new RectangleF(62f - r + 0.9f, cy - r + 0.9f, r * 2f - 1.8f, r * 2f - 1.8f), r, 90f, 1f, CompanionMaterial.P(0f, 0.35f, 1f), CompanionMaterial.Cs(sunk ? 0x40FFE2CEu : 0xA6FFE2CEu, 0x1AFFE2CE, 0x00FFE2CE));
-            MicIcon(g, new RectangleF(48f, cy - 15f, 28f, 28f), Color.FromArgb(micOk ? 255 : 150, 255, 246, 238), micMuted);
-        }
-
-        // Mic status line, volume number and the two 16-cell level rows (broadcast-desk coordinates).
-        static void PaintReadout(Graphics g, ApiAudioState audio, int? volume, bool outMuted, Color ink, Color quiet, float titleWidth) {
-            bool micOk = audio != null && audio.MicAvailable;
-            bool micMuted = micOk && audio.MicMuted == true;
-            string title = !micOk ? PluginText.T("麦克风不可用") : micMuted ? PluginText.T("麦克风已静音") : PluginText.T("麦克风开启");
-            var titleRect = new RectangleF(120, 18, titleWidth, 20);
-            if (titleWidth >= 124f) CompanionPaint.Text(g, title, CompanionPaint.TextFont, 11f, true, ink, titleRect, StringAlignment.Near);
-            else CompanionPaint.FitText(g, title, CompanionPaint.TextFont, 11f, 8.5f, true, ink, titleRect, StringAlignment.Near);
-            CompanionPaint.Text(g, volume.HasValue ? volume.Value.ToString(CultureInfo.InvariantCulture) : "--", CompanionPaint.DisplayFont, 18f, false, outMuted ? quiet : ink, new RectangleF(118, 38, 44, 23), StringAlignment.Near);
-
-            // Both rows show the set volume; this is a level display, not a signal meter.
-            int lit = outMuted || !volume.HasValue ? 0 : (int)Math.Round(volume.Value / 100f * 16f);
-            for (int row = 0; row < 2; row++) {
-                for (int i = 0; i < 16; i++) {
-                    uint cell = i >= lit ? 0x1CFFFFFFu : i < 9 ? 0xFFE8E3D5u : i < 13 ? 0xFFDFBF80u : 0xFFE0503Cu;
-                    CompanionPaint.FillRound(g, new RectangleF(164.4f + i * 5f, 44.4f + row * 5.8f, 4f, 4.4f), 0.9f, CompanionMaterial.C(cell));
-                }
-            }
-        }
-
-        // The latching speaker key (broadcast-desk coordinates, well at 250, 20, 34 x 34).
-        static void PaintSpeakerKey(Graphics g, ApiAudioState audio, bool speakerDown, bool n, Color ink) {
-            bool outOk = audio != null && audio.Available;
-            bool outMuted = outOk && audio.OutputMuted == true;
-            var cap = new RectangleF(252.6f, 22f + (speakerDown ? 2f : outMuted ? 1.4f : 0f), 28.8f, 28.8f);
-            if (!speakerDown) for (int k = 3; k >= 1; k--) CompanionPaint.FillRound(g, new RectangleF(cap.X - k * 0.4f, cap.Y + k * 0.9f, cap.Width + k * 0.8f, cap.Height), 7.5f, CompanionMaterial.C(n ? 0x40000000u : 0x1F1A1E24u));
-            using (var key = CompanionMaterial.Round(cap, 7f)) {
-                CompanionMaterial.FillStops(g, key, 90f, CompanionMaterial.P(0f, 0.08f, 1f), outMuted ? CompanionMaterial.Cs(0xFFEE6A4A, 0xFFD0452A, 0xFFB5371D)
-                    : n ? CompanionMaterial.Cs(0xFF5A5D64, 0xFF44474D, 0xFF2C2E33) : CompanionMaterial.Cs(0xFFFFFFFF, 0xFFF6F7F8, 0xFFD8DBDF));
-                CompanionMaterial.Stroke(g, key, 0x66000000, 0.7f);
-            }
-            SpeakerIcon(g, new RectangleF(cap.X + 5.4f, cap.Y + 5.4f, 18f, 18f), Color.FromArgb(outOk ? 255 : 110, outMuted ? CompanionMaterial.C(0xFFFFF9F4) : ink), outMuted);
-        }
-
-        // Lit travel from the slot's left end to the saddle, then the milled saddle on the track line.
-        static void PaintFader(Graphics g, RectangleF fader, float slotLeft, float trackY, int volume, bool outMuted, bool held, bool n) {
-            float vx = FaderX(fader, volume);
-            using (var fill = CompanionMaterial.Round(new RectangleF(slotLeft, trackY - 1.8f, Math.Max(4f, vx - slotLeft), 3.6f), 1.8f)) {
-                CompanionMaterial.FillStops(g, fill, 0f, CompanionMaterial.P(0f, 0.75f, 1f), outMuted ? CompanionMaterial.Cs(0xFF6A6D74, 0xFF7A7D84, 0xFF7A7D84)
-                    : n ? CompanionMaterial.Cs(0xFFB6945A, 0xFFE4C88E, 0xFFF5E9CE) : CompanionMaterial.Cs(0xFFB5371D, 0xFFD64527, 0xFFEE6A4A));
-            }
-            PaintSaddle(g, vx, trackY, n, outMuted, held);
-        }
-
-        // Canonical broadcast-desk groups that the v2.3 shell cavities receive.
-        static readonly RectangleF MicGroup = new RectangleF(24f, 23f, 76f, 76f);
-        static readonly RectangleF ReadoutGroup = new RectangleF(116f, 15f, 132f, 44f);
-        static readonly RectangleF SpeakerGroup = new RectangleF(250f, 20f, 34f, 34f);
-
-        // v2.3 P6: the live controls are laid into the shell's five cavities (dark glass in every material).
-        static void PaintShellDesk(Graphics g, ConsoleLayout layout, CompanionViewState state, int? previewVolume, ConsoleRegion pressed, bool switchOffered, bool switchEnabled, PluginAppearance look) {
-            ApiAudioState audio = state.Audio;
-            bool n = look.Dark;
-            Color lcdInk = look.HighContrast ? Color.White : CompanionMaterial.C(0xFFECE8DEu);
-            Color lcdQuiet = look.HighContrast ? Color.White : CompanionMaterial.C(0xFF8E9097u);
-            Color capInk = look.HighContrast ? CompanionPaint.Ink(look) : CompanionMaterial.C(n ? 0xFFECE8DEu : 0xFF24282Eu);
+        // Every cavity is filled in every state: an unavailable control is dimmed, never left as a hole.
+        static void PaintDesk(Graphics g, ConsoleLayout layout, ApiAudioState audio, int? previewVolume, ConsoleRegion pressed, bool audioDenied, bool switchEnabled, ConsoleMaterial m, PluginAppearance look) {
             bool outMuted = audio != null && audio.Available && audio.OutputMuted == true;
             int? volume = DisplayVolume(audio, previewVolume);
-            RectangleF circle = layout.Bounds(ConsoleRegion.MicMute);
-            ShellCatalog.PaintMapped(g, MicGroup, RectangleF.Inflate(circle, -circle.Width * 0.03f, -circle.Height * 0.03f), false, delegate(Graphics mg) { PaintMicDome(mg, audio, pressed); });
-            RectangleF display = layout.Shell.Cavity(ShellCatalog.ConsoleDisplay, layout.ShellRect);
-            ShellCatalog.PaintMapped(g, ReadoutGroup, RectangleF.Inflate(display, -3f, -2f), false, delegate(Graphics mg) { PaintReadout(mg, audio, volume, outMuted, lcdInk, lcdQuiet, 124f); });
-            ShellCatalog.PaintMapped(g, SpeakerGroup, layout.Bounds(ConsoleRegion.OutputMute), false, delegate(Graphics mg) { PaintSpeakerKey(mg, audio, pressed == ConsoleRegion.OutputMute, n, capInk); });
-            if (switchOffered) PaintOutputSwitch(g, layout.Bounds(ConsoleRegion.OutputSwitch), state.Snapshot, switchEnabled, pressed == ConsoleRegion.OutputSwitch, look, true);
-            if (!volume.HasValue) return;
-            RectangleF slot = layout.Shell.Cavity(ShellCatalog.ConsoleSlot, layout.ShellRect);
-            PaintFader(g, layout.Bounds(ConsoleRegion.Fader), slot.X + 2f, slot.Y + slot.Height / 2f, volume.Value, outMuted, pressed == ConsoleRegion.Fader, n);
-        }
-
-        // P6 Mode 2 output switch: active output glyph plus its name (and the headset battery when known).
-        static void PaintOutputSwitch(Graphics g, RectangleF r, ApiSnapshot snapshot, bool enabled, bool down, PluginAppearance look, bool inCavity) {
-            if (r.Width < 8f || r.Height < 8f || snapshot == null || snapshot.Audio == null) return;
-            bool n = look.Dark;
-            ApiAudioState audio = snapshot.Audio;
-            RectangleF cap = inCavity ? RectangleF.Inflate(r, -r.Width * 0.1f, -r.Height * 0.1f) : r;
-            if (down) cap.Offset(0f, 1.2f);
-            float radius = inCavity ? Math.Min(cap.Width, cap.Height) * 0.2f : cap.Height / 2f;
-            if (!down) CompanionPaint.FillRound(g, new RectangleF(cap.X - 0.4f, cap.Y + 1f, cap.Width + 0.8f, cap.Height), radius + 0.4f, CompanionMaterial.C(n ? 0x40000000u : 0x1F1A1E24u));
-            using (var path = CompanionMaterial.Round(cap, radius)) {
-                CompanionMaterial.FillStops(g, path, 90f, CompanionMaterial.P(0f, 0.08f, 1f), n ? CompanionMaterial.Cs(0xFF5A5D64, 0xFF44474D, 0xFF2C2E33) : CompanionMaterial.Cs(0xFFFFFFFF, 0xFFF6F7F8, 0xFFD8DBDF));
-                CompanionMaterial.Stroke(g, path, 0x66000000, 0.7f);
-                if (look.HighContrast) CompanionMaterial.Stroke(g, path, n ? 0xFFFFFFFFu : 0xFF000000u, 1.2f);
-            }
-            Color ink = look.HighContrast ? CompanionPaint.Ink(look) : CompanionMaterial.C(n ? 0xFFECE8DEu : 0xFF24282Eu);
-            if (!enabled) ink = Color.FromArgb(120, ink);
-            string icon = IsHeadsetActive(audio) ? "headset" : "speaker";
-            string caption = OutputSwitchCaption(snapshot);
-            RectangleF iconRect, textRect;
-            float textPx;
-            if (inCavity) {
-                float side = Math.Min(cap.Width * 0.52f, cap.Height * 0.48f);
-                iconRect = new RectangleF(cap.X + (cap.Width - side) / 2f, cap.Y + cap.Height * 0.1f, side, side);
-                textRect = new RectangleF(cap.X + 1f, iconRect.Bottom, cap.Width - 2f, Math.Max(6f, cap.Bottom - iconRect.Bottom - 1f));
-                textPx = Math.Max(6.5f, Math.Min(9f, cap.Height * 0.24f));
+            PaintOutputKey(g, layout, audio, switchEnabled, pressed == ConsoleRegion.OutputSwitch, m, look);
+            if (audioDenied) {
+                PaintDeniedPill(g, DeniedStripRect(layout), StringAlignment.Near, m.DarkFace);
             } else {
-                float side = cap.Height - 6f;
-                iconRect = new RectangleF(cap.X + 5f, cap.Y + 3f, side, side);
-                textRect = new RectangleF(iconRect.Right + 1f, cap.Y, cap.Right - iconRect.Right - 4f, cap.Height);
-                textPx = 8.5f;
+                bool alert;
+                string status = StatusText(audio, out alert);
+                Color ink = look.HighContrast ? (m.DarkFace ? Color.White : Color.Black) : alert ? m.StatusAlert : m.StatusInk;
+                RectangleF line = layout.StatusRect;
+                line.X -= 2f;
+                CompanionPaint.FitText(g, status, CompanionPaint.TextFont, 9f, 7f, true, ink, line, StringAlignment.Near);
             }
-            if (!VectorIconRegistry.Draw(g, icon, iconRect, ink, IconRenderMode.Duotone)) SpeakerIcon(g, iconRect, ink, false);
-            CompanionPaint.FitText(g, caption, CompanionPaint.TextFont, textPx, 5.5f, false, ink, textRect, StringAlignment.Center);
+            PaintDisplay(g, layout, volume, outMuted, m, look);
+            PaintMuteKeys(g, layout, audio, pressed, m, look);
+            PaintFader(g, layout, volume, outMuted, pressed == ConsoleRegion.Fader, m);
         }
 
-        // Milled fader cap with a concave grip: the hard break in the middle is the bottom of the saddle.
-        static void PaintSaddle(Graphics g, float x, float y, bool n, bool muted, bool held) {
-            var cap = new RectangleF(x - 10f, y - 14f, 20f, 28f);
-            for (int k = held ? 3 : 5; k >= 1; k--) CompanionPaint.FillRound(g, new RectangleF(cap.X - k * 0.5f, cap.Y + k * 1.1f, cap.Width + k, cap.Height), 3.5f + k * 0.4f, CompanionMaterial.C(n ? 0x33000000u : 0x1A1A1E24u));
-            using (var path = CompanionMaterial.Round(cap, 3.4f)) {
-                CompanionMaterial.FillStops(g, path, 0f, CompanionMaterial.P(0f, 0.18f, 0.48f, 0.52f, 0.82f, 1f), n
-                    ? CompanionMaterial.Cs(0xFFF4F3EE, 0xFFB8B8B2, 0xFF6B6C6E, 0xFF5E5F61, 0xFFD8D7D1, 0xFF8A8B87)
-                    : CompanionMaterial.Cs(0xFF5A5E65, 0xFF43474D, 0xFF24272B, 0xFF1D1F23, 0xFF565A61, 0xFF33363B));
-                CompanionMaterial.FillStops(g, path, 90f, CompanionMaterial.P(0f, 0.12f, 0.88f, 1f), CompanionMaterial.Cs(0x59FFFFFF, 0x00FFFFFF, 0x00000000, 0x59000000));
-                CompanionMaterial.Stroke(g, path, 0x8C000000, 0.8f);
+        // Volume digits and the 2 x 12 level cells. Both rows show the set volume; this is not a signal meter.
+        static void PaintDisplay(Graphics g, ConsoleLayout layout, int? volume, bool outMuted, ConsoleMaterial m, PluginAppearance look) {
+            RectangleF w = layout.Display;
+            float u = layout.Unit;
+            bool narrow = w.Width / u < 170f;
+            float digits = (narrow ? 48f : 54f) * u;
+            Color ink = look.HighContrast ? Color.White : outMuted || !volume.HasValue ? CompanionMaterial.C(0x8CA5ACB8) : m.Meter[0];
+            CompanionPaint.Text(g, volume.HasValue ? volume.Value.ToString(CultureInfo.InvariantCulture) : "--", CompanionPaint.DisplayFont, (narrow ? 26f : 29f) * u, false, ink, new RectangleF(w.X + 3f * u - 6f, w.Y, digits + 12f, w.Height), StringAlignment.Center);
+            const int cols = 12;
+            float gap = 3f * u, gridX = w.X + digits + 5f * u, gridW = w.Width - digits - 16f * u;
+            float cellW = (gridW - gap * (cols - 1)) / cols, cellH = Math.Min(12f * u, (w.Height - 24f * u) / 2f), rowGap = 6f * u;
+            float top = w.Y + (w.Height - cellH * 2f - rowGap) / 2f;
+            int lit = outMuted || !volume.HasValue ? 0 : (int)Math.Round(volume.Value / 100f * cols);
+            for (int row = 0; row < 2; row++) {
+                for (int i = 0; i < cols; i++) {
+                    Color cell = i >= lit ? CompanionMaterial.C(0x1CFFFFFF) : i < 7 ? m.Meter[0] : i < 10 ? m.Meter[1] : m.Meter[2];
+                    CompanionPaint.FillRound(g, new RectangleF(gridX + i * (cellW + gap), top + row * (cellH + rowGap), cellW, cellH), 0.9f, cell);
+                }
             }
-            using (var bevel = CompanionMaterial.Round(RectangleF.Inflate(cap, -0.8f, -0.8f), 2.7f)) CompanionMaterial.Stroke(g, bevel, n ? 0x7AFFFFFFu : 0x40FFFFFFu, 0.7f);
-            using (var line = new SolidBrush(CompanionMaterial.C(muted ? 0xFFDFC48Cu : n ? 0xFF141518u : 0xFFF2602Fu))) g.FillRectangle(line, x - 1f, y - 11f, 2f, 22f);
-            using (var light = new SolidBrush(CompanionMaterial.C(0x59FFFFFF))) g.FillRectangle(light, x + 1f, y - 11f, 0.6f, 22f);
+        }
+
+        // The round output-switch key: metal cap, channel ring, output glyph, its name and the two channel dots.
+        static void PaintOutputKey(Graphics g, ConsoleLayout layout, ApiAudioState audio, bool enabled, bool down, ConsoleMaterial m, PluginAppearance look) {
+            RectangleF well = layout.Circle;
+            float u = layout.Unit, r = Math.Min(well.Width, well.Height) / 2f, cx = well.X + well.Width / 2f, cy = well.Y + well.Height / 2f + (down ? 2.8f * u : 0f);
+            bool headset = IsHeadsetActive(audio), known = headset || IsSpeakerActive(audio);
+            float cap = r - 3f * u;
+            if (!down) for (int k = 4; k >= 1; k--) using (var shadow = CompanionMaterial.Ellipse(cx, cy + k * 0.55f, cap + k * 0.2f, cap + k * 0.2f)) CompanionMaterial.Fill(g, shadow, 0x2E000000);
+            using (var face = CompanionMaterial.Ellipse(cx, cy, cap, cap)) {
+                using (var brush = new PathGradientBrush(face)) {
+                    brush.CenterPoint = new PointF(cx - r * 0.24f, cy - r * 0.28f);
+                    brush.CenterColor = look.HighContrast ? Color.Black : m.Key0;
+                    brush.SurroundColors = new[] { look.HighContrast ? Color.Black : m.Key1 };
+                    g.FillPath(brush, face);
+                }
+            }
+            CompanionMaterial.EdgeRing(g, new RectangleF(cx - cap, cy - cap, cap * 2f, cap * 2f), cap, 70f, 0.9f, CompanionMaterial.P(0f, 0.5f, 1f),
+                look.HighContrast ? new[] { Color.White, Color.White, Color.White } : new[] { Color.FromArgb(Math.Min(255, m.Rim.A * 2), m.Rim), m.Rim, Color.FromArgb(m.Rim.A / 2, m.Rim) });
+
+            // An unavailable switch stays fully drawn and only loses a little contrast.
+            float ringFade = !known ? 0.45f : enabled ? 1f : 0.7f, inkFade = enabled ? 1f : 0.82f;
+            Color ring = headset ? m.HeadsetRing : m.SpeakerRing, glyph = headset ? m.HeadsetIcon : m.SpeakerIcon, ink = headset ? m.HeadsetInk : m.SpeakerIcon;
+            if (look.HighContrast) ring = glyph = ink = Color.White;
+            float ringR = r - 8.5f * u;
+            var orbit = new RectangleF(cx - ringR, cy - ringR, ringR * 2f, ringR * 2f);
+            using (var pen = new Pen(Fade(ring, 0.22f * ringFade), Math.Max(2.4f, r * 0.09f))) g.DrawEllipse(pen, orbit);
+            using (var pen = new Pen(Fade(ring, 0.96f * ringFade), Math.Max(1.1f, r * 0.036f))) g.DrawEllipse(pen, orbit);
+
+            // The small free key gives its name more room than the studio's proportions do.
+            bool small = r < 30f;
+            float side = r * (small ? 0.62f : 0.68f), glyphY = cy - r * (small ? 0.23f : 0.19f);
+            if (headset) HeadphoneGlyph(g, cx, glyphY, side, Fade(glyph, inkFade));
+            else DeskSpeakerGlyph(g, cx, glyphY, side, Fade(glyph, inkFade));
+            float px = r * (small ? 0.29f : 0.25f), textY = cy + r * 0.33f;
+            CompanionPaint.FitText(g, ActiveOutputLabel(audio), CompanionPaint.TextFont, px, 5.5f, true, Fade(ink, inkFade), new RectangleF(cx - r * 0.72f, textY - px, r * 1.44f, px * 2f), StringAlignment.Center);
+
+            float dot = Math.Max(1.35f, r * 0.048f), spread = dot * 1.7f, dotY = cy + r * 0.62f;
+            for (int i = 0; i < 2; i++) {
+                bool on = known && (i == 0) == headset;
+                float d = on ? dot : dot * 0.82f;
+                using (var light = CompanionMaterial.Ellipse(cx + (i == 0 ? -spread : spread), dotY, d, d)) CompanionMaterial.Fill(g, light, on ? Fade(ring, inkFade) : look.HighContrast ? Color.Gray : m.DotIdle);
+            }
+        }
+
+        static Color Fade(Color color, float k) { return Color.FromArgb((int)Math.Round(color.A * k), color); }
+
+        // Over-ear monitoring headphones.
+        static void HeadphoneGlyph(Graphics g, float cx, float cy, float s, Color color) {
+            using (var band = new Pen(color, s * 0.095f) { StartCap = LineCap.Round, EndCap = LineCap.Round })
+                g.DrawArc(band, cx - s * 0.36f, cy + s * 0.05f - s * 0.36f, s * 0.72f, s * 0.72f, 185.4f, 169.2f);
+            using (var cushion = new Pen(Fade(color, 0.42f), s * 0.038f) { StartCap = LineCap.Round, EndCap = LineCap.Round })
+                g.DrawArc(cushion, cx - s * 0.295f, cy + s * 0.06f - s * 0.295f, s * 0.59f, s * 0.59f, 207f, 126f);
+            float w = s * 0.175f, h = s * 0.35f;
+            CompanionPaint.FillRound(g, new RectangleF(cx - s * 0.36f - w * 0.52f, cy + s * 0.02f, w, h), w * 0.48f, color);
+            CompanionPaint.FillRound(g, new RectangleF(cx + s * 0.36f - w * 0.48f, cy + s * 0.02f, w, h), w * 0.48f, color);
+        }
+
+        // A bookshelf speaker, so the output glyph is never mistaken for the horn on the mute key.
+        static void DeskSpeakerGlyph(Graphics g, float cx, float cy, float s, Color color) {
+            CompanionPaint.StrokeRound(g, new RectangleF(cx - s * 0.30f, cy - s * 0.42f, s * 0.60f, s * 0.84f), s * 0.11f, color, Math.Max(1f, s * 0.072f));
+            using (var tweeter = CompanionMaterial.Ellipse(cx, cy - s * 0.20f, s * 0.078f, s * 0.078f)) CompanionMaterial.Fill(g, tweeter, color);
+            using (var pen = new Pen(color, Math.Max(0.9f, s * 0.062f))) g.DrawEllipse(pen, cx - s * 0.18f, cy + s * 0.15f - s * 0.18f, s * 0.36f, s * 0.36f);
+            using (var dust = CompanionMaterial.Ellipse(cx, cy + s * 0.15f, s * 0.062f, s * 0.062f)) CompanionMaterial.Fill(g, dust, color);
+        }
+
+        static void PaintMuteKeys(Graphics g, ConsoleLayout layout, ApiAudioState audio, ConsoleRegion pressed, ConsoleMaterial m, PluginAppearance look) {
+            bool outOk = audio != null && audio.Available, micOk = audio != null && audio.MicAvailable;
+            PaintMuteKey(g, layout, layout.Speaker, false, outOk, outOk && audio.OutputMuted == true, pressed == ConsoleRegion.OutputMute, m, look);
+            PaintMuteKey(g, layout, layout.Mic, true, micOk, micOk && audio.MicMuted == true, pressed == ConsoleRegion.MicMute, m, look);
+        }
+
+        // One latching key. Muted keys stay part-way down, so the state reads without colour. Only the free keys carry a name.
+        static void PaintMuteKey(Graphics g, ConsoleLayout layout, RectangleF well, bool mic, bool available, bool muted, bool down, ConsoleMaterial m, PluginAppearance look) {
+            float u = layout.Unit;
+            bool named = !layout.Wide;
+            float pad = (named ? 6f : 4f) * u, travel = (named ? (down ? 4f : muted ? 2.5f : 0f) : (down ? 2.5f : muted ? 1.6f : 0f)) * u;
+            var cap = new RectangleF(well.X + pad, well.Y + 4f * u + travel, well.Width - pad * 2f, well.Height - (named ? 12f : 10f) * u);
+            float radius = named ? 6.5f : Math.Max(2.5f, well.Width * 0.1f);
+            if (!down) for (int k = 3; k >= 1; k--) CompanionPaint.FillRound(g, new RectangleF(cap.X - k * 0.2f, cap.Y + k * (muted ? 0.3f : 0.6f), cap.Width + k * 0.4f, cap.Height), radius, CompanionMaterial.C(m.DarkFace || layout.Wide ? 0x38000000u : 0x1A141E2Cu));
+            using (var path = CompanionMaterial.Round(cap, radius)) {
+                Color top = muted ? CompanionMaterial.C(0xFFDF5F44) : m.Idle0, bottom = muted ? CompanionMaterial.C(0xFFAE341D) : m.Idle1;
+                CompanionMaterial.FillStops(g, path, 90f, CompanionMaterial.P(0f, 1f), new[] { top, bottom });
+                using (var pen = new Pen(look.HighContrast ? m.IdleInk : muted ? CompanionMaterial.C(0x61FFD6C4) : m.IdleStroke, look.HighContrast ? 1.2f : 0.7f)) g.DrawPath(pen, path);
+            }
+            Color ink = muted ? CompanionMaterial.C(0xFFFFF7F2) : m.IdleInk;
+            if (!available) ink = Color.FromArgb(120, ink);
+            float cx = cap.X + cap.Width / 2f, ledW = named ? 14f : cap.Width * 0.38f, ledY = cap.Y + (named ? 4f : 6f * u);
+            CompanionPaint.FillRound(g, new RectangleF(cx - ledW / 2f, ledY, ledW, 1.7f), 0.85f, !available ? CompanionMaterial.C(0x80808890) : muted ? m.LedMuted : m.LedIdle);
+            float side = named ? 15f : Math.Min(cap.Width, cap.Height) * 0.54f, iconY = named ? cap.Y + 18.5f : cap.Y + cap.Height * 0.57f;
+            var icon = new RectangleF(cx - side / 2f, iconY - side / 2f, side, side);
+            if (mic) MicIcon(g, icon, ink, muted); else SpeakerIcon(g, icon, ink, muted);
+            if (named) CompanionPaint.FitText(g, mic ? PluginText.T("麦克风") : PluginText.T("系统声音"), CompanionPaint.TextFont, 9.5f, 7f, true, ink, new RectangleF(cap.X, cap.Bottom - 16f, cap.Width, 14f), StringAlignment.Center);
+        }
+
+        // Lit travel from the slot's left end to the milled saddle. Without a reading the saddle rests unlit at the left stop.
+        static void PaintFader(Graphics g, ConsoleLayout layout, int? volume, bool outMuted, bool held, ConsoleMaterial m) {
+            RectangleF slot = layout.Slot;
+            float u = layout.Unit, x = FaderX(layout.Bounds(ConsoleRegion.Fader), volume ?? 0), y = slot.Y + slot.Height / 2f;
+            bool dim = outMuted || !volume.HasValue;
+            if (volume.HasValue && volume.Value > 0) {
+                float h = Math.Max(2f, slot.Height - 3f * u);
+                using (var fill = CompanionMaterial.Round(new RectangleF(slot.X + 2f * u, y - h / 2f, Math.Max(h, x - slot.X - 2f * u), h), h / 2f)) {
+                    if (outMuted) CompanionMaterial.Fill(g, fill, 0xFF6A717B);
+                    else CompanionMaterial.FillStops(g, fill, 0f, CompanionMaterial.P(0f, 0.55f, 1f), m.FillStops);
+                }
+            }
+            var cap = new RectangleF(x - 14f * u, y - layout.CapHeight / 2f, 28f * u, layout.CapHeight);
+            for (int k = held ? 2 : 4; k >= 1; k--) CompanionPaint.FillRound(g, new RectangleF(cap.X - k * 0.3f, cap.Y + k * 0.7f, cap.Width + k * 0.6f, cap.Height), 2.7f + k * 0.3f, CompanionMaterial.C(0x2E000000));
+            using (var path = CompanionMaterial.Round(cap, 2.7f)) {
+                CompanionMaterial.FillStops(g, path, 0f, CompanionMaterial.P(0f, 0.18f, 0.48f, 0.52f, 0.82f, 1f), m.CapStops);
+                CompanionMaterial.FillStops(g, path, 90f, CompanionMaterial.P(0f, 0.14f, 0.86f, 1f), CompanionMaterial.Cs(0x47FFFFFF, 0x00FFFFFF, 0x00000000, 0x4D000000));
+                using (var pen = new Pen(m.CapStroke, 0.7f)) g.DrawPath(pen, path);
+            }
+            using (var line = new SolidBrush(dim ? CompanionMaterial.C(0xFFA8B0BA) : m.SaddleAccent)) g.FillRectangle(line, x - 0.75f, cap.Y + 2.4f, 1.5f, cap.Height - 4.8f);
+            using (var light = new SolidBrush(CompanionMaterial.C(0x6BFFFFFF))) g.FillRectangle(light, x + 0.75f, cap.Y + 2.4f, 0.5f, cap.Height - 4.8f);
         }
 
         static void MicIcon(Graphics g, RectangleF r, Color color, bool slashed) {
@@ -1488,13 +1557,14 @@ namespace MyFinderSkinWidget {
 
     internal static class PixelCompanionRenderer {
         internal const int Grid = 16;
-        internal static readonly Size LogicalSize = new Size(128, 168);
+        internal static readonly Size LogicalSize = new Size(136, 148);
 
         internal static readonly string[] Slime = {
             "................", "................", "................", "......oooo......",
             "....oobbbboo....", "...obhhbbbbbo...", "..obhhbbbbbbbo..", "..obbbbbbbbbbo..",
             ".obbbbbbbbbbbbo.", ".obbbbbbbbbbbbo.", ".obbbbbbbbbbbbo.", ".obbbbbbbbbbbbo.",
             ".oobbbbbbbbbboo.", "..oooooooooooo..", "................", "................" };
+        const int SlimeFeet = 14;
         internal static readonly string[] Cat = {
             "................", "..oo........oo..", "..opo......opo..", "..occcooooccco..",
             "..occcsccsccco..", "..occcccccccco..", "..occcccccccco..", "..occcccccccco..",
@@ -1526,16 +1596,18 @@ namespace MyFinderSkinWidget {
             return Math.Max(1, (int)Math.Floor(80f * dpiScale / Grid));
         }
 
-        internal static void Paint(Graphics g, SizeF size, CompanionViewState state, int variantRank, int character) { Paint(g, size, state, variantRank, character, PluginAppearance.Night, null); }
-
-        internal static void Paint(Graphics g, SizeF size, CompanionViewState state, int variantRank, int character, PluginAppearance look, ChassisCache cache = null) {
-            Paint(g, size, state, variantRank, character, look, cache, 0, false);
-        }
+        internal static void Paint(Graphics g, SizeF size, CompanionViewState state, int tierRank, int character) { Paint(g, size, state, tierRank, character, PluginAppearance.Night, null, 0, false); }
 
         // v2.3 P7 baked voxel sheets: 6 states (columns) x 4 frames (rows) of 64 x 64.
         internal const int SheetCell = 64;
         internal const int SheetStates = 6;
         internal const int SheetFrames = 4;
+        // First empty sheet row below each resting pet, so every pet stands on the same ground line.
+        internal static readonly int[] SheetFeet = { 57, 58, 46, 59, 58, 58 };
+        // Ground line and status pill (logical pixels). The pill ends above the trial watermark.
+        internal const float GroundY = 97f;
+        internal static readonly RectangleF Pill = new RectangleF(10f, 104f, 116f, 22f);
+        const float SheetSize = 96f;
 
         // The character's sheet from assets/ui-v2, or null (vector sprites are drawn instead).
         internal static Image Sheet(int character) {
@@ -1556,250 +1628,112 @@ namespace MyFinderSkinWidget {
             }
         }
 
-        // Whole-number zoom of a 64 px cell, so every voxel stays a crisp square block.
-        internal static int SheetZoom(float dpiScale) {
-            return Math.Max(1, (int)Math.Floor(dpiScale + 0.5f));
+        // Device side of a 64 px cell: 96 logical pixels, or the nearest whole-number zoom when that is within an eighth.
+        internal static int SheetSide(float dpiScale) {
+            float target = SheetSize * dpiScale;
+            int whole = Math.Max(1, (int)Math.Round(target / SheetCell)) * SheetCell;
+            return Math.Abs(whole - target) <= target / 8f ? whole : Math.Max(1, (int)Math.Round(target));
         }
 
-        // Draws one sheet cell on whole device pixels with nearest-neighbour sampling. Returns the device rectangle.
-        internal static Rectangle BlitSheet(Graphics g, Image sheet, int column, int frame, float centerY) {
-            float dpi;
-            using (Matrix m = g.Transform) dpi = m.Elements[0];
-            int zoom = SheetZoom(dpi), side = SheetCell * zoom;
-            int x = (int)Math.Round((LogicalSize.Width * dpi - side) / 2f), y = (int)Math.Round(centerY * dpi - side / 2f);
-            var target = new Rectangle(x, y, side, side);
+        // Draws one sheet cell on whole device pixels with nearest-neighbour sampling, feet on the ground line. Returns the device rectangle.
+        internal static Rectangle BlitSheet(Graphics g, Image sheet, int character, int column, int frame) {
+            float dpi = DeviceScale(g);
+            int side = SheetSide(dpi), feet = SheetFeet[Math.Max(0, Math.Min(SheetFeet.Length - 1, character))];
+            var target = new Rectangle((int)Math.Round((LogicalSize.Width * dpi - side) / 2f), (int)Math.Round(GroundY * dpi - feet * side / (float)SheetCell), side, side);
             int col = Math.Max(0, Math.Min(SheetStates - 1, column)), row = Math.Max(0, Math.Min(SheetFrames - 1, frame));
+            BlitCrisp(g, sheet, target, new Rectangle(col * SheetCell, row * SheetCell, SheetCell, SheetCell));
+            return target;
+        }
+
+        static float DeviceScale(Graphics g) {
+            using (Matrix m = g.Transform) return m.Elements[0];
+        }
+
+        static void BlitCrisp(Graphics g, Image image, Rectangle target, Rectangle source) {
             var saved = g.Save();
             try {
                 g.ResetTransform();
                 g.SmoothingMode = SmoothingMode.None;
                 g.InterpolationMode = InterpolationMode.NearestNeighbor;
                 g.PixelOffsetMode = PixelOffsetMode.Half;
-                g.DrawImage(sheet, target, col * SheetCell, row * SheetCell, SheetCell, SheetCell, GraphicsUnit.Pixel);
+                g.DrawImage(image, target, source, GraphicsUnit.Pixel);
             } finally {
                 g.Restore(saved);
             }
-            return target;
         }
 
-        // Housings end at y = 143, above the trial watermark. Glass and light always sit under the sprite, never over it.
+        // v2.3 P7 V5: a free-standing pet, its ground shadow and one status pill. There is no housing at any tier.
         // frame/reacting only matter while an event-driven animation runs; at rest frame 0 of the mood column is shown.
-        internal static void Paint(Graphics g, SizeF size, CompanionViewState state, int variantRank, int character, PluginAppearance look, ChassisCache cache, int frame, bool reacting) {
+        internal static void Paint(Graphics g, SizeF size, CompanionViewState state, int tierRank, int character, PluginAppearance look, ChassisCache cache, int frame, bool reacting) {
             CompanionPaint.Prepare(g);
             PixelMood mood = ResolveMood(state);
             var dev = state.Connected ? state.Primary : null;
             int percent = dev != null && dev.Percent.HasValue ? Math.Max(0, Math.Min(100, dev.Percent.Value)) : 0;
-            bool n = look.Dark, charging = mood == PixelMood.Charging;
             string text = MoodText(mood) + (dev != null && dev.Percent.HasValue ? " " + CompanionPaint.PercentText(dev) : "");
-            ChassisCache.Draw(g, size, cache, "pixel", variantRank, look, null, delegate(Graphics cg, SizeF cs) {
+            bool badge = tierRank >= 1 && UiV2Assets.Has(ShellCatalog.BadgeStem(tierRank));
+            ChassisCache.Draw(g, size, cache, "pixel", tierRank, look, badge ? "badge" : "", delegate(Graphics cg, SizeF cs) {
                 CompanionPaint.Prepare(cg);
-                if (variantRank >= 3) PaintTerrarium(cg, look);
-                else if (variantRank == 1) PaintHandheld(cg, look);
-                else PaintKeycapStand(cg, look);
+                PaintGround(cg, tierRank, look);
+                PaintPill(cg, tierRank, look);
             });
             Image sheet = Sheet(character);
-            int column = SheetColumn(mood, reacting);
-            using (Bitmap sprite = sheet == null ? BuildSprite(variantRank, character, mood, percent, look) : null) {
-                if (variantRank == 1) {
-                    if (sheet != null) PaintLcdSheet(g, sheet, column, frame, charging);
-                    else PaintLcd(g, sprite, charging);
-                    CompanionMaterial.Jewel(g, 16.5f, 46f, 1.9f, charging ? CompanionPaint.LevelGood : CompanionMaterial.C(0xFFFF3B30), mood != PixelMood.Asleep);
-                    CompanionPaint.FitText(g, text, CompanionPaint.TextFont, 10f, 8f, true, MoodInk(mood, look, n ? 0xFFE4E5EAu : 0xFF33353Fu), new RectangleF(8, 102.5f, 112, 16), StringAlignment.Center);
-                } else if (variantRank >= 3) {
-                    if (charging) CompanionMaterial.Haze(g, 64, 58, 48, 42, CompanionMaterial.C(n ? 0x96FFD65Cu : 0xB4FFE08Au));
-                    if (sheet != null) BlitSheet(g, sheet, column, frame, 58f);
-                    else BlitSprite(g, sprite, 58f, 1f, 0);
-                    CompanionPaint.StatusJewel(g, 21.5f, 125.5f, 2.2f, dev);
-                    CompanionPaint.FitText(g, text, CompanionPaint.TextFont, 10.5f, 8f, true, MoodInk(mood, look, n ? 0xFFF5DDA8u : 0xFF2B2E33u), new RectangleF(26, 115, 88, 21), StringAlignment.Center);
-                } else {
-                    if (charging) CompanionMaterial.Haze(g, 64, 66, 54, 46, CompanionMaterial.C(n ? 0x82FFFFFFu : 0x6E45C48Au));
-                    if (sheet != null) BlitSheet(g, sheet, column, frame, 69f);
-                    else BlitSprite(g, sprite, 69f, 1f, 0);
-                    CompanionPaint.StatusJewel(g, 20f, 130.5f, 2.2f, dev);
-                    CompanionPaint.FitText(g, text, CompanionPaint.TextFont, 10.5f, 8f, true, MoodInk(mood, look, n ? 0xFFECEEF2u : 0xFF2A2E35u), new RectangleF(24, 120.5f, 94, 20), StringAlignment.Center);
-                }
+            if (sheet != null) {
+                BlitSheet(g, sheet, character, SheetColumn(mood, reacting), frame);
+            } else {
+                using (Bitmap sprite = BuildSprite(tierRank, character, mood, percent, look)) BlitSprite(g, sprite, tierRank >= 3 ? Grid : SlimeFeet);
             }
+
+            // The founder pill is obsidian by day as well, so its text always follows the night palette.
+            bool darkPill = look.Dark || (tierRank >= 3 && !look.HighContrast);
+            float left = Pill.X + (badge ? 21f : 8f), right = Pill.Right - 8f;
+            Color ink = CompanionMaterial.C(tierRank >= 3 ? 0xFFF7E3B4u : darkPill ? 0xFFF8FAFCu : 0xFF141C28u);
+            if (mood == PixelMood.Sleepy) ink = CompanionMaterial.C(darkPill ? 0xFFFFA094u : 0xFFA3231Bu);
+            if (look.HighContrast) ink = CompanionPaint.Ink(look);
+            CompanionPaint.FitText(g, text, CompanionPaint.TextFont, 10.5f, 7.5f, true, ink, new RectangleF(left - 2f, Pill.Y + 1f, right - left + 4f, 15f), StringAlignment.Center);
+            var track = new RectangleF(left, Pill.Bottom - 5.4f, right - left, 2.4f);
+            CompanionPaint.FillRound(g, track, 1.2f, CompanionMaterial.C(darkPill ? 0x38FFFFFFu : 0x2E1E293Bu));
+            if (percent > 0) CompanionPaint.FillRound(g, new RectangleF(track.X, track.Y, Math.Max(track.Height, track.Width * percent / 100f), track.Height), 1.2f, look.HighContrast ? ink : CompanionPaint.LevelColor(dev));
         }
 
-        static void PaintLcdSheet(Graphics g, Image sheet, int column, int frame, bool charging) {
-            var saved = g.Save();
-            try {
-                g.SetClip(Lcd, CombineMode.Intersect);
-                if (charging) CompanionMaterial.Haze(g, 64, 54.5f, 46, 46, CompanionMaterial.C(0x96E0F880));
-                BlitSheet(g, sheet, column, frame, 54.5f);
-            } finally {
-                g.Restore(saved);
+        // Contact shadow under the feet, inside a wider glow in the tier's colour.
+        static void PaintGround(Graphics g, int tierRank, PluginAppearance look) {
+            bool n = look.Dark;
+            float cx = LogicalSize.Width / 2f;
+            uint glow = tierRank <= 0 ? (n ? 0x3894A3B8u : 0x24475569u)
+                : tierRank == 1 ? (n ? 0x7A53C8F0u : 0x6638A6D4u)
+                : tierRank == 2 ? (n ? 0x80E8A048u : 0x70D08A2Eu)
+                : (n ? 0x99F0C060u : 0x85D8A23Cu);
+            CompanionMaterial.Haze(g, cx, GroundY, 56f, 11f, CompanionMaterial.C(glow));
+            CompanionMaterial.Haze(g, cx, GroundY, 38f, 6.5f, CompanionMaterial.C(n ? 0xD9000000u : 0x8C0F172Au));
+        }
+
+        static void PaintPill(Graphics g, int tierRank, PluginAppearance look) {
+            bool n = look.Dark;
+            float radius = Pill.Height / 2f;
+            for (int k = 3; k >= 1; k--) CompanionPaint.FillRound(g, new RectangleF(Pill.X - k * 0.3f, Pill.Y + k * 0.5f, Pill.Width + k * 0.6f, Pill.Height), radius, CompanionMaterial.C(n ? 0x26000000u : 0x120F172Au));
+            Color[] fill = tierRank <= 0 ? (n ? CompanionMaterial.Cs(0xE8263044, 0xE8182030) : CompanionMaterial.Cs(0xF0FFFFFF, 0xF0EEF2F7))
+                : tierRank == 1 ? (n ? CompanionMaterial.Cs(0xF0223240, 0xF0121C26) : CompanionMaterial.Cs(0xF7FAFDFF, 0xF7DDE8F0))
+                : tierRank == 2 ? (n ? CompanionMaterial.Cs(0xF03A281A, 0xF01E140C) : CompanionMaterial.Cs(0xF7FFFAF0, 0xF7F0E0C6))
+                : (n ? CompanionMaterial.Cs(0xF52A2722, 0xF50C0B0A) : CompanionMaterial.Cs(0xFA35312A, 0xFA181613));
+            Color[] rim = tierRank <= 0 ? (n ? CompanionMaterial.Cs(0x66E2E8F0, 0x33E2E8F0, 0x4DE2E8F0) : CompanionMaterial.Cs(0x331E293B, 0x331E293B, 0x4D1E293B))
+                : tierRank == 1 ? (n ? CompanionMaterial.Cs(0xFFE6F6FF, 0xFF7FA8BE, 0xFFC4E4F4) : CompanionMaterial.Cs(0xFFA9C8D8, 0xFF6E96AC, 0xFF8FB4C8))
+                : tierRank == 2 ? (n ? CompanionMaterial.Cs(0xFFF2D7A0, 0xFF9A6A38, 0xFFD9AE6A) : CompanionMaterial.Cs(0xFFC9995A, 0xFF7A4E28, 0xFFB07C3E))
+                : CompanionMaterial.Cs(0xFFFFEDB8, 0xFFC8A04C, 0xFFF5DC9C);
+            if (look.HighContrast) {
+                fill = n ? new[] { Color.Black, Color.Black } : new[] { Color.White, Color.White };
+                rim = n ? new[] { Color.White, Color.White, Color.White } : new[] { Color.Black, Color.Black, Color.Black };
             }
+            using (var path = CompanionMaterial.Round(Pill, radius)) CompanionMaterial.FillStops(g, path, 90f, CompanionMaterial.P(0f, 1f), fill);
+            CompanionMaterial.EdgeRing(g, Pill, radius, 24f, look.HighContrast ? 1.6f : 1f, CompanionMaterial.P(0f, 0.5f, 1f), rim);
+            ShellCatalog.DrawBadge(g, tierRank, Pill, 4f, true, 14f);
         }
 
-        static Color MoodInk(PixelMood mood, PluginAppearance look, uint normal) {
-            if (mood == PixelMood.Sleepy) return CompanionMaterial.C(look.Dark ? 0xFFFFA094u : 0xFFA3231Bu);
-            return look.HighContrast ? CompanionPaint.Ink(look) : CompanionMaterial.C(normal);
-        }
-
-        // Draws the sprite on whole device pixels. Returns its left, top, cell size and side.
-        static Rectangle BlitSprite(Graphics g, Bitmap sprite, float centerY, float alpha, int offset) {
-            float dpi;
-            using (Matrix m = g.Transform) dpi = m.Elements[0];
+        // Draws a 16 x 16 fallback sprite on whole device pixels; feet is its first empty row below the body.
+        static void BlitSprite(Graphics g, Bitmap sprite, int feet) {
+            float dpi = DeviceScale(g);
             int zoom = IntegerScale(dpi), side = Grid * zoom;
-            int x = (int)Math.Round((LogicalSize.Width * dpi - side) / 2f), y = (int)Math.Round(centerY * dpi - side / 2f);
-            var target = new Rectangle(x + offset, y + offset, side, side);
-            var saved = g.Save();
-            try {
-                g.ResetTransform();
-                g.SmoothingMode = SmoothingMode.None;
-                g.InterpolationMode = InterpolationMode.NearestNeighbor;
-                g.PixelOffsetMode = PixelOffsetMode.Half;
-                if (alpha >= 1f) {
-                    g.DrawImage(sprite, target, 0, 0, Grid, Grid, GraphicsUnit.Pixel);
-                } else {
-                    using (var ghost = new ImageAttributes()) {
-                        ghost.SetColorMatrix(new ColorMatrix(new[] { new float[] { 0, 0, 0, 0, 0 }, new float[] { 0, 0, 0, 0, 0 }, new float[] { 0, 0, 0, 0, 0 }, new float[] { 0, 0, 0, alpha, 0 }, new float[] { 0.06f, 0.22f, 0.06f, 0, 1 } }));
-                        g.DrawImage(sprite, target, 0, 0, Grid, Grid, GraphicsUnit.Pixel, ghost);
-                    }
-                }
-            } finally {
-                g.Restore(saved);
-            }
-            return new Rectangle(x, y, zoom, side);
+            BlitCrisp(g, sprite, new Rectangle((int)Math.Round((LogicalSize.Width * dpi - side) / 2f), (int)Math.Round(GroundY * dpi) - feet * zoom, side, side), new Rectangle(0, 0, Grid, Grid));
         }
-
-        // Frosted keycap with a dished top that the slime rests in.
-        static void PaintKeycapStand(Graphics g, PluginAppearance look) {
-            bool n = look.Dark;
-            var cap = new RectangleF(7, 88, 114, 55);
-            using (var path = CompanionMaterial.Round(cap, 14f)) {
-                CompanionMaterial.DropShadow(g, path, 0, 2, 4, n ? 0x80000000u : 0x40221E18u);
-                CompanionMaterial.FillStops(g, path, 90f, CompanionMaterial.P(0f, 0.45f, 1f), n ? CompanionMaterial.Cs(0xF25A5F69, 0xF23A3E46, 0xF2262930) : CompanionMaterial.Cs(0xF7FFFFFF, 0xF7EEF1F4, 0xF7CDD3DA));
-                CompanionMaterial.Stroke(g, path, n ? 0xB3101216u : 0x403A424Cu, 0.8f);
-                if (look.HighContrast) CompanionMaterial.ContrastOutline(g, path, n);
-            }
-            CompanionMaterial.EdgeRing(g, cap, 14f, 90f, 1.2f, CompanionMaterial.P(0f, 0.4f, 1f), n ? CompanionMaterial.Cs(0x80FFFFFF, 0x1FFFFFFF, 0x0AFFFFFF) : CompanionMaterial.Cs(0xFFFFFFFF, 0x99FFFFFF, 0x33FFFFFF));
-            using (var dish = CompanionMaterial.Round(new RectangleF(15, 90.5f, 98, 27), 11f)) {
-                CompanionMaterial.FillStops(g, dish, 90f, CompanionMaterial.P(0f, 0.6f, 1f), n ? CompanionMaterial.Cs(0xFF30343B, 0xFF454A53, 0xFF5C626D) : CompanionMaterial.Cs(0xFFD5DAE0, 0xFFEDF0F3, 0xFFFFFFFF));
-                CompanionMaterial.InnerShadow(g, dish, 0, 1.5f, 4, n ? 0x8C000000u : 0x3D3A424Cu);
-                CompanionMaterial.Stroke(g, dish, n ? 0x26FFFFFFu : 0xB3FFFFFFu, 0.8f);
-            }
-            CompanionMaterial.Haze(g, 64, 107, 38, 7.5f, CompanionMaterial.C(n ? 0xC0000000u : 0x80303844u));
-        }
-
-        // Rounded rectangle whose bottom-right corner has its own, larger radius.
-        static GraphicsPath HandheldShape(RectangleF r, float radius, float corner) {
-            var path = new GraphicsPath();
-            path.AddArc(r.X, r.Y, radius * 2, radius * 2, 180, 90);
-            path.AddArc(r.Right - radius * 2, r.Y, radius * 2, radius * 2, 270, 90);
-            path.AddArc(r.Right - corner * 2, r.Bottom - corner * 2, corner * 2, corner * 2, 0, 90);
-            path.AddArc(r.X, r.Bottom - radius * 2, radius * 2, radius * 2, 90, 90);
-            path.CloseFigure();
-            return path;
-        }
-
-        static readonly RectangleF Lcd = new RectangleF(23, 13, 82, 83);
-
-        static void PaintHandheld(Graphics g, PluginAppearance look) {
-            bool n = look.Dark;
-            using (var shell = HandheldShape(new RectangleF(4, 3, 120, 140), 10f, 24f)) {
-                CompanionMaterial.DropShadow(g, shell, 0, 2, 4, n ? 0x80000000u : 0x40221E18u);
-                CompanionMaterial.FillStops(g, shell, 58f, CompanionMaterial.P(0f, 0.5f, 1f), n ? CompanionMaterial.Cs(0xFF4C4F5A, 0xFF363842, 0xFF24252D) : CompanionMaterial.Cs(0xFFECE9E0, 0xFFD8D4C8, 0xFFBDB8AA));
-                CompanionMaterial.Grain(g, shell, 1.4f);
-                CompanionMaterial.Stroke(g, shell, n ? 0xB3101116u : 0x59403C32u, 0.9f);
-                if (look.HighContrast) CompanionMaterial.ContrastOutline(g, shell, n);
-            }
-            using (var rim = HandheldShape(new RectangleF(5.1f, 4.1f, 117.8f, 137.8f), 9f, 23f))
-            using (var brush = CompanionMaterial.Lin(rim.GetBounds(), 90f, CompanionMaterial.P(0f, 0.4f, 1f), n ? CompanionMaterial.Cs(0x66FFFFFF, 0x1AFFFFFF, 0x00FFFFFF) : CompanionMaterial.Cs(0xF2FFFFFF, 0x66FFFFFF, 0x00FFFFFF)))
-            using (var pen = new Pen(brush, 1.1f)) g.DrawPath(pen, rim);
-            using (var bezel = HandheldShape(new RectangleF(10, 8, 108, 93), 6f, 16f)) {
-                CompanionMaterial.FillStops(g, bezel, 90f, CompanionMaterial.P(0f, 0.5f, 1f), n ? CompanionMaterial.Cs(0xFF101116, 0xFF1A1B22, 0xFF24262E) : CompanionMaterial.Cs(0xFF4A4C58, 0xFF5B5E6B, 0xFF6B6E7C));
-                CompanionMaterial.InnerShadow(g, bezel, 0, 1.5f, 3, 0x80000000);
-                CompanionMaterial.Stroke(g, bezel, n ? 0x26FFFFFFu : 0xA6FFFFFFu, 0.8f);
-            }
-            using (var screen = CompanionMaterial.Round(Lcd, 2.5f)) {
-                CompanionMaterial.FillStops(g, screen, 58f, CompanionMaterial.P(0f, 0.5f, 1f), n ? CompanionMaterial.Cs(0xFF8BA31A, 0xFF9DBB12, 0xFF86A012) : CompanionMaterial.Cs(0xFFA9C42A, 0xFF9BBC0F, 0xFF8BAA10));
-                CompanionMaterial.InnerShadow(g, screen, 1, 2, 4, 0x8C1A2404);
-            }
-            // D-pad, A and B, speaker slits.
-            Color pad = CompanionMaterial.C(n ? 0xFF121318u : 0xFF34363Fu);
-            CompanionPaint.FillRound(g, new RectangleF(17, 126.5f, 17, 5.6f), 1.3f, pad);
-            CompanionPaint.FillRound(g, new RectangleF(22.7f, 120.8f, 5.6f, 17), 1.3f, pad);
-            for (int i = 0; i < 2; i++) {
-                using (var button = CompanionMaterial.Ellipse(66 - i * 13, 127 + i * 4, 4.4f, 4.4f)) {
-                    CompanionMaterial.FillStops(g, button, 90f, CompanionMaterial.P(0f, 1f), CompanionMaterial.Cs(0xFFC4467A, 0xFF8E2452));
-                    CompanionMaterial.Stroke(g, button, 0x40000000, 0.7f);
-                }
-            }
-            for (int i = 0; i < 5; i++) {
-                float x = 86 + i * 5.2f, y0 = 136 - i * 0.6f, y1 = 122.5f + i * 0.3f;
-                using (var slit = new Pen(CompanionMaterial.C(n ? 0xE60C0D11u : 0x8C403C32u), 2.1f) { StartCap = LineCap.Round, EndCap = LineCap.Round }) g.DrawLine(slit, x, y0, x + 5, y1);
-                using (var light = new Pen(CompanionMaterial.C(n ? 0x1FFFFFFFu : 0x99FFFFFFu), 0.7f)) g.DrawLine(light, x + 1.6f, y0, x + 6.6f, y1);
-            }
-        }
-
-        // Sprite, its faint double image and a one-pixel dot matrix on the sprite's own cell pitch.
-        static void PaintLcd(Graphics g, Bitmap sprite, bool charging) {
-            var saved = g.Save();
-            try {
-                g.SetClip(Lcd, CombineMode.Intersect);
-                if (charging) CompanionMaterial.Haze(g, 64, 54.5f, 46, 46, CompanionMaterial.C(0x96E0F880));
-                float dpi;
-                using (Matrix m = g.Transform) dpi = m.Elements[0];
-                BlitSprite(g, sprite, 54.5f, 0.22f, (int)Math.Ceiling(dpi));
-                Rectangle placed = BlitSprite(g, sprite, 54.5f, 1f, 0);
-                g.ResetTransform();
-                g.SmoothingMode = SmoothingMode.None;
-                int pitch = placed.Width, left = (int)(Lcd.X * dpi), top = (int)(Lcd.Y * dpi), right = (int)(Lcd.Right * dpi), bottom = (int)(Lcd.Bottom * dpi);
-                using (var line = new SolidBrush(Color.FromArgb(34, 196, 214, 60))) {
-                    for (int x = placed.X % pitch; x < right; x += pitch) if (x >= left) g.FillRectangle(line, x, top, 1, bottom - top);
-                    for (int y = placed.Y % pitch; y < bottom; y += pitch) if (y >= top) g.FillRectangle(line, left, y, right - left, 1);
-                }
-            } finally {
-                g.Restore(saved);
-            }
-        }
-
-        // Titanium and glass cockpit with a lit tray for the cat or the astronaut.
-        static void PaintTerrarium(Graphics g, PluginAppearance look) {
-            bool n = look.Dark;
-            var shell = new RectangleF(4, 3, 120, 140);
-            using (var body = CompanionMaterial.Round(shell, 13f)) {
-                CompanionMaterial.DropShadow(g, body, 0, 2, 4, n ? 0x99000000u : 0x4D221E18u);
-                CompanionMaterial.FillStops(g, body, 58f, CompanionMaterial.P(0f, 0.12f, 0.28f, 0.45f, 0.67f, 0.9f, 1f), n
-                    ? CompanionMaterial.Cs(0xFF585859, 0xFF211F20, 0xFF454447, 0xFF2A292B, 0xFF1E1D1E, 0xFF4A463F, 0xFF242122)
-                    : CompanionMaterial.Cs(0xFFFFFFFF, 0xFFD9DBDE, 0xFFF4F5F6, 0xFFCDD0D4, 0xFFBFC3C8, 0xFFEBEDEF, 0xFFB6BAC0));
-                CompanionMaterial.EdgeRing(g, shell, 13f, 34f, 1.3f, CompanionMaterial.P(0f, 0.21f, 0.43f, 0.82f, 1f), n
-                    ? CompanionMaterial.Cs(0xE6F2D79C, 0x66DFC48C, 0x26DFC48C, 0x59DFC48C, 0xCCC99A55)
-                    : CompanionMaterial.Cs(0xFFFFFFFF, 0xB3FFFFFF, 0x66FFFFFF, 0x66C99A55, 0xCCC99A55));
-                CompanionMaterial.Stroke(g, body, n ? 0xE6050608u : 0x593A3E44u, 0.7f);
-                if (look.HighContrast) CompanionMaterial.ContrastOutline(g, body, n);
-            }
-            using (var window = CompanionMaterial.Round(new RectangleF(11, 10, 106, 99), 14f)) {
-                CompanionMaterial.FillStops(g, window, 90f, CompanionMaterial.P(0f, 0.7f, 1f), n ? CompanionMaterial.Cs(0xFF0B1420, 0xFF16283A, 0xFF1D3546) : CompanionMaterial.Cs(0xFFB9D3E0, 0xFFDCEBF1, 0xFFEFF7F9));
-                var saved = g.Save();
-                g.SetClip(window, CombineMode.Intersect);
-                CompanionMaterial.Haze(g, 64, 52, 54, 46, CompanionMaterial.C(n ? 0x8C4FA6C8u : 0xCCFFFFFFu));
-                using (var tray = new GraphicsPath()) {
-                    tray.AddRectangle(new RectangleF(11, 93, 106, 16));
-                    CompanionMaterial.FillStops(g, tray, 90f, CompanionMaterial.P(0f, 0.08f, 1f), n ? CompanionMaterial.Cs(0xFF7FD3EA, 0xFF20404F, 0xFF0C1820) : CompanionMaterial.Cs(0xFFFFFFFF, 0xFFC4D6DE, 0xFF9DB4BF));
-                }
-                CompanionMaterial.Haze(g, 64, 99, 42, 6.5f, CompanionMaterial.C(n ? 0xD9000000u : 0x8C20303Au));
-                CompanionMaterial.InnerShadow(g, window, 0, 2.5f, 6, n ? 0xCC000000u : 0x59203040u);
-                using (var sheen = CompanionMaterial.Polygon(11, 10, 46, 10, 18, 109, 11, 109)) {
-                    CompanionMaterial.FillStops(g, sheen, 20f, CompanionMaterial.P(0f, 0.5f, 1f), n ? CompanionMaterial.Cs(0x33FFFFFF, 0x12FFFFFF, 0x00FFFFFF) : CompanionMaterial.Cs(0x99FFFFFF, 0x33FFFFFF, 0x00FFFFFF));
-                }
-                g.Restore(saved);
-                CompanionMaterial.Stroke(g, window, 0x99000000, 0.9f);
-            }
-            CompanionMaterial.EdgeRing(g, new RectangleF(10, 9, 108, 101), 15f, 90f, 1f, CompanionMaterial.P(0f, 0.5f, 1f), n ? CompanionMaterial.Cs(0x80000000, 0x26FFFFFF, 0x66FFFFFF) : CompanionMaterial.Cs(0x66303840, 0x33FFFFFF, 0xFFFFFFFF));
-            CompanionMaterial.Bolt(g, 10.3f, 9.3f, 2.2f, n);
-            CompanionMaterial.Bolt(g, 117.7f, 9.3f, 2.2f, n);
-            var plate = new RectangleF(13, 115, 102, 21);
-            using (var path = CompanionMaterial.Round(plate, 6f)) {
-                CompanionMaterial.Fill(g, path, look.HighContrast ? (n ? 0xFF000000u : 0xFFFFFFFFu) : n ? 0xFF0C0D10u : 0xFFC3C7CCu);
-                CompanionMaterial.InnerShadow(g, path, 0, 1.5f, 3, n ? 0xE6000000u : 0x66303840u);
-            }
-            CompanionMaterial.EdgeRing(g, RectangleF.Inflate(plate, 0.8f, 0.8f), 6.8f, 90f, 0.8f, CompanionMaterial.P(0f, 1f), n ? CompanionMaterial.Cs(0x00FFFFFF, 0x40DFC48C) : CompanionMaterial.Cs(0x00FFFFFF, 0xFFFFFFFF));
-        }
-
-        internal static Bitmap BuildSprite(int variantRank, int character, PixelMood mood, int percent) { return BuildSprite(variantRank, character, mood, percent, PluginAppearance.Night); }
 
         internal static Bitmap BuildSprite(int variantRank, int character, PixelMood mood, int percent, PluginAppearance look) {
             string[] art = variantRank >= 3 ? (character == 1 ? Astronaut : Cat) : Slime;
@@ -1812,14 +1746,14 @@ namespace MyFinderSkinWidget {
                     for (int x = 0; x < Grid; x++) {
                         char c = art[y][x];
                         if (c == '.') continue;
-                        bmp.SetPixel(x, y, slime ? SlimeColor(c, variantRank, y >= fillFrom, look.Dark) : FullColor(c, mood));
+                        bmp.SetPixel(x, y, slime ? SlimeColor(c, y >= fillFrom, look.Dark) : FullColor(c, mood));
                     }
                 }
                 Color ink = !slime ? (character == 1 ? Color.FromArgb(255, 126, 240, 255) : Color.FromArgb(255, 40, 28, 34))
-                    : variantRank == 1 ? Color.FromArgb(255, 15, 56, 15) : Color.FromArgb(255, 20, 20, 24);
+                    : Color.FromArgb(255, 20, 20, 24);
                 int eyeY = slime ? 8 : character == 1 ? 4 : 6;
                 PaintFace(bmp, eyeY, mood, ink, slime || character == 1);
-                Color mark = variantRank == 1 ? ink : variantRank == 0 ? CompanionMaterial.C(look.Dark ? 0xFFE2E4E8u : 0xFF4A5160u) : CompanionMaterial.C(look.Dark ? 0xFFFFD64Au : 0xFFB26A00u);
+                Color mark = slime ? CompanionMaterial.C(look.Dark ? 0xFFE2E4E8u : 0xFF4A5160u) : CompanionMaterial.C(look.Dark ? 0xFFFFD64Au : 0xFFB26A00u);
                 PaintMoodMark(bmp, mood, mark);
                 return bmp;
             } catch {
@@ -1858,12 +1792,7 @@ namespace MyFinderSkinWidget {
             for (int i = 0; i < points.Length; i += 2) bmp.SetPixel(points[i], points[i + 1], color);
         }
 
-        static Color SlimeColor(char c, int variantRank, bool filled, bool night) {
-            if (variantRank == 1) {
-                if (c == 'o') return Color.FromArgb(255, 15, 56, 15);
-                if (c == 'h' && filled) return Color.FromArgb(255, 180, 208, 60);
-                return filled ? Color.FromArgb(255, 48, 98, 48) : Color.FromArgb(255, 139, 172, 15);
-            }
+        static Color SlimeColor(char c, bool filled, bool night) {
             // A near-black outline would disappear on a dark desktop.
             if (c == 'o') return CompanionMaterial.C(night ? 0xFF6A7180u : 0xFF26282Eu);
             if (c == 'h') return Color.FromArgb(255, 255, 255, 255);

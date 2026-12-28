@@ -182,7 +182,8 @@ namespace MyFinderSkinWidget {
     // Tier -> shell mapping for every v2.3 surface. tierRank: 1 supporter, 2 coffee, 3 founder (a trial
     // previews the founder material); 0 (free) has no shell and always draws the vector chassis.
     internal static class ShellCatalog {
-        internal const int ConsoleCircle = 0, ConsoleDisplay = 1, ConsoleSwitch = 2, ConsoleSpeaker = 3, ConsoleSlot = 4;
+        // P6 mode 1: round output switch, display, speaker mute, microphone mute, fader slot.
+        internal const int ConsoleCircle = 0, ConsoleDisplay = 1, ConsoleSpeaker = 2, ConsoleMic = 3, ConsoleSlot = 4;
         internal const int ClockWindow = 4;
         internal const int PedestalUpper = 0, PedestalLower = 1;
         internal const int PopStage = 0, PopPanel = 1;
@@ -190,9 +191,9 @@ namespace MyFinderSkinWidget {
         static Rectangle R(int x, int y, int w, int h) { return new Rectangle(x, y, w, h); }
 
         static readonly ShellSpec[] Consoles = {
-            new ShellSpec("p6-console-5cav-c1-silver-2x", 608, 207, false, R(35, 34, 138, 133), R(204, 35, 190, 73), R(412, 35, 73, 73), R(499, 35, 74, 73), R(204, 142, 369, 29)),
-            new ShellSpec("p6-console-5cav-c2-walnut-2x", 608, 247, false, R(58, 58, 130, 130), R(225, 58, 161, 64), R(411, 58, 62, 64), R(490, 58, 62, 64), R(223, 167, 332, 11)),
-            new ShellSpec("p6-console-5cav-c3-obsidian-2x", 608, 246, false, R(45, 46, 146, 146), R(231, 60, 164, 67), R(415, 60, 66, 66), R(496, 60, 67, 64), R(231, 162, 332, 23))
+            new ShellSpec("p6-console-5cav-c1-silver-2x", 608, 207, false, R(34, 33, 139, 139), R(204, 35, 190, 73), R(412, 35, 73, 73), R(500, 35, 73, 73), R(215, 152, 347, 9)),
+            new ShellSpec("p6-console-5cav-c2-walnut-2x", 608, 247, false, R(57, 57, 131, 131), R(225, 58, 161, 64), R(411, 58, 62, 64), R(490, 58, 62, 64), R(223, 167, 331, 11)),
+            new ShellSpec("p6-console-5cav-c3-obsidian-2x", 608, 246, false, R(46, 47, 151, 151), R(231, 60, 164, 67), R(416, 62, 65, 64), R(498, 62, 65, 64), R(232, 170, 323, 9))
         };
 
         static readonly ShellSpec[] Clocks = {
@@ -289,20 +290,20 @@ namespace MyFinderSkinWidget {
             return true;
         }
 
-        // The 18 px titanium tier badge (36 px source) in the top-right corner of a shell.
+        // The titanium tier badge (36 px source, 18 px unless given) in the top-right or top-left corner of a shell.
         internal static void DrawBadge(Graphics g, int tierRank, RectangleF shell, float inset) {
             DrawBadge(g, tierRank, shell, inset, false);
         }
 
-        internal static void DrawBadge(Graphics g, int tierRank, RectangleF shell, float inset, bool topLeft) {
+        internal static void DrawBadge(Graphics g, int tierRank, RectangleF shell, float inset, bool topLeft, float badgeSize = 18f) {
             Image badge = UiV2Assets.TryGet(BadgeStem(tierRank));
             if (g == null || badge == null) return;
             GraphicsState state = g.Save();
             try {
                 g.InterpolationMode = InterpolationMode.HighQualityBicubic;
                 g.PixelOffsetMode = PixelOffsetMode.HighQuality;
-                float x = topLeft ? shell.X + inset : shell.Right - inset - 18f;
-                g.DrawImage(badge, new RectangleF(x, shell.Y + inset, 18f, 18f), new RectangleF(0, 0, badge.Width, badge.Height), GraphicsUnit.Pixel);
+                float x = topLeft ? shell.X + inset : shell.Right - inset - badgeSize;
+                g.DrawImage(badge, new RectangleF(x, shell.Y + inset, badgeSize, badgeSize), new RectangleF(0, 0, badge.Width, badge.Height), GraphicsUnit.Pixel);
             } finally {
                 g.Restore(state);
             }
