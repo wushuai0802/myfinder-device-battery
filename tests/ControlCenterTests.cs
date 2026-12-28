@@ -7478,9 +7478,13 @@ static class ControlCenterTests {
             }
             using (var cache = new UiV2Assets(root)) {
                 Check(!cache.TryDrawShell(g, bounds, "bar", false, null, "card", 100, null, null), "no donor material for free accounts");
-                Check(!cache.TryDrawShell(g, bounds, "bar", false, badge, "card", 75, null, null)
+                Check(cache.TryDrawShell(g, bounds, "bar", false, badge, "card", 75, null, null)
+                    && cache.TryDrawShell(g, bounds, "bar", false, badge, "auto_blend", 86, null, null), "studio shell enabled by default on card and auto_blend with opacity");
+                Check(!cache.TryDrawShell(g, bounds, "bar", false, badge, "card", 0, null, null)
                     && !cache.TryDrawShell(g, bounds, "bar", false, badge, "card", 100, "#abcdef", null)
-                    && !cache.TryDrawShell(g, bounds, "bar", false, badge, "auto_blend", 100, null, null), "preserve opacity, custom colors and backdrop");
+                    && !cache.TryDrawShell(g, bounds, "bar", false, badge, "card", 100, null, "#112233")
+                    && !cache.TryDrawShell(g, bounds, "bar", false, badge, "transparent", 100, null, null)
+                    && !cache.TryDrawShell(g, bounds, "bar", false, badge, "auto_blend", 100, null, null, false), "yield to transparent, zero opacity, custom colors, or manual off");
                 var previous = VisualDesign.HighContrastOverride;
                 try {
                     VisualDesign.HighContrastOverride = true;

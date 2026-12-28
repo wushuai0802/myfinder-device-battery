@@ -118,7 +118,7 @@ namespace AtkBatteryTray {
         static string CompanionCardCopy(string id) {
             if (id == "flip-clock-vu") return Localization.T("plugins.card.clock", "翻页报时，一眼看清设备电量");
             if (id == "figurine-pedestal") return Localization.T("plugins.card.figurine", "把你的外设收入桌面精工展匣");
-            if (id == "acoustic-console") return Localization.T("plugins.card.console", "一键静音麦克风，推子调音量");
+            if (id == "acoustic-console") return Localization.T("plugins.card.console", "一键切换耳机/音箱，双静音键与推子调音量");
             return Localization.T("plugins.card.pixel", "电量越足，小伙伴越有精神");
         }
 

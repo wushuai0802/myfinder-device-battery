@@ -331,13 +331,13 @@ namespace AtkBatteryTray {
                 Localization.T("plugins.look.figurine_2", "暖白瓷、墨晶玻璃与黑金展匣"),
                 Localization.T("plugins.look.figurine_3", "曜金氛围光随音量呼吸") };
             if (id == "acoustic-console") return new[] {
-                Localization.T("plugins.look.console_1", "大号麦克风静音键"),
+                Localization.T("plugins.look.console_1", "大圆键一键切换耳机 / 扬声器"),
                 Localization.T("plugins.look.console_2", "拖动推子调节音量"),
-                Localization.T("plugins.look.console_3", "麦克风状态一眼可见") };
+                Localization.T("plugins.look.console_3", "扬声器与麦克风双等大锁止静音键") };
             return new[] {
                 Localization.T("plugins.look.pixel_1", "表情随电量变化"),
-                Localization.T("plugins.look.pixel_2", "复古掌机与全彩角色"),
-                Localization.T("plugins.look.pixel_3", "曜金版可点击换角色") };
+                Localization.T("plugins.look.pixel_2", "无框 3D 霓虹体素宠与四档质感胶囊"),
+                Localization.T("plugins.look.pixel_3", "点击切换 6 位已解锁像素伙伴") };
         }
 
         internal CompanionPreviewDialog(ThemePalette palette, bool dark, CompanionWidgetInfo info, int userTierRank, bool hasBadge, bool trialActive, bool running, bool canApply,
