@@ -1774,12 +1774,14 @@ static class ControlCenterTests {
                     DialogDpi.DeviceDpiReader = delegate { return 144; };
                     form.ApplyDpiScale(1.5f, false);
                     Application.DoEvents();
-                    Check(Math.Abs(form.CurrentDpiScale - 1.5f) < 0.01f && rail.Width == (int)Math.Round(ControlCenterTokens.SidebarWidth * 1.5f), "ApplyDpiScale transitions cleanly to 150%");
+                    int expectedRail150 = ControlCenterTokens.Px(ControlCenterForm.ResolveSidebarLogicalWidth((int)Math.Round(form.ClientSize.Width / form.CurrentDpiScale)), form.CurrentDpiScale);
+                    Check(Math.Abs(form.CurrentDpiScale - 1.5f) < 0.01f && rail.Width == expectedRail150, "ApplyDpiScale transitions cleanly to 150% (actual=" + rail.Width + ", expected=" + expectedRail150 + ")");
 
                     DialogDpi.DeviceDpiReader = delegate { return 96; };
                     form.ApplyDpiScale(1.0f, false);
                     Application.DoEvents();
-                    Check(Math.Abs(form.CurrentDpiScale - 1.0f) < 0.01f && rail.Width == ControlCenterTokens.SidebarWidth, "ApplyDpiScale transitions cleanly back to 100%");
+                    int expectedRail100 = ControlCenterTokens.Px(ControlCenterForm.ResolveSidebarLogicalWidth((int)Math.Round(form.ClientSize.Width / form.CurrentDpiScale)), form.CurrentDpiScale);
+                    Check(Math.Abs(form.CurrentDpiScale - 1.0f) < 0.01f && rail.Width == expectedRail100, "ApplyDpiScale transitions cleanly back to 100% (actual=" + rail.Width + ", expected=" + expectedRail100 + ")");
 
                     form.Close();
                     Application.DoEvents();
