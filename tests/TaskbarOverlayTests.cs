@@ -2839,23 +2839,31 @@ static class TaskbarOverlayTests {
                 var backdrop = BackdropColorSampler.FromSolidColor(Color.FromArgb(24, 28, 36));
                 var pal = ThemePalette.For("nordic", true);
                 using (var shellOn = LayeredSurface.RenderToBitmap(new Size(86, 28), 1f, delegate(Graphics g, SizeF sz) {
-                    TaskbarOverlayRenderer.Paint(g, sz, sampleItems, true, pal, true, false, backdrop, "auto_blend", 86, "neutral", null, null, "sleep_label", "native", true);
+                    TaskbarOverlayRenderer.Paint(g, sz, sampleItems, true, pal, true, false, backdrop, "card", 86, "neutral", null, null, "sleep_label", "native", true);
                 }))
                 using (var shellOff = LayeredSurface.RenderToBitmap(new Size(86, 28), 1f, delegate(Graphics g, SizeF sz) {
+                    TaskbarOverlayRenderer.Paint(g, sz, sampleItems, true, pal, true, false, backdrop, "card", 86, "neutral", null, null, "sleep_label", "native", false);
+                })) {
+                    Check(BitmapsDiffer(shellOn, shellOff), "TaskbarOverlayRenderer.Paint differentiates UseStudioShell true vs false on the card surface");
+                }
+                using (var autoOn = LayeredSurface.RenderToBitmap(new Size(86, 28), 1f, delegate(Graphics g, SizeF sz) {
+                    TaskbarOverlayRenderer.Paint(g, sz, sampleItems, true, pal, true, false, backdrop, "auto_blend", 86, "neutral", null, null, "sleep_label", "native", true);
+                }))
+                using (var autoOff = LayeredSurface.RenderToBitmap(new Size(86, 28), 1f, delegate(Graphics g, SizeF sz) {
                     TaskbarOverlayRenderer.Paint(g, sz, sampleItems, true, pal, true, false, backdrop, "auto_blend", 86, "neutral", null, null, "sleep_label", "native", false);
                 })) {
-                    Check(BitmapsDiffer(shellOn, shellOff), "TaskbarOverlayRenderer.Paint differentiates UseStudioShell true vs false");
+                    Check(!BitmapsDiffer(autoOn, autoOff), "#4531 TaskbarOverlayRenderer keeps auto_blend translucent regardless of the studio shell toggle");
                 }
 
                 var ctrl = new MicroAnimationController();
                 ctrl.ResetImmediate(sampleItems, "native", true, "standard", "inline");
                 using (var pillOn = LayeredSurface.RenderToBitmap(new Size(90, 28), 1f, delegate(Graphics g, SizeF sz) {
-                    ctrl.PaintHorizontalTaskbarPill(g, new RectangleF(0, 0, sz.Width, sz.Height), "native", "neutral", true, backdrop, "auto_blend", 86, 0.0, 0f, 0f, null, null, "standard", "inline", "sleep_label", true);
+                    ctrl.PaintHorizontalTaskbarPill(g, new RectangleF(0, 0, sz.Width, sz.Height), "native", "neutral", true, backdrop, "card", 86, 0.0, 0f, 0f, null, null, "standard", "inline", "sleep_label", true);
                 }))
                 using (var pillOff = LayeredSurface.RenderToBitmap(new Size(90, 28), 1f, delegate(Graphics g, SizeF sz) {
-                    ctrl.PaintHorizontalTaskbarPill(g, new RectangleF(0, 0, sz.Width, sz.Height), "native", "neutral", true, backdrop, "auto_blend", 86, 0.0, 0f, 0f, null, null, "standard", "inline", "sleep_label", false);
+                    ctrl.PaintHorizontalTaskbarPill(g, new RectangleF(0, 0, sz.Width, sz.Height), "native", "neutral", true, backdrop, "card", 86, 0.0, 0f, 0f, null, null, "standard", "inline", "sleep_label", false);
                 })) {
-                    Check(BitmapsDiffer(pillOn, pillOff), "PaintHorizontalTaskbarPill differentiates UseStudioShell true vs false");
+                    Check(BitmapsDiffer(pillOn, pillOff), "PaintHorizontalTaskbarPill differentiates UseStudioShell true vs false on the card surface");
                 }
 
                 // 2. Control Center TaskbarStudioShellToggle persists setting

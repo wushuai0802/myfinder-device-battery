@@ -565,30 +565,32 @@ internal static class SharedUiFoundationTests {
                 foreach (string tier in tiers) {
                     var badge = new SupporterBadgeInfo("test", "star", tier, tier, "2026-12-28");
                     g.Clear(Color.Transparent);
-                    bool drawn = cache.TryDrawShell(g, bounds, "bar", false, badge, "auto_blend", 86, null, null);
-                    Check(drawn, "TryDrawShell allows auto_blend + opacity 86 for " + tier);
+                    bool drawn = cache.TryDrawShell(g, bounds, "bar", false, badge, "card", 86, null, null);
+                    Check(drawn, "TryDrawShell allows card + opacity 86 for " + tier);
                     Color center = bmp.GetPixel(100, 18);
                     Check(center.A > 0 && center.A < 250, "TryDrawShell applies partial opacity for " + tier + " (A=" + center.A + ")");
                     Check(bmp.GetPixel(210, 50).A == 0, "TryDrawShell stays inside bounds for " + tier);
                     using (var matrix = g.Transform) Check(matrix.IsIdentity, "TryDrawShell restores transform for " + tier);
 
-                    Check(!cache.TryDrawShell(g, bounds, "bar", false, badge, "auto_blend", 86, null, null, false),
+                    Check(!cache.TryDrawShell(g, bounds, "bar", false, badge, "card", 86, null, null, false),
                         "TryDrawShell respects useStudioShell=false for " + tier);
                     Check(!cache.TryDrawShell(g, bounds, "bar", false, badge, "transparent", 86, null, null),
                         "TryDrawShell yields to transparent mode for " + tier);
-                    Check(!cache.TryDrawShell(g, bounds, "bar", false, badge, "auto_blend", 0, null, null),
+                    Check(!cache.TryDrawShell(g, bounds, "bar", false, badge, "auto_blend", 86, null, null),
+                        "#4531 TryDrawShell yields to auto_blend for " + tier);
+                    Check(!cache.TryDrawShell(g, bounds, "bar", false, badge, "card", 0, null, null),
                         "TryDrawShell yields to opacity 0 for " + tier);
-                    Check(!cache.TryDrawShell(g, bounds, "bar", false, badge, "auto_blend", 86, "#112233", null),
+                    Check(!cache.TryDrawShell(g, bounds, "bar", false, badge, "card", 86, "#112233", null),
                         "TryDrawShell yields to customBackground for " + tier);
-                    Check(!cache.TryDrawShell(g, bounds, "bar", false, badge, "auto_blend", 86, null, "#EEEEEE"),
+                    Check(!cache.TryDrawShell(g, bounds, "bar", false, badge, "card", 86, null, "#EEEEEE"),
                         "TryDrawShell yields to customText for " + tier);
                 }
-                Check(!cache.TryDrawShell(g, bounds, "bar", false, null, "auto_blend", 86, null, null),
+                Check(!cache.TryDrawShell(g, bounds, "bar", false, null, "card", 86, null, null),
                     "TryDrawShell returns false for free badge");
 
                 var paid = new SupporterBadgeInfo("test", "star", "founder", "founder", "2026-12-28");
                 VisualDesign.HighContrastOverride = true;
-                Check(!cache.TryDrawShell(g, bounds, "bar", false, paid, "auto_blend", 86, null, null),
+                Check(!cache.TryDrawShell(g, bounds, "bar", false, paid, "card", 86, null, null),
                     "TryDrawShell returns false in HighContrast");
                 VisualDesign.HighContrastOverride = false;
             }

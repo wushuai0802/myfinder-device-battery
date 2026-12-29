@@ -91,8 +91,12 @@ namespace AtkBatteryTray {
 
         internal bool TryDrawShell(Graphics g, RectangleF bounds, string shape, bool vertical, SupporterBadgeInfo badge,
             string surface, int opacity, string customBackground, string customText, bool useStudioShell = true) {
+            // The P1 studio shell is an opaque photographed slab whose dark display well is designed for
+            // the solid card surface. Auto-blend must stay translucent and pick up the taskbar / desktop
+            // underneath, so the shell only draws in card mode; transparent mode and custom colours already
+            // yield. Users who want the shell choose surface mode card plus the studio shell toggle.
             if (VisualDesign.HighContrast || !useStudioShell || opacity <= 0 ||
-                String.Equals(surface, "transparent", StringComparison.OrdinalIgnoreCase) ||
+                !String.Equals(BackdropColorSampler.NormalizeSurfaceMode(surface), "card", StringComparison.Ordinal) ||
                 !String.IsNullOrEmpty(customBackground) || !String.IsNullOrEmpty(customText)) return false;
             string material = ShellMaterial(badge);
             if (material == null) return false;
