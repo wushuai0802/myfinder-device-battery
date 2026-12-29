@@ -12,6 +12,9 @@ high-polling-rate keyboards. So:
     device list has actually changed since the last call; otherwise it returns
     the cached result. If no device with that vendor id is present at all,
     hidapi is not called.
+  * enumerate_many(vids) runs enumerate(vid) for a whole vendor list against one
+    interface_paths() listing (and one path -> vid parse) rather than one
+    configuration-manager call per vendor.
 
 On other platforms (and in tests) it falls back to plain hid.enumerate().
 """
@@ -22,7 +25,7 @@ import re
 import sys
 import threading
 import time
-from typing import Dict, FrozenSet, List, Optional, Tuple
+from typing import Callable, Dict, FrozenSet, List, Optional, Tuple
 
 try:
     import hid
@@ -51,8 +54,29 @@ def _monotonic_now() -> float:
     return float(fn()) if callable(fn) else float(time.time())
 
 
+# A path's vendor ids never change, and the same paths come back on every poll, so the
+# parse is memoized. Bounded (oldest first) so churning paths cannot grow it forever.
+PATH_VID_CACHE_MAX = 1024
+_path_vid_cache: Dict[str, FrozenSet[int]] = {}
+_path_vid_lock = threading.Lock()   # separate from _lock: _path_vids is called outside it
+
+
 def _path_vids(path: str) -> FrozenSet[int]:
-    return frozenset(int(m.group(1)[-4:], 16) for m in _VID_RE.finditer(path))
+    with _path_vid_lock:
+        parsed = _path_vid_cache.get(path)
+    if parsed is not None:
+        return parsed
+    parsed = frozenset(int(m.group(1)[-4:], 16) for m in _VID_RE.finditer(path))
+    with _path_vid_lock:
+        existing = _path_vid_cache.get(path)
+        if existing is not None:
+            return existing
+        if len(_path_vid_cache) >= PATH_VID_CACHE_MAX:
+            oldest = next(iter(_path_vid_cache), None)
+            if oldest is not None:
+                _path_vid_cache.pop(oldest, None)
+        _path_vid_cache[path] = parsed
+    return parsed
 
 
 class _GUID(ctypes.Structure):
@@ -127,23 +151,61 @@ def present_vids(paths: FrozenSet[str]) -> FrozenSet[int]:
     return frozenset(out)
 
 
+def _paths_by_vid(paths: FrozenSet[str]) -> Dict[int, List[str]]:
+    """Each vendor id in ``paths`` mapped to its interfaces, parsed once per listing.
+
+    Same answer as ``vendor_present(paths, vid)`` (vid in the map) and
+    ``paths_for(paths, vid)`` (the list), without re-scanning every path per vendor.
+    """
+    out: Dict[int, List[str]] = {}
+    for path in paths:
+        for vid in _path_vids(path):
+            out.setdefault(vid, []).append(path)
+    return out
+
+
+_snapshot_local = threading.local()
+
+
+class _PathSnapshot:
+    """One interface_paths() listing shared by the vendor ids of an enumerate_many() call."""
+
+    __slots__ = ("paths", "by_vid")
+
+    def __init__(self) -> None:
+        self.paths: Optional[FrozenSet[str]] = None
+        self.by_vid: Optional[Dict[int, List[str]]] = None
+
+    def load(self) -> Tuple[Optional[FrozenSet[str]], Dict[int, List[str]]]:
+        if self.by_vid is None:
+            self.paths = interface_paths()
+            self.by_vid = _paths_by_vid(self.paths) if self.paths is not None else {}
+        return self.paths, self.by_vid
+
+
 def enumerate(vid: int = 0) -> List[dict]:  # noqa: A001  (mirrors hid.enumerate)
     """hid.enumerate(vid), re-run only when the set of HID devices changes."""
     if hid is None:
         return []
-    paths = interface_paths()
+    snapshot = getattr(_snapshot_local, "snapshot", None)
+    if snapshot is None:
+        paths = interface_paths()
+        by_vid = _paths_by_vid(paths) if paths is not None else {}
+    else:
+        paths, by_vid = snapshot.load()
     if paths is None:                        # no cfgmgr32: nothing to compare against
         with _lock:
             _stats["hidapi"] += 1
         raw = hid.enumerate(vid)
         return list(raw) if raw else []
     with _lock:
-        if vid and not vendor_present(paths, vid):
+        vid_paths = by_vid.get(vid) or ()
+        if vid and not vid_paths:
             _cache[vid] = (paths, [])
             _short_at.pop(vid, None)
             _stats["skipped"] += 1
             return []
-        expected_count = len(paths_for(paths, vid))
+        expected_count = len(vid_paths)
         hit = _cache.get(vid)
         if hit is not None and hit[0] == paths:
             # A short result means hidapi could not open one of the vendor's collections and
@@ -167,6 +229,31 @@ def enumerate(vid: int = 0) -> List[dict]:  # noqa: A001  (mirrors hid.enumerate
         if len(result) >= expected_count:
             _short_at.pop(vid, None)
         return list(result)
+
+
+def enumerate_many(vids, on_error: Optional[Callable[[int, OSError], None]] = None) -> List[dict]:
+    """enumerate(vid) for several vendor ids over ONE interface_paths() listing.
+
+    The configuration-manager listing and the path -> vendor id parse are read once for
+    the whole batch; everything else (each vendor's cache, short-list retry, skipped
+    accounting and _stats keys) is exactly enumerate(vid). An OSError for one vendor is
+    passed to on_error(vid, error) and the remaining vendors still run; without a
+    handler it propagates.
+    """
+    rows: List[dict] = []
+    previous = getattr(_snapshot_local, "snapshot", None)
+    _snapshot_local.snapshot = _PathSnapshot()
+    try:
+        for vid in vids:
+            try:
+                rows.extend(enumerate(vid))
+            except OSError as error:
+                if on_error is None:
+                    raise
+                on_error(vid, error)
+    finally:
+        _snapshot_local.snapshot = previous
+    return rows
 
 
 def stats() -> Dict[str, int]:

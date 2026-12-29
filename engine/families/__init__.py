@@ -61,6 +61,12 @@ _XIBERIA_CONSTANT_OUTPUT_FAMILIES = frozenset({
     "aula_headset_38a6",
     "misiom_aries_pro",
 })
+# Per-poll derived views of the registry (see _selection_index and vendor_ids). Each entry is
+# keyed by the identity and order of the Family objects it was built from, and holds those
+# objects, so a pack reload, a builtin reload, a patched registry or a reordered active list
+# never reuses a stale view, and the ids in the key cannot be recycled while it is cached.
+_selection_cache: Optional[tuple] = None      # (key, index, listed, excluded, objects)
+_vendor_ids_cache: Optional[Tuple[tuple, Tuple[int, ...], tuple]] = None
 
 
 def _is_link_or_junction(path: Path) -> bool:
@@ -225,11 +231,13 @@ def families() -> Dict[str, Family]:
 
 def set_pack_families(pack_families, family_refs=()) -> None:
     """Atomically replace both parts of the signed snapshot, including on unload."""
-    global _pack, _pack_refs, _families
+    global _pack, _pack_refs, _families, _selection_cache, _vendor_ids_cache
     with _registry_lock:
         _pack = tuple(pack_families or ())
         _pack_refs = tuple(family_refs or ())
         _families = None
+        _selection_cache = None
+        _vendor_ids_cache = None
 
 
 def bound_to_builtin(family: Family) -> bool:
@@ -301,7 +309,18 @@ def probe_device_for(family: Family, info: dict, probe_on: bool, listed, exclude
 
 def vendor_ids() -> Tuple[int, ...]:
     """Every vendor any family could read; the dispatcher's prefilter."""
-    return tuple(sorted({vid for f in families().values() for vid in f.vendor_ids}))
+    global _vendor_ids_cache
+    current = families()
+    objects = tuple(current.values())
+    key = tuple(id(f) for f in objects)
+    with _registry_lock:
+        cached = _vendor_ids_cache
+        if cached is not None and cached[0] == key:
+            return cached[1]
+    result = tuple(sorted({vid for f in objects for vid in f.vendor_ids}))
+    with _registry_lock:
+        _vendor_ids_cache = (key, result, objects)
+    return result
 
 
 def listed_ids():
@@ -446,6 +465,29 @@ def _int_tuple(info: dict, *keys: str):
     return tuple(vals)
 
 
+def _selection_index(current: List[Family]):
+    """(collection -> candidate families in registry order, listed pairs, excluded pairs).
+
+    A pure function of ``current``, cached for the current registry state: select() runs on
+    every physical device of every poll while the registry changes rarely.
+    """
+    global _selection_cache
+    key = tuple(id(f) for f in current)
+    with _registry_lock:
+        cached = _selection_cache
+        if cached is not None and cached[0] == key:
+            return cached[1], cached[2], cached[3]
+    buckets: Dict[Tuple[int, int], List[Family]] = {}
+    for family in current:
+        for collection in family.collections:
+            buckets.setdefault(collection, []).append(family)
+    index = {collection: tuple(fams) for collection, fams in buckets.items()}
+    listed, excluded = _arbitration(current)
+    with _registry_lock:
+        _selection_cache = (key, index, listed, excluded, tuple(current))
+    return index, listed, excluded
+
+
 def select(infos: List[dict]):
     """Per physical device: [(family, device row, collection info)] that may be read.
 
@@ -462,11 +504,20 @@ def select(infos: List[dict]):
     ff90_by_pid = {}
     current = active()
     probe_on = probe_enabled()
-    listed, excluded = _arbitration(current)
+    index, listed, excluded = _selection_index(current)
+    columns = [_int_tuple(row, "usage_page", "usage") for row in rows]
+    candidate_ids = set()
+    for col in columns:
+        if col is not None:
+            for candidate in index.get(col, ()):
+                candidate_ids.add(id(candidate))
     for family in current:
+        # The index only narrows which families are visited: they are still visited in
+        # registry order and every per-collection rule below is unchanged.
+        if id(family) not in candidate_ids:
+            continue
         matches = []
-        for info in rows:
-            col = _int_tuple(info, "usage_page", "usage")
+        for info, col in zip(rows, columns):
             if col is None or col not in family.collections:
                 continue
             if hasattr(family, "port_matches") and not family.port_matches(info):
