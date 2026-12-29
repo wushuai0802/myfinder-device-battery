@@ -23,6 +23,7 @@ from collections import Counter
 from contextlib import contextmanager
 from dataclasses import asdict, replace
 from datetime import datetime, timezone, timedelta
+from functools import lru_cache
 
 _REAL_SLEEP = time.sleep
 
@@ -387,6 +388,33 @@ def public_id(key):
     return "device-" + hashlib.sha256(str(key).encode("utf-8")).hexdigest()[:24]
 
 
+_UNSET = object()
+
+
+@lru_cache(maxsize=256)
+def _secret_redaction(secrets):
+    """One case-insensitive longest-first alternation for a group's private strings.
+
+    Replaces the old per-secret re.sub loop: each name now costs a single regex
+    pass instead of one per secret, and the placeholder produced by an earlier
+    secret is never rescanned (a short secret can no longer corrupt "[redacted]").
+    The cache is bounded; secrets are passed as a pre-sorted tuple.
+    """
+    if not secrets:
+        return None
+    return re.compile("|".join(re.escape(secret) for secret in secrets), re.IGNORECASE)
+
+
+def _redaction_secrets(inventory):
+    secrets = set()
+    for info in inventory:
+        for field in ("serial_number", "path", "physical_id"):
+            value = info.get(field)
+            if value:
+                secrets.add(value.decode("utf-8", "replace") if isinstance(value, bytes) else str(value))
+    return tuple(sorted(secrets, key=lambda value: (-len(value), value)))
+
+
 def suppress_bluetooth_xinput(devices):
     """Prefer Windows Bluetooth percentages over duplicate XInput tiers."""
     count = sum(v.get("provider") == "bluetooth" and v.get("kind") == "gamepad"
@@ -521,16 +549,21 @@ def fold_charging_twins(devices):
         vid, pid = d.get("vendorId"), d.get("productId")
         return (vid, pid) if type(vid) is int and type(pid) is int else None
 
+    by_model = {}
+    for d in devices:
+        key = model(d)
+        if key is not None:
+            by_model.setdefault(key, []).append(d)
     folded, hidden = {}, set()
     for cable_id, receiver_id in CHARGING_TWINS.items():
-        cables = [d for d in devices if model(d) == cable_id]
+        cables = by_model.get(cable_id, ())
         if len(cables) != 1:
             continue
         cable = cables[0]
         # Shared receiver PIDs (e.g. 1D57:FA60, 3837:1016): only pair a receiver already
         # identified with the exact same model name.
-        receivers = [d for d in devices if model(d) == receiver_id
-                     and (cable_id not in _NAME_GUARDED_CHARGING_TWINS or d.get("name") == cable.get("name"))]
+        receivers = [d for d in by_model.get(receiver_id, ())
+                     if cable_id not in _NAME_GUARDED_CHARGING_TWINS or d.get("name") == cable.get("name")]
         if len(receivers) != 1:
             continue
         receiver = receivers[0]
@@ -562,11 +595,19 @@ _BT_DUP_GENERIC_WORDS = frozenset({
 })
 
 
-def _bt_model_tokens(name):
-    tokens = re.findall(r"[a-z0-9]+", str(name or "").casefold())
-    specific = {t for t in tokens if t not in _BT_DUP_GENERIC_WORDS and len(t) >= 2}
-    alnum_model = {t for t in specific if any(c.isdigit() for c in t)}
+_BT_TOKEN_RE = re.compile(r"[a-z0-9]+")
+
+
+@lru_cache(maxsize=512)
+def _bt_model_tokens_cached(folded_name):
+    tokens = _BT_TOKEN_RE.findall(folded_name)
+    specific = frozenset(t for t in tokens if t not in _BT_DUP_GENERIC_WORDS and len(t) >= 2)
+    alnum_model = frozenset(t for t in specific if any(c.isdigit() for c in t))
     return specific, alnum_model
+
+
+def _bt_model_tokens(name):
+    return _bt_model_tokens_cached(str(name or "").casefold())
 
 
 def suppress_bluetooth_hidpp_duplicates(devices):
@@ -651,6 +692,8 @@ def suppress_bluetooth_phone_link_duplicates(devices):
     ]
     if not pl_phones:
         return devices, []
+    keepers = [(keeper, str(keeper.get("name") or "").strip().casefold(), keeper.get("percent"))
+               for keeper in pl_phones]
     hidden_ids = set()
     used_exact_keepers = set()
     suppressed = []
@@ -667,9 +710,7 @@ def suppress_bluetooth_phone_link_duplicates(devices):
             continue
         is_generic_bt = bt_name in _PHONE_LINK_GENERIC_BT_NAMES
         matched_keeper = None
-        for keeper in pl_phones:
-            pl_name = str(keeper.get("name") or "").strip().casefold()
-            pl_pct = keeper.get("percent")
+        for keeper, pl_name, pl_pct in keepers:
             if is_generic_bt:
                 if bt_name in pl_name and (abs(bt_pct - pl_pct) <= 10 or bt_pct == 100):
                     matched_keeper = keeper
@@ -693,11 +734,20 @@ def suppress_bluetooth_phone_link_duplicates(devices):
     return [d for d in devices if d["id"] not in hidden_ids], suppressed
 
 
+_LEGACY_CONNECTION_PROVIDERS = frozenset({
+    "cherry", "lingbao", "zhuaudio", "asus_omni", "asus_headset",
+    "weikav_nut75", "veekos_shine60", "eweadn_x23", "eweadn_x87", "mchose_g3v2", "asus_azoth",
+    "rainyrt", "xiaomi_mouse", "ikbc_1a81",
+})
+_OLD_CONNECTION_NAME_RE = re.compile(r"dongle|receiver|接收器|wireless mouse|2\.4g")
+
+
 def suppress_old_connections(devices):
     """Presentation only. Complete-link groups protect current cards and slots."""
+    names = {d["id"]: clean_name(d.get("name")).casefold() for d in devices}
+
     def same(a, b):
-        if (a.get("provider") in ("cherry", "lingbao", "zhuaudio", "asus_omni", "asus_headset",
-                                  "weikav_nut75", "veekos_shine60", "eweadn_x23", "eweadn_x87", "mchose_g3v2", "asus_azoth", "rainyrt", "xiaomi_mouse", "ikbc_1a81")
+        if (a.get("provider") in _LEGACY_CONNECTION_PROVIDERS
                 or a.get("provider") != b.get("provider") or a.get("kind") != b.get("kind")
                 or not a.get("physicalId") or not b.get("physicalId")
                 or a["physicalId"] == b["physicalId"]
@@ -705,8 +755,10 @@ def suppress_old_connections(devices):
                 or abs(a["percent"] - b["percent"]) > 5
                 or a.get("measurementState") == b.get("measurementState") == "current"):
             return False
-        names = [clean_name(d.get("name")).casefold() for d in (a, b)]
-        return names[0] == names[1] or any(re.search(r"dongle|receiver|接收器|wireless mouse|2\.4g", n) for n in names)
+        a_name, b_name = names[a["id"]], names[b["id"]]
+        return (a_name == b_name
+                or _OLD_CONNECTION_NAME_RE.search(a_name) is not None
+                or _OLD_CONNECTION_NAME_RE.search(b_name) is not None)
 
     def rank(d):
         stamp = valid_time(d.get("confirmedAtUtc"))
@@ -726,18 +778,14 @@ def suppress_old_connections(devices):
             [{"name": d["name"], "kind": d["kind"]} for d in devices if d["id"] in hidden][:16])
 
 
-def inventory_safe_name(name, inventory):
+def inventory_safe_name(name, inventory, redaction=None):
     # Strip known private strings before clean_name truncates them. A product
     # can echo its serial/path; these are never useful in a public report.
     name = str(name or "Wireless device")
-    secrets = set()
-    for info in inventory:
-        for field in ("serial_number", "path", "physical_id"):
-            value = info.get(field)
-            if value:
-                secrets.add(value.decode("utf-8", "replace") if isinstance(value, bytes) else str(value))
-    for secret in sorted(secrets, key=lambda value: (-len(value), value)):
-        name = re.sub(re.escape(secret), "[redacted]", name, flags=re.I)
+    if redaction is None:
+        redaction = _secret_redaction(_redaction_secrets(inventory))
+    if redaction is not None:
+        name = redaction.sub("[redacted]", name)
     return name
 
 
@@ -762,6 +810,9 @@ _UNADAPTED_I2C_PATH_RE = re.compile(
     re.I,
 )
 _UNADAPTED_TOUCHPAD_NAME_RE = re.compile(r"\b(?:touchpad|clickpad|trackpad|hidi2c\s+device)\b", re.I)
+_UNADAPTED_PATH_RE = re.compile(r'(?i)(?:[a-z]:\\|\\\\|(?:hid|usb|bthenum|bthledevice)[\\#])[^\s"\']+')
+_UNADAPTED_SERIAL_RE = re.compile(r'(?i)(?:\b(?:serial(?:[_ -]?number)?|s/n|sn)|序列号)\s*[:=#：]?\s*[^\s"\']+')
+_UNADAPTED_HW_ID_RE = re.compile(r"(?i)\b(?:[0-9a-f]{2}[:-]){5}[0-9a-f]{2}\b")
 
 
 def _is_builtin_i2c_touchpad(physical, infos):
@@ -830,20 +881,16 @@ def unadapted_devices(inventory, previous):
             continue
         # Product strings are untrusted, too. Remove any private inventory
         # values before truncation, so a shortened serial cannot escape cleanup.
-        secrets = {physical}
-        for info in infos:
-            for field in ("serial_number", "path", "physical_id"):
-                value = info.get(field)
-                if value:
-                    secrets.add(value.decode("utf-8", "replace") if isinstance(value, bytes) else str(value))
+        secrets = {physical, *_redaction_secrets(infos)}
+        redaction = _secret_redaction(tuple(sorted(secrets, key=lambda value: (-len(value), value))))
         names = []
         for info in infos:
             name = str(info.get("product_string") or "")
-            for secret in sorted(secrets, key=lambda value: (-len(value), value)):
-                name = re.sub(re.escape(secret), "[redacted]", name, flags=re.I)
-            name = re.sub(r'(?i)(?:[a-z]:\\|\\\\|(?:hid|usb|bthenum|bthledevice)[\\#])[^\s"\']+', "[path]", name)
-            name = re.sub(r'(?i)(?:\b(?:serial(?:[_ -]?number)?|s/n|sn)|序列号)\s*[:=#：]?\s*[^\s"\']+', "[serial]", name)
-            name = re.sub(r"(?i)\b(?:[0-9a-f]{2}[:-]){5}[0-9a-f]{2}\b", "[device]", name)
+            if redaction is not None:
+                name = redaction.sub("[redacted]", name)
+            name = _UNADAPTED_PATH_RE.sub("[path]", name)
+            name = _UNADAPTED_SERIAL_RE.sub("[serial]", name)
+            name = _UNADAPTED_HW_ID_RE.sub("[device]", name)
             name = "".join(c for c in name if c.isprintable()).replace('"', "'").strip()[:48]
             if name:
                 names.append(name)
@@ -851,26 +898,15 @@ def unadapted_devices(inventory, previous):
         vid, pid = models[0]
         product_name = min(names) if names else ""
         # topology.discover currently supplies usage only, not report lengths.
-        collections = sorted(
+        pairs = sorted(
             (d.get("usage_page") if type(d.get("usage_page")) is int else 0,
              d.get("usage") if type(d.get("usage")) is int else 0)
             for d in infos
-        )[:8]
-        pair_set = {
-            (d.get("usage_page") if type(d.get("usage_page")) is int else 0,
-             d.get("usage") if type(d.get("usage")) is int else 0)
-            for d in infos
-        }
-        kbd_count = sum(
-            1 for d in infos
-            if (d.get("usage_page") if type(d.get("usage_page")) is int else 0) == 1
-            and (d.get("usage") if type(d.get("usage")) is int else 0) == 6
         )
-        mouse_count = sum(
-            1 for d in infos
-            if (d.get("usage_page") if type(d.get("usage_page")) is int else 0) == 1
-            and (d.get("usage") if type(d.get("usage")) is int else 0) == 2
-        )
+        collections = pairs[:8]
+        pair_set = set(pairs)
+        kbd_count = pairs.count((1, 6))
+        mouse_count = pairs.count((1, 2))
         lower_name = product_name.lower()
         has_kbd_kw = any(tok in lower_name for tok in ("keyboard", "kbd", "keypad", "keychron", "键盘"))
         has_mouse_kw = any(tok in lower_name for tok in ("mouse", "mice", "鼠标"))
@@ -2249,6 +2285,8 @@ class BatteryEngine:
     def _accept(self, reader_key, name, statuses, now, physical="", candidate_count=0, diagnostics=(), failure_code=""):
         group = {}
         held = {}
+        infos_for_group = ()
+        redaction = _UNSET
         for key in self.by_provider.get(reader_key, {}):
             self.dpi_targets.pop(key, None)
             held[key] = self._control_lease(key)
@@ -2260,7 +2298,10 @@ class BatteryEngine:
                 continue
             if name == "families" and self._family_stopped(status):
                 continue   # the user stopped this device; a poll already in flight must not revive it
-            status = replace(status, name=inventory_safe_name(status.name, self._inventory_groups.get(physical, [])))
+            if redaction is _UNSET:
+                infos_for_group = self._inventory_groups.get(physical, ())
+                redaction = _secret_redaction(_redaction_secrets(infos_for_group))
+            status = replace(status, name=inventory_safe_name(status.name, infos_for_group, redaction))
             key = public_id(status.key)
             if name in self._ambiguous_providers:
                 status = replace(status, legacy_key="")
@@ -2268,7 +2309,6 @@ class BatteryEngine:
             if previous is None and status.legacy_key:
                 previous = self.previous.get(public_id(status.legacy_key))
             group[key] = normalise(status, previous, now, device_pack=self.device_pack)
-            infos_for_group = self._inventory_groups.get(physical, ())
             group[key] = self._charge_spike_guard.observe(
                 key, group[key], now, wired=_is_wired_charging_entry(group[key], infos_for_group)
             )

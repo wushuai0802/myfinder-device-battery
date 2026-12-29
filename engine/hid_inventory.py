@@ -83,38 +83,47 @@ FIELD_REDACTIONS = (
      "[device]"),
 )
 
+# Descriptor strings arrive for every interface on each inventory pass; compile
+# the redaction rules once instead of looking them up through re's pattern cache.
+_FIELD_REDACTIONS = tuple(
+    (re.compile(pattern, re.IGNORECASE), replacement)
+    for pattern, replacement in FIELD_REDACTIONS
+)
+
+# Standard USB `vid_XXXX`, Bluetooth HID `vid&02XXXX` / `vid&XXXX`, plus mi/col.
+_PATH_FIELD_PATTERNS = (
+    ("vid", 4, re.compile(r"(?:^|[&_])vid[_&]([0-9a-f]{4,8})(?:[&_]|$)", re.IGNORECASE)),
+    ("pid", 4, re.compile(r"(?:^|[&_])pid[_&]([0-9a-f]{4})(?:[&_]|$)", re.IGNORECASE)),
+    ("mi", 2, re.compile(r"(?:^|[&_])mi_([0-9a-f]{2})(?:[&_]|$)", re.IGNORECASE)),
+    ("col", 2, re.compile(r"(?:^|[&_])col_?([0-9a-f]{2})(?:[&_]|$)", re.IGNORECASE)),
+)
+
 
 def clean_field(value, instance=""):
     if not isinstance(value, str):
         value = "" if value is None else str(value)
     # Strip invisible format/Bidi controls first so they cannot split paths or serial tokens.
-    value = "".join(ch for ch in value if unicodedata.category(ch) != "Cf")
-    for pattern, replacement in FIELD_REDACTIONS:
-        value = re.sub(pattern, replacement, value, flags=re.IGNORECASE)
+    category = unicodedata.category
+    value = "".join(ch for ch in value if category(ch) != "Cf")
+    for pattern, replacement in _FIELD_REDACTIONS:
+        value = pattern.sub(replacement, value)
     if instance:
         value = re.sub(re.escape(instance), "[private]", value, flags=re.IGNORECASE)
-    return "".join(
-        "" if unicodedata.category(ch) == "Cf"
-        else (" " if unicodedata.category(ch) in ("Cc", "Cs", "Zl", "Zp") else ch)
-        for ch in value[:80]
-    ).strip()
+    out = []
+    for ch in value[:80]:
+        kind = category(ch)
+        if kind == "Cf":
+            continue
+        out.append(" " if kind in ("Cc", "Cs", "Zl", "Zp") else ch)
+    return "".join(out).strip()
 
 
 def path_fields(path):
     parts = path.split("#")
     hardware = parts[1] if len(parts) > 1 else ""
     fields = {}
-    for label, width in (("vid", 4), ("pid", 4), ("mi", 2), ("col", 2)):
-        if label == "col":
-            pattern = rf"(?:^|[&_])col_?([0-9a-f]{{{width}}})(?:[&_]|$)"
-        elif label == "vid":
-            # Match standard USB `vid_XXXX` and Bluetooth HID `vid&02XXXX` / `vid&XXXX`.
-            pattern = r"(?:^|[&_])vid[_&]([0-9a-f]{4,8})(?:[&_]|$)"
-        elif label == "pid":
-            pattern = rf"(?:^|[&_])pid[_&]([0-9a-f]{{{width}}})(?:[&_]|$)"
-        else:
-            pattern = rf"(?:^|[&_]){label}_([0-9a-f]{{{width}}})(?:[&_]|$)"
-        match = re.search(pattern, hardware, re.IGNORECASE)
+    for label, width, pattern in _PATH_FIELD_PATTERNS:
+        match = pattern.search(hardware)
         fields[label] = match[1][-width:].upper() if match else None
     return fields
 
