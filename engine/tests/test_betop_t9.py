@@ -50,7 +50,8 @@ class BetopT9Tests(unittest.TestCase):
     def test_parse_report_maps_discrete_tiers_and_rejects_noise(self):
         self.assertEqual(T9.parse_report(bytes.fromhex("04 02 80 80 80 80 00 00") + bytes(16)), (80, 2))
         self.assertEqual(T9.parse_report(bytes.fromhex("04 0c 80 80 80 80 00 00") + bytes(16)), (100, 4))
-        self.assertEqual(T9.parse_report([0x04, 0x00]), (0, 0))
+        self.assertIsNone(T9.parse_report([0x04, 0x00]))
+        self.assertIsNone(T9.parse_report([0x04, 0x08]))
         self.assertEqual(T9.parse_report([0x04, 0x01]), (50, 1))
         self.assertEqual(T9.parse_report([0x04, 0x03]), (100, 3))
         self.assertIsNone(T9.parse_report([0x04, 0x05]))
@@ -171,6 +172,26 @@ class BetopT9Tests(unittest.TestCase):
              patch.object(T9.time, "monotonic", return_value=float("nan")):
             cards = T9.BetopT9Provider().poll()
         self.assertEqual([c.level for c in cards], [80])
+
+    def test_tier_zero_frames_never_emit_online_zero_card(self):
+        phys = r"pnp:usb\vid_20bc&pid_5073\zeus2-idle"
+        devs = [{
+            "vendor_id": 0x20BC, "product_id": 0x5073, "path": b"t9-ff00-0002-idle",
+            "physical_id": phys, "usage_page": 0xFF00, "usage": 0x0002,
+            "input_report_sizes": {"4": 24},
+        }]
+        fake = _FakePassiveHid([
+            bytes.fromhex("04 00 80 80 80 80 00 00") + bytes(16),
+            bytes.fromhex("04 08 80 80 80 80 00 00") + bytes(16),
+        ])
+        prov = T9.BetopT9Provider()
+        with patch.object(T9.hidlist, "enumerate", return_value=devs), \
+             patch.object(T9.hid, "device", lambda: fake):
+            cards = prov.poll()
+        self.assertEqual(cards, [])
+        self.assertEqual(fake.writes, [])
+        self.assertEqual(fake.features, [])
+        self.assertTrue(fake.closed)
 
 
 if __name__ == "__main__":

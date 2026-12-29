@@ -7,9 +7,10 @@ real hardware captures on `20BC:5073`:
   Report `0x04` (24B on Windows, Output=16B, Feature=0B; SetOutputReport
   returns ERROR_INVALID_FUNCTION).
 - Byte 1 low 3 bits (`raw[1] & 0x07`) encode the 5-entry discrete battery tier
-  table `[0, 50, 80, 100, 100]`. Bit 3 toggles on USB cable plug-in (`0x02`
-  -> `0x0C`), but charging telemetry is not yet established across units so
-  charging stays unknown (`None`).
+  table `[0, 50, 80, 100, 100]`; tier `0` (`0%`) is treated as offline/asleep
+  (`None`) rather than emitting a bogus online `0%` card (#4509). Bit 3 toggles
+  on USB cable plug-in (`0x02` -> `0x0C`), but charging telemetry is not yet
+  established across units so charging stays unknown (`None`).
 - Strictly read-only passive listening (`PASSIVE_READ_ONLY_PROVIDERS`): never
   sends Output or Feature reports.
 """
@@ -70,7 +71,11 @@ def _read_length_for(info: object) -> Optional[int]:
 
 
 def parse_report(raw: object) -> Optional[Tuple[int, int]]:
-    """Parse one unsolicited Report 0x04 frame -> (percent, tier_code)."""
+    """Parse one unsolicited Report 0x04 frame -> (percent, tier_code).
+
+    Tier 0 (0%) means offline/unreported and is rejected so idle receivers never
+    emit a false online 0% card or bypass idle backoff (#4509).
+    """
     if (not isinstance(raw, (bytes, bytearray, list, tuple))
             or len(raw) < 2
             or any(type(b) is not int or not 0 <= b <= 255 for b in raw)):
@@ -78,7 +83,7 @@ def parse_report(raw: object) -> Optional[Tuple[int, int]]:
     if raw[0] != REPORT_ID:
         return None
     code = raw[1] & 0x07
-    if code >= len(LEVEL_TABLE):
+    if code == 0 or code >= len(LEVEL_TABLE):
         return None
     return LEVEL_TABLE[code], code
 

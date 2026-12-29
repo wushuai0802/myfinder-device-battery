@@ -136,6 +136,35 @@ class Triage20261208Wave3Tests(unittest.TestCase):
         self.assertEqual(picked["interface_number"], 3)
         self.assertEqual(prov.device_name(picked), "狼蛛 F-NB98")
 
+    def test_aula_fnb98_alt_product_string_picks_mi03_and_excludes_mi04(self):
+        mi03 = {
+            "vendor_id": 0x05AC, "product_id": 0x024F,
+            "interface_number": 3, "usage_page": 0xFF60, "usage": 0x0061,
+            "product_string": "F-NB98 Dongle",
+            "physical_id": r"pnp:usb\vid_05ac&pid_024f\fnb98",
+            "path": rb"\\?\hid#vid_05ac&pid_024f&mi_03#fnb98",
+            "input_report_length": 33, "output_report_length": 33,
+            "input_report_sizes": {"0": 33}, "output_report_sizes": {"0": 33},
+        }
+        mi04 = dict(
+            mi03, interface_number=4,
+            path=rb"\\?\hid#vid_05ac&pid_024f&mi_04#fnb98",
+            input_report_length=65, output_report_length=65,
+            input_report_sizes={"0": 65}, output_report_sizes={"0": 65},
+        )
+        self.assertTrue(AK.is_candidate_info(mi03))
+        self.assertIn("F-NB98 Dongle", AK.SONIX_AA1018_FALLBACK_PRODUCTS)
+        prov = AK.AulaF108ProProvider()
+        picked = prov._pick([mi04, mi03])
+        self.assertIsNotNone(picked)
+        self.assertEqual(picked["interface_number"], 3)
+        self.assertEqual(prov.device_name(picked), "狼蛛 F-NB98")
+        # MI_04 only and unrelated 05AC:024F product strings must fail closed.
+        self.assertIsNone(prov._pick([mi04]))
+        unrelated = dict(mi03, product_string="Other 024F Dongle")
+        self.assertFalse(AK.is_candidate_info(unrelated))
+        self.assertIsNone(prov._pick([unrelated]))
+
 
 if __name__ == "__main__":
     unittest.main()

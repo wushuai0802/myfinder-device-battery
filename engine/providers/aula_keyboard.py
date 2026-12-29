@@ -74,8 +74,9 @@ PD100M_PRODUCT = "PD100M 2.4G"
 PD100M_NAME = "PD100M 2.4G"
 T88_PRODUCT = "T88-2.4G"
 T88_NAME = "狼途 T88"
-# AULA F-NB98 (05AC:024F, #2322): identical MI_03 FF60:0061 33/33B + MI_04 65/65B Sonix layout.
+# AULA F-NB98 (05AC:024F, #2322 / #4518): identical MI_03 FF60:0061 33/33B + MI_04 65/65B Sonix layout.
 FNB98_PRODUCT = "KB98 Dongle"
+FNB98_ALT_PRODUCT = "F-NB98 Dongle"
 FNB98_NAME = "狼蛛 F-NB98"
 # INFI100 (#2895, 05AC:024F "2.4G Wireless Keyboard"): shares MI_03 FF60:0061 33/33B + MI_04 65/65B Sonix
 # layout; requires BOTH collections on the same physical parent to exclude single-interface QMK/VIA & INFI75.
@@ -83,11 +84,12 @@ INFI100_GENERIC = "2.4G Wireless Keyboard"
 INFI100_GENERIC_NAME = "2.4G 无线键盘（05AC:024F）"
 SONIX_AA1018_FALLBACK_PRODUCTS = frozenset({
     *GANSS_PRODUCTS, LT95PRO_PRODUCT, LT75PRO_PRODUCT, PD100M_PRODUCT, VK75_PRODUCT, VK87_PRODUCT,
-    T88_PRODUCT, FNB98_PRODUCT, INFI100_GENERIC,
+    T88_PRODUCT, FNB98_PRODUCT, FNB98_ALT_PRODUCT, INFI100_GENERIC,
 })
 F108_PRODUCTS = (
     F108_PRODUCT, F108_GENERIC, VK99_PRODUCT, VK75_PRODUCT, VK87_PRODUCT,
-    LT95PRO_PRODUCT, LT75PRO_PRODUCT, PD100M_PRODUCT, T88_PRODUCT, FNB98_PRODUCT, INFI100_GENERIC, *GANSS_PRODUCTS,
+    LT95PRO_PRODUCT, LT75PRO_PRODUCT, PD100M_PRODUCT, T88_PRODUCT, FNB98_PRODUCT, FNB98_ALT_PRODUCT,
+    INFI100_GENERIC, *GANSS_PRODUCTS,
 )
 F108_GENERIC_NAME = "2.4G 无线键盘（05AC:024F）"
 F108_REQUEST = [0x00, 0x20, 0x01] + [0] * 29 + [0x21]
@@ -221,7 +223,7 @@ class AulaF108ProProvider(BatteryHidProvider):
             return PD100M_NAME
         if product == T88_PRODUCT:
             return T88_NAME
-        if product == FNB98_PRODUCT:
+        if product in (FNB98_PRODUCT, FNB98_ALT_PRODUCT):
             return FNB98_NAME
         return self.pids[info["product_id"]]
 
@@ -238,7 +240,8 @@ class AulaF108ProProvider(BatteryHidProvider):
         raw_vendor_cols = list(vendor_cols)
         allowed_mi3 = (
             F108_GENERIC, VK99_PRODUCT, VK75_PRODUCT, VK87_PRODUCT,
-            LT95PRO_PRODUCT, LT75PRO_PRODUCT, PD100M_PRODUCT, T88_PRODUCT, FNB98_PRODUCT, INFI100_GENERIC, *GANSS_PRODUCTS,
+            LT95PRO_PRODUCT, LT75PRO_PRODUCT, PD100M_PRODUCT, T88_PRODUCT, FNB98_PRODUCT, FNB98_ALT_PRODUCT,
+            INFI100_GENERIC, *GANSS_PRODUCTS,
         )
         if any(isinstance(i.get("product_string"), str) and i["product_string"] in allowed_mi3 for i in vendor_cols):
             if any(not isinstance(i.get("product_string"), str) or i["product_string"] not in allowed_mi3 for i in vendor_cols):

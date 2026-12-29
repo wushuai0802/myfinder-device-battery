@@ -1690,7 +1690,7 @@ def discover(paths, excluded=(), *, full=False, paused_physical_ids=()):
                                        "2.4G Dongle", "2.4G Wireless Keyboard", "GS3104T-PRO 2.4G", "GS3108T-PRO 2.4G", "GS3075T 2.4G",
                                        "VK99Pro Wireless Receiver", "VK 75 Wireless Receiver", "VK-87 Wireless Receiver",
                                        "LT95PRO-2.4G", "LT75PRO-2.4G", "PD100M 2.4G", "T88-2.4G", "KB98 Dongle",
-                                       "F99 MAX Dongle")
+                                       "F-NB98 Dongle", "F99 MAX Dongle")
                                    and info.get("interface_number") == 3)))
                          or ((attrs.vendor, attrs.product, caps.page, caps.usage) ==
                              (0x342D, 0xE487, 0xFF60, 0x0061)

@@ -6364,3 +6364,9 @@ Reviewed and not added:
 
 - **Source & evidence**: Community contributor `@z65002` verified on Windows 11 Build 26300 (`#4336` attachments `FLX1.1-电量协议-实测.md`, `FLX电量读取.py`) that `"FLX 2.4G Receiver"` (`04F3:026F`) pushes the same 32-byte Input Report ID `0x04` every 5.00 s passively on `MI_01 Col05` (`000A:0000`, `input_report_length=32`, `input_report_sizes={"4": 32}`), while `MI_01 Col06` is feature-only (`len=[0,0,136]`).
 - **Behavior**: Zero-write passive listener retained in `eweadn_x23` (`PASSIVE_READ_ONLY_PROVIDERS`, no `GET_FEATURE(5)` trigger sent). Selects the unique `MI_01` `000A:0000` collection proving Input Report ID `0x04` (32B). Validates `raw[1]` `linkStatus` (`0` = powered off -> marks offline/historical instead of online stale battery; `1` = online), filters transient `100%` spikes for `15s` after `linkStatus` `0 -> 1` while accepting `<100%` immediately, and rejects `0%` / invalid link values. Display name: `"GANSS FLX1.1"`. Grade C pending `v2.3.1` verification.
+
+### 2026-12-29 Issue 实机排查与修复（#4472, #4509, #4518）
+
+- **#4472 `MCHOSE A5 Ultra`（`3837:100C` `"A5 ultra"`，`engine/compatibility.json`）**：用户升级 `v2.3.1` 后实机验证 2.4G 无线读数正常（`86%`，含 `0x0BDA` 应答头与 `0x11` 21B/65B 回退），已登记至兼容性目录并维持 C 级。
+- **#4509 `BETOP Zeus 2 (BTP-T9)`（`20BC:5073` / `20BC:5075`，`engine/providers/betop_t9.py`）**：`parse_report` 此前将 `raw[1] & 0x07 == 0` 映射为 `(0, 0)` 并输出在线 `约 0%（0/4 档）` 卡片（同时绕过空闲退避）；现将档位 `0` 视作离线/休眠返回 `None`，仅接受有效档位 `1..4`（`50/80/100/100%`），仍保持完全只读被动监听零写入。
+- **#4518 狼蛛 `AULA F-NB98` 别名接收器（`05AC:024F` `"F-NB98 Dongle"`，`engine/providers/aula_keyboard.py` + `engine/topology.py`）**：实机 `ver=0130` 诊断证实其与 `#2322` `"KB98 Dongle"` 接口布局完全一致（`MI_03 FF60:0061` `33/33B` + `MI_04 FF60:0061` `65/65B`）。已将 `"F-NB98 Dongle"` 纳入精确产品名白名单、`SONIX_AA1018_FALLBACK_PRODUCTS` 及 `topology.py` `MI_03` 报告证明门控，仍严禁触碰 `MI_04` 与未列名 `05AC:024F` 设备；保持 C 级待实机验证。
