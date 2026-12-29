@@ -200,7 +200,11 @@ begin
     Exit;
   if Length(ManifestBytes) <= 0 then
     Exit;
-  ManifestText := String(ManifestBytes);
+  ManifestText := UTF8Decode(ManifestBytes);
+  if (Length(ManifestText) >= 1) and (Ord(ManifestText[1]) = $FEFF) then
+    Delete(ManifestText, 1, 1);
+  if ManifestText = '' then
+    Exit;
   KeyPos := Pos('"files"', ManifestText);
   if KeyPos <= 0 then
     Exit;
@@ -254,6 +258,7 @@ var
   VersionJson: String;
   ReceiptJson: String;
   InstallJson: String;
+  InstallUtf8: AnsiString;
   FilesJson: String;
 begin
   DataDir := ExpandConstant('{localappdata}\MyFinderDeviceBattery');
@@ -272,7 +277,7 @@ begin
     '  "installDirectory": "' + InstallDirJson + '",' + #13#10 +
     '  "executablePath": "' + ExePathJson + '"' + #13#10 +
     '}' + #13#10;
-  SaveStringToFile(AddBackslash(DataDir) + 'install-receipt.json', ReceiptJson, False);
+  SaveStringToFile(AddBackslash(DataDir) + 'install-receipt.json', UTF8Encode(ReceiptJson), False);
 
   if TryBuildSchema2FilesJson(AppDir, FilesJson) then
   begin
@@ -299,8 +304,9 @@ begin
       '  "ExecutablePath": "' + ExePathJson + '"' + #13#10 +
       '}' + #13#10;
   end;
-  SaveStringToFile(AddBackslash(DataDir) + 'install.json', InstallJson, False);
-  SaveStringToFile(AddBackslash(AppDir) + '.myfinder-device-battery-install.json', InstallJson, False);
+  InstallUtf8 := UTF8Encode(InstallJson);
+  SaveStringToFile(AddBackslash(DataDir) + 'install.json', InstallUtf8, False);
+  SaveStringToFile(AddBackslash(AppDir) + '.myfinder-device-battery-install.json', InstallUtf8, False);
 end;
 
 procedure CurStepChanged(CurStep: TSetupStep);
@@ -344,7 +350,7 @@ begin
   begin
     if LoadStringFromFile(CompatReceiptPath, CompatContent) then
     begin
-      if Pos(Lowercase(EscapeJsonString(AppDir)), Lowercase(String(CompatContent))) > 0 then
+      if Pos(Lowercase(EscapeJsonString(AppDir)), Lowercase(UTF8Decode(CompatContent))) > 0 then
         DeleteFile(CompatReceiptPath);
     end;
   end;

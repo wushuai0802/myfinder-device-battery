@@ -104,6 +104,9 @@ Assert ($iss -match "'--exit'" -and $iss -notmatch '(?i)taskkill\s+/f') 'ISS req
 Assert ($iss -match 'StartupApproved\\StartupFolder' -and $iss -match 'FirstByte\s*=\s*3' -and $iss -match 'FirstByte\s*=\s*7') 'ISS honors Windows StartupApproved disabled state'
 Assert ($iss -match 'install-receipt\.json' -and $iss -match 'install\.json' -and $iss -match '\.myfinder-device-battery-install\.json') 'ISS writes compatible portable/installer receipts'
 Assert ($iss -match 'GetSHA256OfFile' -and $iss -match '"Schema": 2' -and $iss -match 'package-manifest\.json') 'ISS builds Schema 2 ownership receipt from package-manifest.json with SHA-256'
+Assert ($iss -match 'UTF8Decode\s*\(\s*ManifestBytes\s*\)' -and $iss -notmatch 'String\s*\(\s*ManifestBytes\s*\)') 'ISS decodes package-manifest.json as UTF-8 instead of ANSI'
+Assert ($iss -match 'UTF8Encode\s*\(\s*InstallJson\s*\)' -and $iss -match 'UTF8Encode\s*\(\s*ReceiptJson\s*\)') 'ISS writes install receipts as UTF-8 without ANSI transcoding'
+Assert ($iss -match 'UTF8Decode\s*\(\s*CompatContent\s*\)') 'ISS decodes compat install.json as UTF-8 during uninstall'
 Assert ($iss -notmatch '(?im)^\[UninstallDelete\]') 'ISS avoids [UninstallDelete] so user data is never wiped automatically'
 $builderText = [IO.File]::ReadAllText($builderPath, [Text.Encoding]::UTF8)
 Assert ($builderText -match 'Inno Setup 6_is1') 'Build-Installer.ps1 probes Inno Setup 6 registry keys'

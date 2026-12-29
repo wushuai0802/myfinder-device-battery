@@ -1,5 +1,14 @@
 # Changelog
 
+## v2.4.3（2026-12-30）
+
+本版为安装器编码热修版本，修复 **`v2.4.2` 单文件 `.exe` 安装包在中文 Windows 下写入安装回执时的 UTF-8/ANSI 乱码缺陷**（已通过 `v2.4.2` `.exe` 安装的用户直接覆盖运行 `v2.4.3` 安装包即可自动修复），并完整延续 `v2.4.2` 全部更新。维持内置 **134 个读取器、71 个声明式方案族**，双语词典 **1,371 键**，素材库为 **V2.3（481 张）**。
+
+### 重点修复
+
+- **修复 Inno Setup 安装器中文路径回执乱码（`installer/MyFinderDeviceBattery.iss`）**：`v2.4.2` `.exe` 在 `TryBuildSchema2FilesJson`、`WriteInstallReceipts`、`RemoveInstallerReceipts` 中误将 UTF-8 字节按系统 ANSI（CP936/GBK）转码，导致 `install.json` 与 `.myfinder-device-battery-install.json` 中的中文脚本文件名损坏为 `一键安装自?bat` / `一键卸载自?bat`，触发 `Read-DeviceBatteryReceipt` 报错（`Unsafe package-relative path.`）并影响识别稳定安装态。现统一使用 Inno Setup 原生 `UTF8Decode` / `UTF8Encode`（并剥离可选 UTF-8 BOM，保持 `package-manifest.json` 原始字节长度），并补充静态回归测试断言。
+- **完整延续 `v2.4.2` 全部修复与设备支持**：在线更新后自动回退旧版本双根因修复（Windows PowerShell 5.1 `[Nullable[DateTime]]` 拆箱兼容 + `v2.3.0`–`v2.4.1` 旧版更新器握手兼容 + `Schema: 1` 原地升级快照兼容）、`Corsair HS80 RGB Wireless`（`1B1C:0A73`，`#4589`）、`VXE V87 2.4G dongle`（`3554:FA09`，`#4537`）与 `AKG N9 Hybrid`（`0ECB:20D9`，`#2578` / `#4586`）实机验证记录。
+
 ## v2.4.2（2026-12-29）
 
 本版为紧急稳定性与自更新热修版本，彻底修复 **在线更新后自动回退旧版本**（双根因）并新增两款高频外设只读支持候选。维持内置 **134 个读取器、71 个声明式方案族**，双语词典 **1,371 键**，素材库为 **V2.3（481 张）**（新增设备支持项统一标为 **C 级待实机验证**）。

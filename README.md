@@ -4,18 +4,20 @@
 
 Windows 10/11 x64 上的多品牌无线鼠标、键盘、耳机与手柄电量显示工具；原生适配 MyFinder / MyDockFinder，亦可作为独立系统托盘应用与桌面电量插件使用。
 
-> **快速下载（正式版 `v2.4.2` · 开源免费无广告）**
-> - **版本更新说明**：[正式版 `v2.4.2`（Latest）](https://github.com/wushuai0802/myfinder-device-battery/releases/tag/v2.4.2) ｜ [全部版本日志 (`Releases`)](https://github.com/wushuai0802/myfinder-device-battery/releases)（GitHub 仅发布文字说明与源码，不附带 `.zip` / `.exe` 安装包）
-> - **国内高速网盘直下**（四大网盘目录均**同步提供单文件一键安装版 `MyFinderDeviceBattery-Setup-v2.4.2-x64.exe` 与免解压绿色文件夹版 `myfinder-device-battery-v2.4.2-windows-x64`**，任选其一即可）：
+> **快速下载（正式版 `v2.4.3` · 开源免费无广告）**
+> - **版本更新说明**：[正式版 `v2.4.3`（Latest）](https://github.com/wushuai0802/myfinder-device-battery/releases/tag/v2.4.3) ｜ [全部版本日志 (`Releases`)](https://github.com/wushuai0802/myfinder-device-battery/releases)（GitHub 仅发布文字说明与源码，不附带 `.zip` / `.exe` 安装包）
+> - **国内高速网盘直下**（四大网盘目录均**同步提供单文件一键安装版 `MyFinderDeviceBattery-Setup-v2.4.3-x64.exe` 与免解压绿色文件夹版 `myfinder-device-battery-v2.4.3-windows-x64`**，任选其一即可）：
 >   - **夸克网盘**：[点击下载](https://pan.quark.cn/s/830cd77d3acc)
 >   - **百度网盘**：[点击下载](https://pan.baidu.com/s/1q1AgkUwLMsf8ohr4Asol8Q?pwd=w787)（提取码：`w787`）
 >   - **UC 网盘**：[点击下载](https://drive.uc.cn/s/bb1c3997ffb14?public=1)
 >   - **迅雷网盘**：[点击下载](https://pan.xunlei.com/s/VP9CvwNUiYxJtPMf2IFQ0f5YA1?pwd=uigr)（提取码：`uigr`）
 > - **外设与硬件卡片透明图片素材库（可选 · V2.3 · 481 张免水印透明 PNG，四网盘同步）**：[夸克网盘](https://pan.quark.cn/s/018a9a78cdc8) ｜ [百度网盘](https://pan.baidu.com/s/1abpEt_Xmo9ompO5c0cfQpg?pwd=j358)（提取码：`j358`） ｜ [UC 网盘](https://drive.uc.cn/s/dfac4eaa66bb4?public=1) ｜ [迅雷网盘](https://pan.xunlei.com/s/VP9DghgphqGqpcv6IelIwHx9A1?pwd=8u8j)（提取码：`8u8j`）（含 28 张原创 3D 通用模板 + 热门鼠标/键盘/耳机/手柄/麦克风/音箱/显示器/显卡/桌搭配件透明图，支持一键自动匹配，不占主程序体积）
 
-当前源码版本 **2.4.2 正式版**，适用于 Windows 10/11 x64。原生界面使用系统 .NET Framework，发行包内置设备读取组件，无需用户安装 Python、厂商驱动或填写 VID/PID。
+当前源码版本 **2.4.3 正式版**，适用于 Windows 10/11 x64。原生界面使用系统 .NET Framework，发行包内置设备读取组件，无需用户安装 Python、厂商驱动或填写 VID/PID。
 
-`2.4.2` 正式版聚焦 **彻底修复在线更新自动回退旧版（双根因）** 并补齐两款高频外设支持（内置 **134 个读取器、71 个声明式方案族、1,371 双语键**）：
+`2.4.3` 正式版为 **安装器编码热修版本**，并完整延续 `v2.4.2` 的自更新自动回退修复与新增外设支持（内置 **134 个读取器、71 个声明式方案族、1,371 双语键**）：
+
+- **`v2.4.3` 重点修复**：修复 `v2.4.2` 单文件 `.exe` 安装包在中文 Windows 下误按 ANSI/GBK 写入 `install.json` 导致中文脚本路径（如 `一键安装自启.bat`）乱码并影响识别安装态的问题（改用 Inno Setup 原生 `UTF8Decode` / `UTF8Encode`）；已运行 `v2.4.2` `.exe` 的用户直接覆盖安装 `v2.4.3` 即可自动修复。
 
 - **`v2.4.2` 重点修复**：彻底修复 Windows PowerShell 5.1 `[Nullable[DateTime]]` 拆箱导致启动健康握手必然失败并回滚旧版的问题，并兼容旧版更新器使 `v2.3.0`–`v2.4.1` 可直接在线直升 `v2.4.2`（`#4574` / `#4532`）；同步修复 `v2.4.0`/`v2.4.1` `.exe` 安装包写出 `Schema: 1` 导致原位更新中止的问题（新版直写 `Schema: 2` 且兼容 `Schema: 1` 回滚快照）；新增 `Corsair HS80 RGB Wireless` 接收器（`1B1C:0A73`，`#4589`）与 `VXE V87 2.4G dongle`（`3554:FA09`，`#4537`）只读候选（C 级待实机验证），记录 `AKG N9 Hybrid`（`0ECB:20D9`，`#2578` / `#4586`）实机对照一致。
 
@@ -56,8 +58,8 @@ Windows 10/11 x64 上的多品牌无线鼠标、键盘、耳机与手柄电量�
 
 ### 1. 获取发行包
 
-- **GitHub 版本公告**：[正式版 `v2.4.2`（Latest）](https://github.com/wushuai0802/myfinder-device-battery/releases/tag/v2.4.2) ｜ [历史版本 (`Releases`)](https://github.com/wushuai0802/myfinder-device-battery/releases)（仅发布更新说明，不提供二进制包下载）
-- **国内网盘高速分发**（**同步提供单文件一键安装版 `MyFinderDeviceBattery-Setup-v2.4.2-x64.exe` 与免解压绿色文件夹版 `myfinder-device-battery-v2.4.2-windows-x64`**，内含最新版程序及《版本更新说明.txt》《使用教程.txt》）：
+- **GitHub 版本公告**：[正式版 `v2.4.3`（Latest）](https://github.com/wushuai0802/myfinder-device-battery/releases/tag/v2.4.3) ｜ [历史版本 (`Releases`)](https://github.com/wushuai0802/myfinder-device-battery/releases)（仅发布更新说明，不提供二进制包下载）
+- **国内网盘高速分发**（**同步提供单文件一键安装版 `MyFinderDeviceBattery-Setup-v2.4.3-x64.exe` 与免解压绿色文件夹版 `myfinder-device-battery-v2.4.3-windows-x64`**，内含最新版程序及《版本更新说明.txt》《使用教程.txt》）：
   - **夸克网盘**：[打开下载](https://pan.quark.cn/s/830cd77d3acc)
   - **百度网盘**：[打开下载](https://pan.baidu.com/s/1q1AgkUwLMsf8ohr4Asol8Q?pwd=w787)（提取码：`w787`）
   - **UC 网盘**：[打开下载](https://drive.uc.cn/s/bb1c3997ffb14?public=1)
@@ -66,7 +68,7 @@ Windows 10/11 x64 上的多品牌无线鼠标、键盘、耳机与手柄电量�
 
 ### 2. 保存完整文件夹并选择运行方式
 
-从任意国内网盘下载单文件 **`MyFinderDeviceBattery-Setup-v2.4.2-x64.exe`** 直接双击安装，或下载整个 **`myfinder-device-battery-v2.4.2-windows-x64`（或当前最新版本号对应）完整文件夹**到本地（绿色版务必完整保留 `outputs/`、`engine/`、`lang/`、`plugins/` 等目录，切勿只单独下载或移动 `.exe` / `.bat`）：
+从任意国内网盘下载单文件 **`MyFinderDeviceBattery-Setup-v2.4.3-x64.exe`** 直接双击安装，或下载整个 **`myfinder-device-battery-v2.4.3-windows-x64`（或当前最新版本号对应）完整文件夹**到本地（绿色版务必完整保留 `outputs/`、`engine/`、`lang/`、`plugins/` 等目录，切勿只单独下载或移动 `.exe` / `.bat`）：
 
 | 使用方式 | 操作步骤 | 适用场景与更新体验 |
 | --- | --- | --- |
