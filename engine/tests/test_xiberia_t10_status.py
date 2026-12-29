@@ -184,19 +184,54 @@ class T10StatusTests(unittest.TestCase):
         self.assertIsNone(entry.working)
 
     def test_silence_never_falls_back_to_legacy_constant_100(self):
-        # #4019: a cold/silent T10 used to fall back to 55 65 00 00, which answers a
-        # constant 55 65 00 64 (false 100%). The T10 now only uses its status read.
+        # #4019/#4528: a cold/silent T10 never falls back to legacy 55 65 00 00
+        # (false 100%). On complete silence, it may try safe battery_556501
+        # (55 65 01), which still strictly rejects 55 65 00 64.
+        safe_req = bytes(frame("55 65 01"))
         dev = FakeDevice([[], frame("55 65 00 64")])
         statuses, provider = poll([t10_collection()], dev)
         self.assertEqual(statuses, [])
         self.assertNotIn(LEGACY_REQUEST, dev.writes)
-        self.assertEqual(dev.writes, [STATUS_REQUEST])
+        self.assertEqual(dev.writes, [STATUS_REQUEST, safe_req])
         key = "xiberia|" + families.memory_key(T10_PARENT)
         self.assertIsNone(provider.memory.snapshot()[key]["working"])
+
+        # If both remain silent, no card is emitted and neither read is marked working.
+        silent_dev = FakeDevice([[], []])
+        statuses_silent, provider_silent = poll([t10_collection()], silent_dev)
+        self.assertEqual(statuses_silent, [])
+        self.assertEqual(silent_dev.writes, [STATUS_REQUEST, safe_req])
+        self.assertIsNone(provider_silent.memory.snapshot()[key]["working"])
+
+        # If t10_status is silent and safe 55 65 01 answers a valid reading, accept it.
+        fallback_ok = FakeDevice([[], frame("55 65 4E 02")])
+        statuses_ok, provider_ok = poll([t10_collection()], fallback_ok)
+        self.assertEqual([s.level for s in statuses_ok], [78])
+        self.assertEqual(fallback_ok.writes, [STATUS_REQUEST, safe_req])
+        self.assertEqual(provider_ok.memory.snapshot()[key]["working"], "battery_556501")
+
+        # Next poll on a responsive t10_status still works cleanly via status_read first.
         next_dev = FakeDevice([status_frame(percent=24)])
         statuses, _ = poll([t10_collection()], next_dev, provider)
         self.assertEqual([s.level for s in statuses], [24])
         self.assertEqual(next_dev.writes, [STATUS_REQUEST])
+
+    def test_echo_asleep_rejected_and_anomaly_never_try_battery_556501(self):
+        safe_req = bytes(frame("55 65 01"))
+        prelude_req = bytes.fromhex("55 AA 55 AA 55").ljust(64, b"\0")
+        for label, replies, expected in (
+            ("echo", [list(STATUS_REQUEST), []], [STATUS_REQUEST]),
+            ("asleep", [status_frame(state=0), [], status_frame(state=0)], [STATUS_REQUEST, prelude_req, STATUS_REQUEST]),
+            ("rejected", [status_frame(state=3)], [STATUS_REQUEST]),
+        ):
+            with self.subTest(label=label):
+                dev = FakeDevice(replies)
+                with patch.object(runner.time, "sleep"):
+                    statuses, _ = poll([t10_collection()], dev)
+                self.assertEqual(statuses, [])
+                self.assertEqual(dev.writes, expected)
+                self.assertNotIn(safe_req, dev.writes)
+                self.assertNotIn(LEGACY_REQUEST, dev.writes)
 
     def test_historical_working_legacy_key_is_dropped_safely(self):
         # A family-memory.json written by an older build names "battery" as the

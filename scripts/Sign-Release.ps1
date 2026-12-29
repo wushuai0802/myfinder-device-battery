@@ -10,7 +10,8 @@ param(
     # Writes a separate offline ZIP (online ZIP + embedded package-manifest.json.sig) under
     # <ReleaseDirectory>\offline-signed\. The online ZIP and SHA256SUMS.txt stay byte-identical,
     # because v2.0.x online clients reject any unlisted entry such as an embedded signature.
-    [switch]$CreateOfflineSignedZip
+    [switch]$CreateOfflineSignedZip,
+    [string]$InstallerPath
 )
 $ErrorActionPreference='Stop'
 $release=[IO.Path]::GetFullPath($ReleaseDirectory)
@@ -41,8 +42,8 @@ $existingLock=$null
 if(Test-Path -LiteralPath $releaseLockPath){
     try{$existingLock=Get-Content -LiteralPath $releaseLockPath -Raw -Encoding UTF8 | ConvertFrom-Json}catch{throw 'release-lock.json is unreadable; restore it or use a fresh release directory.'}
     if($existingLock.schema -ne 1 -or $existingLock.kind -cne 'release-lock'){throw 'release-lock.json has an unknown schema.'}
-    if($AuthenticodePfxPath -or $AuthenticodeThumbprint -or $CreateOfflineSignedZip){
-        throw 'This release is already locked (release-lock.json); Authenticode or a new offline ZIP needs a fresh release directory.'
+    if($AuthenticodePfxPath -or $AuthenticodeThumbprint -or $CreateOfflineSignedZip -or $InstallerPath){
+        throw 'This release is already locked (release-lock.json); Authenticode, a new offline ZIP or installer signing needs a fresh release directory.'
     }
 }
 # Root brand launcher; Manifest.Common.ps1 is the source of truth when it is available.
@@ -110,7 +111,57 @@ function Update-ReleaseChecksumLine([string]$SumsPath,[string]$ZipPath){
         [IO.File]::Replace($temporary,$SumsPath,[NullString]::Value)
     }finally{if(Test-Path -LiteralPath $temporary){Remove-Item -LiteralPath $temporary -Force}}
 }
-function Invoke-ReleaseAuthenticode([string]$Directory,[string]$ReleaseDir){
+function Write-ReleaseTextAtomic([string]$Destination,[string]$Text){
+    $temporary=$Destination+'.'+[Guid]::NewGuid().ToString('N')+'.tmp'
+    try {
+        [IO.File]::WriteAllText($temporary,$Text,(New-Object Text.UTF8Encoding($false)))
+        if(Test-Path -LiteralPath $Destination){[IO.File]::Replace($temporary,$Destination,[NullString]::Value)}else{[IO.File]::Move($temporary,$Destination)}
+    }finally{if(Test-Path -LiteralPath $temporary){Remove-Item -LiteralPath $temporary -Force}}
+}
+function Assert-ReleaseInstallerCandidate([string]$Path,[string]$ReleaseDir){
+    if([string]::IsNullOrWhiteSpace($Path)){throw 'Installer path is empty.'}
+    $full=[IO.Path]::GetFullPath($Path)
+    if($full.StartsWith('\\')){throw 'InstallerPath must be a local file path (UNC is not supported).'}
+    if(-not (Test-Path -LiteralPath $full -PathType Leaf)){throw ('Installer file does not exist: '+$full)}
+    $item=Get-Item -LiteralPath $full -Force
+    if(($item.Attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0){throw ('InstallerPath cannot be a symlink or reparse point: '+$full)}
+    $root=[IO.Path]::GetPathRoot($full).TrimEnd([char]92,[char]47)
+    $cursor=Split-Path -Parent $full
+    while(-not [string]::IsNullOrWhiteSpace($cursor)){
+        $trimmed=$cursor.TrimEnd([char]92,[char]47)
+        if($trimmed -ieq $root){break}
+        if(Test-Path -LiteralPath $trimmed){
+            $anc=Get-Item -LiteralPath $trimmed -Force
+            if(($anc.Attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0){throw ('InstallerPath ancestor cannot be a symlink or reparse point: '+$trimmed)}
+        }
+        $parent=Split-Path -Parent $trimmed
+        if([string]::IsNullOrWhiteSpace($parent) -or $parent -ieq $trimmed){break}
+        $cursor=$parent
+    }
+    $instDir=[IO.Path]::GetDirectoryName($full).TrimEnd([char]92,[char]47)
+    $relNorm=$ReleaseDir.TrimEnd([char]92,[char]47)
+    if($instDir -ine $relNorm){throw 'InstallerPath must reside directly inside ReleaseDirectory.'}
+    if($item.Length -lt 2 -or $item.Length -gt 104857600){throw ('Installer size out of bounds (2..104857600): '+$item.Length)}
+    $magic=New-Object byte[] 2
+    $fs=[IO.File]::OpenRead($full)
+    try{$read=$fs.Read($magic,0,2)}finally{$fs.Dispose()}
+    if($read -ne 2 -or $magic[0] -ne 0x4D -or $magic[1] -ne 0x5A){throw 'Installer file is not a valid Windows PE executable (missing MZ header).'}
+    return $full
+}
+function Update-ReleaseChecksumEntry([string]$SumsPath,[string]$FileName,[string]$Sha256Hex){
+    $pattern='\A[a-fA-F0-9]{64}  '+[regex]::Escape($FileName)+'\z'
+    $lines=@([IO.File]::ReadAllText($SumsPath).Replace("`r",'').Split("`n") | Where-Object {$_.Length -gt 0})
+    $hits=@($lines | Where-Object {$_ -cmatch $pattern})
+    if($hits.Count -gt 1){throw ('SHA256SUMS.txt lists '+$FileName+' more than once.')}
+    $newLine=$Sha256Hex.ToLowerInvariant()+'  '+$FileName
+    $updated=if($hits.Count -eq 1){
+        @($lines | ForEach-Object {if($_ -cmatch $pattern){$newLine}else{$_}})
+    }else{
+        @($lines + @($newLine))
+    }
+    Write-ReleaseTextAtomic $SumsPath (($updated -join [Environment]::NewLine)+[Environment]::NewLine)
+}
+function Invoke-ReleaseAuthenticode([string]$Directory,[string]$ReleaseDir,[string]$ExtraInstaller=''){
     if(-not $AuthenticodePfxPath -and -not $AuthenticodeThumbprint){return}
     if($AuthenticodePfxPath -and $AuthenticodeThumbprint){throw 'Specify either a PFX path or a certificate thumbprint.'}
     $existingZips=@(Get-ChildItem -LiteralPath $ReleaseDir -File -Filter '*.zip' -ErrorAction SilentlyContinue)
@@ -163,6 +214,11 @@ function Invoke-ReleaseAuthenticode([string]$Directory,[string]$ReleaseDir){
             if($LASTEXITCODE -ne 0){throw 'Authenticode signing failed.'}
             if((Get-AuthenticodeSignature -LiteralPath $file).Status -ne 'Valid'){throw 'Authenticode verification failed.'}
             $signedFiles[$relative]=$file
+        }
+        if(-not [string]::IsNullOrWhiteSpace($ExtraInstaller)){
+            try{$toolOutput=& $toolPath @signArgs $ExtraInstaller 2>&1}catch{throw 'Authenticode signing failed for installer.'}
+            if($LASTEXITCODE -ne 0){throw 'Authenticode signing failed for installer.'}
+            if((Get-AuthenticodeSignature -LiteralPath $ExtraInstaller).Status -ne 'Valid'){throw 'Authenticode verification failed for installer.'}
         }
         if($signedFiles.Count -eq 0){throw 'Authenticode was requested, but no executable files were found to sign.'}
         if($signedFiles.Count -gt 0 -and (Test-Path -LiteralPath (Join-Path $Directory 'package-manifest.json'))){
@@ -240,13 +296,24 @@ try {
     if(@(Get-ChildItem -LiteralPath $release -File -Filter '*.zip').Count -gt 1){
         throw 'Multiple ZIP files in the release directory are ambiguous; keep exactly one release ZIP. No signature was written.'
     }
+    $zipsBefore=@(Get-ChildItem -LiteralPath $release -File -Filter '*.zip')
+    if($zipsBefore.Count -gt 1){
+        throw 'Multiple ZIP files in the release directory are ambiguous; keep exactly one release ZIP. No signature was written.'
+    }
+    $installerFull=$null
+    if(-not [string]::IsNullOrWhiteSpace($InstallerPath)){
+        if($zipsBefore.Count -ne 1){throw 'InstallerPath requires exactly one online release ZIP.'}
+        $installerFull=Assert-ReleaseInstallerCandidate $InstallerPath $release
+        $preCheckFinal=Assert-ReleaseFinalZip $zipsBefore[0].FullName $unpacked $sums -Label 'Online release ZIP'
+        $expectedInstName='MyFinderDeviceBattery-Setup-v'+$preCheckFinal.Version+'-x64.exe'
+        if([IO.Path]::GetFileName($installerFull) -cne $expectedInstName){
+            throw ('Installer filename mismatch (expected '+$expectedInstName+'): '+[IO.Path]::GetFileName($installerFull))
+        }
+    }
     $authTarget=$release;if($unpacked){$authTarget=$unpacked}
     $authenticodeRebuild=[bool]($AuthenticodePfxPath -or $AuthenticodeThumbprint)
-    Invoke-ReleaseAuthenticode $authTarget $release
-    # Read checksums only after Authenticode, which may have rebuilt the ZIP and refreshed SHA256SUMS.txt.
-    $bytes=[IO.File]::ReadAllBytes($sums)
-    $signature=$private.SignData($bytes,$oid)
-    if(-not $public.VerifyData($bytes,$oid,$signature)){throw 'The signing key does not match the application public key; no signature was written.'}
+    $extraInstallerArg=if($null -ne $installerFull){$installerFull}else{''}
+    Invoke-ReleaseAuthenticode $authTarget $release $extraInstallerArg
     $zips=@(Get-ChildItem -LiteralPath $release -File -Filter '*.zip')
     if($zips.Count -gt 1){throw 'Multiple ZIP files in the release directory are ambiguous; keep exactly one release ZIP. No signature was written.'}
     if($unpacked){$manifestBytes=[IO.File]::ReadAllBytes((Join-Path $unpacked 'package-manifest.json'))}
@@ -278,6 +345,30 @@ try {
             throw 'The release ZIP does not match build-lock.json (version, ZIP SHA-256/bytes or manifest SHA-256); no signature was written.'
         }
     }
+    $installerLock=$null
+    if($null -ne $installerFull){
+        $instName=[IO.Path]::GetFileName($installerFull)
+        $instBytes=(Get-Item -LiteralPath $installerFull -Force).Length
+        $instSha=(Get-DeviceBatteryFileHash $installerFull).ToLowerInvariant()
+        Update-ReleaseChecksumEntry $sums $instName $instSha
+        Write-ReleaseTextAtomic ($installerFull+'.sha256') ($instSha+'  '+$instName+[Environment]::NewLine)
+        $installerLock=[ordered]@{path=$instName;bytes=[long]$instBytes;sha256=$instSha}
+    }
+    if($existingLock -and $existingLock.PSObject.Properties['installer'] -and $null -ne $existingLock.installer){
+        $lockedInstPath=Join-Path $release ([string]$existingLock.installer.path)
+        if(-not (Test-Path -LiteralPath $lockedInstPath -PathType Leaf)){
+            throw 'release-lock.json references an installer file that is missing on disk; no signature was written.'
+        }
+        $actualInstBytes=(Get-Item -LiteralPath $lockedInstPath -Force).Length
+        $actualInstSha=(Get-DeviceBatteryFileHash $lockedInstPath).ToLowerInvariant()
+        if([long]$existingLock.installer.bytes -ne $actualInstBytes -or [string]$existingLock.installer.sha256 -cne $actualInstSha){
+            throw 'On-disk installer differs from release-lock.json; no signature was written.'
+        }
+    }
+    # Read checksums only after Authenticode and optional installer checksum upsert.
+    $bytes=[IO.File]::ReadAllBytes($sums)
+    $signature=$private.SignData($bytes,$oid)
+    if(-not $public.VerifyData($bytes,$oid,$signature)){throw 'The signing key does not match the application public key; no signature was written.'}
     $checksumsSha=(Get-DeviceBatteryFileHash $sums).ToLowerInvariant()
     if($existingLock -and (-not $onlineFinal -or $existingLock.onlineZip.sha256 -cne $onlineFinal.Sha256 -or
         $existingLock.manifestSha256 -cne $onlineFinal.ManifestSha256 -or $existingLock.checksumsSha256 -cne $checksumsSha)){
@@ -335,10 +426,12 @@ try {
                 signatureFiles=$signatureFiles.ToArray()
                 timestampUtc=[DateTime]::UtcNow.ToString('yyyy-MM-ddTHH:mm:ssZ',[Globalization.CultureInfo]::InvariantCulture)
             }
+            if($null -ne $installerLock){$releaseLock['installer']=$installerLock}
             $null=Write-DeviceBatteryLockFile $releaseLockPath $releaseLock
             Write-Output ('Release lock written: '+$releaseLockPath)
         }
     }
     Write-Output 'SHA256SUMS.txt.sig and available package-manifest.json.sig files created and verified with the built-in public key.'
+    if($null -ne $installerFull){Write-Output ('Signed installer recorded in SHA256SUMS.txt and release-lock.json: '+$installerFull)}
     if($offlineZip){Write-Output ('Offline signed ZIP (embedded package-manifest.json.sig, not for online mirrors): '+$offlineZip)}
 }finally{if($private){$private.Dispose()};if($public){$public.Dispose()}}

@@ -102,8 +102,12 @@ class ReleasePolicyTests(unittest.TestCase):
             self.assertIn(key, sign_ps1)
         for key in ("fileCount=", "zip=[ordered]@{path="):
             self.assertIn(key, package_ps1)
-        for key in ("onlineZip=", "offlineSignedZip=", "signatureFiles=", "checksumsSha256="):
-            self.assertIn(key, sign_ps1)
+        self.assertIn("onlineZip=", sign_ps1)
+        self.assertIn("offlineSignedZip=", sign_ps1)
+        self.assertIn("signatureFiles=", sign_ps1)
+        self.assertIn("checksumsSha256=", sign_ps1)
+        self.assertRegex(sign_ps1, r"\[string\]\$InstallerPath\b")
+        self.assertIn("['installer']=", sign_ps1)
         self.assertIn("Lock file already exists and is immutable", common)
         self.assertNotRegex(common + package_ps1 + sign_ps1, r"(?i)&\s*git\b|git\.exe")   # offline: never shells out to git
 

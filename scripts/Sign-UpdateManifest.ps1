@@ -12,7 +12,7 @@ param(
     [string]$UcUrl='https://drive.uc.cn/s/bb1c3997ffb14?public=1',
     [string]$XunleiUrl='https://pan.xunlei.com/s/VP9CvwNUiYxJtPMf2IFQ0f5YA1?pwd=uigr',
     [string]$XunleiExtractCode='uigr',
-    [string]$Notice='已启用国内四网盘直连分发，请下载完整文件夹（勿只下载单个 .bat/.exe）后运行安装或启动。',
+    [string]$Notice='已启用国内四网盘直连分发，支持单文件 .exe 一键安装版或免解压完整文件夹版（绿色版勿只下载单个 .bat/.exe）。',
     [string]$MinSupportedVersion='',
     [Parameter(Mandatory=$true)][long]$Seq,
     [int]$ValidDays=90,

@@ -615,6 +615,45 @@ class ElanTouchpadVgnZhouAndFlight2Tests(unittest.TestCase):
                 "physical_id": r"pnp:acpi\syna2ba6\4&5678",
                 "path": rb"\\?\hid#syna2ba6&col01#1",
             },
+            # #4529 ASUS 0B05:0101 built-in HIDI2C touchpad with collection: physical_id
+            {
+                "vendor_id": 0x0B05,
+                "product_id": 0x0101,
+                "usage_page": 0x0001,
+                "usage": 0x0002,
+                "product_string": "HIDI2C Device",
+                "physical_id": r"collection:\\?\hid#asue120b&col01#5&1234",
+                "path": rb"\\?\hid#asue120b&col01#5&1234",
+            },
+            {
+                "vendor_id": 0x0B05,
+                "product_id": 0x0101,
+                "usage_page": 0xFF00,
+                "usage": 0x00C5,
+                "product_string": "HIDI2C Device",
+                "physical_id": r"collection:\\?\hid#asue120b&col01#5&1234",
+                "path": rb"\\?\hid#asue120b&col02#5&1234",
+            },
+            # #4182 ELAN 04F3:3240 built-in I2C touchpad with collection: physical_id
+            {
+                "vendor_id": 0x04F3,
+                "product_id": 0x3240,
+                "usage_page": 0x0001,
+                "usage": 0x0002,
+                "product_string": "HIDI2C Device",
+                "physical_id": r"collection:\\?\hid#ven_04f3&dev_3240&col01#5&5678",
+                "path": rb"\\?\hid#ven_04f3&dev_3240&col01#5&5678",
+            },
+            # BLE peripheral MUST NEVER be suppressed even if product_string mentions HIDI2C
+            {
+                "vendor_id": 0x1234,
+                "product_id": 0x5678,
+                "usage_page": 0x0001,
+                "usage": 0x0002,
+                "product_string": "HIDI2C Device",
+                "physical_id": r"collection:\\?\hid#{00001812-0000-1000-8000-00805f9b34fb}_dev_vid&021234_pid&5678#1",
+                "path": rb"\\?\hid#{00001812-0000-1000-8000-00805f9b34fb}_dev_vid&021234_pid&5678#1",
+            },
             # 04F3:026F USB wireless mouse MUST NEVER be suppressed
             {
                 "vendor_id": 0x04F3,
@@ -628,7 +667,7 @@ class ElanTouchpadVgnZhouAndFlight2Tests(unittest.TestCase):
         ]
         rows = server.unadapted_devices(inventory, {})
         found = {(r["vendorId"], r["productId"]) for r in rows}
-        self.assertEqual(found, {(0x04F3, 0x026F)})
+        self.assertEqual(found, {(0x04F3, 0x026F), (0x1234, 0x5678)})
 
     def test_vgn_zhou_grade_a_in_catalog_and_provider(self):
         catalog.load_catalog.cache_clear()

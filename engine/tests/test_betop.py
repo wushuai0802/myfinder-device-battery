@@ -903,6 +903,46 @@ class BetopTests(unittest.TestCase):
                 statuses = P().poll()
             self.assertEqual([s.level for s in statuses], [77])
 
+    def test_4182_ig_xinput_child_groups_with_composite_usb_parent(self):
+        import server
+        import topology
+
+        self.assertFalse(topology._is_usb_parent_id(r"USB\VID_20BC&PID_5191&IG_00\6&1234"))
+        self.assertFalse(topology._is_usb_parent_id(r"USB\VID_20BC&PID_5191&MI_01\6&1234"))
+        self.assertTrue(topology._is_usb_parent_id(r"USB\VID_20BC&PID_5191\5&ef00746&0&4"))
+
+        composite_parent = r"pnp:usb\vid_20bc&pid_5191\5&ef00746&0&4"
+        vendor_col = entry(
+            vid=0x20BC, pid=0x5191, tail=r"5&ef00746&0&4",
+            path=rb"\\?\hid#vid_20bc&pid_5191&mi_01&col03#6&v",
+        )
+        vendor_col["physical_id"] = composite_parent
+        xinput_col = {
+            "vendor_id": 0x20BC, "product_id": 0x5191,
+            "usage_page": 0x0001, "usage": 0x0005,
+            "product_string": "Controller (BTP-KP20EB XINPUT DONGLE)",
+            "path": rb"\\?\hid#vid_20bc&pid_5191&ig_00#6&g",
+            "physical_id": composite_parent,
+        }
+        inventory = [vendor_col, xinput_col]
+
+        with fixture(plain_replies=[plain(68, 0x50)], inventory=inventory) as env:
+            with patch.object(B.hidlist, "enumerate", side_effect=lambda vid=0: [dict(x) for x in inventory]):
+                statuses = server.scoped_poll(P(xinput_slots=lambda: 1), inventory, composite_parent)
+            self.assertEqual([(s.level, s.charging) for s in statuses], [(68, False)])
+            self.assertEqual(env.bus.writes, [plain_request()])
+
+        # Gate stays fail-closed when XInput slot is inactive or &IG_00 child is absent.
+        with fixture(plain_replies=[plain(68, 0x50)], inventory=inventory) as env:
+            with patch.object(B.hidlist, "enumerate", side_effect=lambda vid=0: [dict(x) for x in inventory]):
+                self.assertEqual(server.scoped_poll(P(xinput_slots=lambda: 0), inventory, composite_parent), [])
+            self.assert_no_io(env)
+
+        with fixture(plain_replies=[plain(68, 0x50)], inventory=[vendor_col]) as env:
+            with patch.object(B.hidlist, "enumerate", side_effect=lambda vid=0: [dict(vendor_col)]):
+                self.assertEqual(server.scoped_poll(P(xinput_slots=lambda: 1), [vendor_col], composite_parent), [])
+            self.assert_no_io(env)
+
 
 if __name__ == "__main__":
     unittest.main()

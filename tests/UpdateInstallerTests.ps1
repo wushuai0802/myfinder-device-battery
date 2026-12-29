@@ -294,6 +294,48 @@ function Test-ReleaseManifestSignatures {
         $orphanRejected=$false
         try{& (Join-Path $scripts 'Sign-Release.ps1') -ReleaseDirectory $orphanRelease -PrivateKeyPath $keyPath|Out-Null}catch{$orphanRejected=($_.Exception.Message -like '*build-lock.json exists but*no release ZIP*')}
         Assert ($orphanRejected -and (& $noSignatureWritten $orphanRelease)) 'build-lock.json without its ZIP is refused before any signature'
+
+        # v2.4.0 Option B: Sign-Release.ps1 -InstallerPath signs 2-line SHA256SUMS.txt, writes .sha256, records lock.
+        $instRelease=& $newSingleZipRelease 'installer-sign'
+        $instName='MyFinderDeviceBattery-Setup-v1.3.6-x64.exe'
+        $instPath=Join-Path $instRelease $instName
+        [IO.File]::WriteAllBytes($instPath,[byte[]](0x4D,0x5A,0x90,0x00,0x03,0x00,0x00,0x00))
+        $instHash=(Get-DeviceBatteryFileHash $instPath).ToLowerInvariant()
+        $instBytes=(Get-Item -LiteralPath $instPath).Length
+        & (Join-Path $scripts 'Sign-Release.ps1') -ReleaseDirectory $instRelease -PrivateKeyPath $keyPath -InstallerPath $instPath -CreateOfflineSignedZip|Out-Null
+        $instSumsBytes=[IO.File]::ReadAllBytes((Join-Path $instRelease 'SHA256SUMS.txt'))
+        $instSumsLines=@([Text.Encoding]::UTF8.GetString($instSumsBytes).Replace("`r",'').Split("`n")|Where-Object {$_.Length -gt 0})
+        Assert ($instSumsLines.Count -eq 2 -and ($instSumsLines -ccontains ($instHash+'  '+$instName))) 'installer signing writes 2-line SHA256SUMS.txt containing ZIP and installer'
+        Assert ($key.VerifyData($instSumsBytes,$oid,[IO.File]::ReadAllBytes((Join-Path $instRelease 'SHA256SUMS.txt.sig')))) '2-line SHA256SUMS.txt signature verifies'
+        Assert ((Test-Path -LiteralPath ($instPath+'.sha256') -PathType Leaf) -and ([IO.File]::ReadAllText($instPath+'.sha256').Trim() -ceq ($instHash+'  '+$instName))) 'installer .sha256 sidecar matches exact digest'
+        $instLock=Get-Content -LiteralPath (Join-Path $instRelease 'release-lock.json') -Raw -Encoding UTF8|ConvertFrom-Json
+        Assert ($instLock.installer.path -ceq $instName -and [long]$instLock.installer.bytes -eq $instBytes -and $instLock.installer.sha256 -ceq $instHash) 'release-lock.json pins installer path/bytes/sha256'
+        Assert (Test-Path -LiteralPath (Join-Path $instRelease ('offline-signed\'+$zipName)) -PathType Leaf) 'offline signed ZIP still produced alongside installer'
+        # Re-sign without -InstallerPath passes when installer is intact, fails if tampered.
+        & (Join-Path $scripts 'Sign-Release.ps1') -ReleaseDirectory $instRelease -PrivateKeyPath $keyPath|Out-Null
+        $savedInst=[IO.File]::ReadAllBytes($instPath)
+        [IO.File]::WriteAllBytes($instPath,[byte[]](0x4D,0x5A,0xFF,0xFF,0x03,0x00,0x00,0x00))
+        $instTamperRejected=$false
+        try{& (Join-Path $scripts 'Sign-Release.ps1') -ReleaseDirectory $instRelease -PrivateKeyPath $keyPath|Out-Null}catch{$instTamperRejected=($_.Exception.Message -like '*installer differs from release-lock.json*')}
+        Assert $instTamperRejected 're-sign refuses tampered installer on disk'
+        [IO.File]::WriteAllBytes($instPath,$savedInst)
+        # Negative checks: wrong name, non-MZ payload, installer outside ReleaseDirectory.
+        $badInstNameRelease=& $newSingleZipRelease 'installer-bad-name'
+        $badNamePath=Join-Path $badInstNameRelease 'WrongSetup.exe'
+        [IO.File]::WriteAllBytes($badNamePath,[byte[]](0x4D,0x5A,0x90,0x00))
+        $badNameRejected=$false
+        try{& (Join-Path $scripts 'Sign-Release.ps1') -ReleaseDirectory $badInstNameRelease -PrivateKeyPath $keyPath -InstallerPath $badNamePath|Out-Null}catch{$badNameRejected=($_.Exception.Message -like '*Installer filename mismatch*')}
+        Assert ($badNameRejected -and (& $noSignatureWritten $badInstNameRelease)) 'wrong installer filename rejected before signing'
+        $badMzRelease=& $newSingleZipRelease 'installer-bad-mz'
+        $badMzPath=Join-Path $badMzRelease $instName
+        [IO.File]::WriteAllBytes($badMzPath,[byte[]](0x50,0x4B,0x03,0x04))
+        $badMzRejected=$false
+        try{& (Join-Path $scripts 'Sign-Release.ps1') -ReleaseDirectory $badMzRelease -PrivateKeyPath $keyPath -InstallerPath $badMzPath|Out-Null}catch{$badMzRejected=($_.Exception.Message -like '*missing MZ header*')}
+        Assert ($badMzRejected -and (& $noSignatureWritten $badMzRelease)) 'non-PE installer rejected before signing'
+        $outsideRelease=& $newSingleZipRelease 'installer-outside'
+        $outsideRejected=$false
+        try{& (Join-Path $scripts 'Sign-Release.ps1') -ReleaseDirectory $outsideRelease -PrivateKeyPath $keyPath -InstallerPath $instPath|Out-Null}catch{$outsideRejected=($_.Exception.Message -like '*reside directly inside ReleaseDirectory*')}
+        Assert ($outsideRejected -and (& $noSignatureWritten $outsideRelease)) 'installer outside ReleaseDirectory rejected before signing'
     }finally{
         $key.Dispose()
         if(Test-Path -LiteralPath $keyPath){Remove-Item -LiteralPath $keyPath -Force}

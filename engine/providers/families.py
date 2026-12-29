@@ -142,18 +142,16 @@ class FamiliesProvider(Provider):
         reads = {r.name: r for r in family.reads}
         if family.id == "xiberia":
             # Keep the legacy read/index and memory keys. Only the exact listed
-            # T10 gets the status trial first, and only K03S (F016) gets the
-            # 55 65 01 fallback; a remembered legacy read still wins.
+            # T10 gets the status trial first, falling back to safe battery_556501
+            # (55 65 01, which rejects false 55 65 00 64) only when t10_status is silent.
             status_read = reads.pop("t10_status", None)
-            k03s_read = reads.pop("battery_55_65_01", None)
             if status_read is not None and (
                     device.vendor_id, device.product_id, device.product_string
             ) == (0x36F9, 0xF001, "XIBERIA T10 Wireless"):
                 # #4019: on a silent/cold T10 the legacy 55 65 00 00 read answers a
-                # constant 55 65 00 64 (false 100%, same as T7 #2259/#2817). The T10
-                # only uses its status read; a remembered "battery" working/retired
-                # entry no longer names a planned read, so ReadMemory.plan drops it.
-                reads = {status_read.name: status_read}
+                # constant 55 65 00 64 (false 100%, same as T7 #2259/#2817). Try
+                # t10_status first and allow safe battery_556501 only on silence.
+                reads = {status_read.name: status_read, **reads}
                 legacy = self.memory._devices.get((family.id, families.memory_key(physical)))
                 if legacy is not None and (legacy.working == "battery" or "battery" in legacy.retired):
                     # Clean a pre-#4019 memory entry so the status trial starts now
@@ -162,10 +160,6 @@ class FamiliesProvider(Provider):
                     legacy.retired.discard("battery")
                     legacy.rounds = legacy.silent_polls = legacy.working_anomalies = 0
                     self._diag.append("xiberia: T10 legacy battery memory cleared (#4019)")
-            if k03s_read is not None and (
-                    device.vendor_id, device.product_id, device.product_string
-            ) == (0x36F9, 0xF016, "XIBERIA K03S"):
-                reads[k03s_read.name] = k03s_read
         now = self._clock() if self._clock else time.monotonic()
         entry = self.memory._devices.get((family.id, unit))
         if entry is not None and entry.quarantined:

@@ -30,6 +30,15 @@ class _DevInfo(c.Structure):
                 ("reserved", c.c_void_p)]
 
 
+def _is_usb_parent_id(device_id: str) -> bool:
+    value = str(device_id or "").lower()
+    parts = value.split("\\")
+    if len(parts) < 2 or not value.startswith("usb\\vid_"):
+        return False
+    hw = parts[1]
+    return "&mi_" not in hw and "&ig_" not in hw
+
+
 def usb_parent(path):
     """Exact Windows USB-parent PnP instance, or None; no handles to the HID."""
     if os.name != "nt":
@@ -69,7 +78,7 @@ def usb_parent(path):
             if cfg.CM_Get_Device_IDW(node, text, len(text), 0) != 0:
                 return None
             value = text.value.lower()
-            if value.startswith("usb\\vid_") and "&mi_" not in value.split("\\")[1]:
+            if _is_usb_parent_id(value):
                 return "pnp:" + value
             parent = c.c_uint32()
             if cfg.CM_Get_Parent(c.byref(parent), node, 0) != 0:

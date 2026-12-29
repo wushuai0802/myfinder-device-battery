@@ -752,8 +752,15 @@ UNADAPTED_NOISE_IDS = frozenset({
     (0x04F3, 0x319A),  # ELAN built-in I2C touchpad (#4225/#4226)
 })
 UNADAPTED_NOISE_NAME = re.compile(r"\b(?:virtual|argb|led\s+controller|aura)\b", re.I)
-_UNADAPTED_WIRELESS_OR_USB_BUS_RE = re.compile(r"^(?:pnp:(?:usb|bthenum|bthledevice)\\|\\\\\?\\hid#(?:vid_|bth))", re.I)
+_UNADAPTED_WIRELESS_OR_USB_BUS_RE = re.compile(
+    r"(?:^pnp:(?:usb|bthenum|bthledevice)\\|\\\\\?\\hid#(?:vid_|bth|\{00001812)|&vid_|vid&)",
+    re.I,
+)
 _UNADAPTED_I2C_BUS_RE = re.compile(r"(?:^pnp:(?:acpi|hidi2c)\\|[\\#&](?:hidi2c|acpi)[\\#&]|\\hidi2c\b|\bi2c[_ -]?hid\b)", re.I)
+_UNADAPTED_I2C_PATH_RE = re.compile(
+    r"^\\\\\?\\hid#(?:ven_[0-9a-z]{2,8}&dev_[0-9a-z]{2,8}|[a-z]{3,4}[0-9a-f]{4})(?:&|#)",
+    re.I,
+)
 _UNADAPTED_TOUCHPAD_NAME_RE = re.compile(r"\b(?:touchpad|clickpad|trackpad|hidi2c\s+device)\b", re.I)
 
 
@@ -761,8 +768,8 @@ def _is_builtin_i2c_touchpad(physical, infos):
     """Filter non-battery built-in HIDI2C/ACPI touchpads from unadapted diagnostics only.
 
     Requires ACPI/HIDI2C bus or path evidence (not product_string alone) combined with
-    touchpad usage (0x000D:0x0005) or touchpad/HIDI2C name. Never suppresses USB/Bluetooth
-    peripherals (such as 04F3:026F wireless mice).
+    touchpad usage (0x000D:0x0005 / 0xFF00:0x00C5) or touchpad/HIDI2C name. Never
+    suppresses USB/Bluetooth peripherals (such as 04F3:026F wireless mice).
     """
     phys = str(physical or "")
     if _UNADAPTED_WIRELESS_OR_USB_BUS_RE.search(phys):
@@ -773,10 +780,13 @@ def _is_builtin_i2c_touchpad(physical, infos):
     for row in infos:
         raw_path = row.get("path")
         path_text = raw_path.decode("utf-8", "replace") if isinstance(raw_path, bytes) else str(raw_path or "")
+        if _UNADAPTED_WIRELESS_OR_USB_BUS_RE.search(path_text):
+            return False
         prod_text = str(row.get("product_string") or "")
-        if _UNADAPTED_I2C_BUS_RE.search(path_text) or "hidi2c" in path_text.lower():
+        if (_UNADAPTED_I2C_BUS_RE.search(path_text) or "hidi2c" in path_text.lower()
+                or _UNADAPTED_I2C_PATH_RE.search(path_text)):
             is_i2c_bus = True
-        if (row.get("usage_page"), row.get("usage")) == (0x000D, 0x0005):
+        if (row.get("usage_page"), row.get("usage")) in ((0x000D, 0x0005), (0xFF00, 0x00C5)):
             has_touchpad_usage = True
         if _UNADAPTED_TOUCHPAD_NAME_RE.search(prod_text):
             has_touchpad_name = True

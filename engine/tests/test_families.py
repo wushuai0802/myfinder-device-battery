@@ -1235,6 +1235,8 @@ class FamilyUiFixTests(unittest.TestCase):
                             for d in devices.values()))
 
     def test_provider_marks_probe_matches_but_not_exact_devices(self):
+        self.addCleanup(families.set_probe_enabled, False)
+        self.addCleanup(families.set_pack_families, ())
         exact, _ = poll([collection()], FakeDevice([frame("55 65 3c 02")]))
         self.assertEqual([s.family_probe for s in exact], [False])
 
