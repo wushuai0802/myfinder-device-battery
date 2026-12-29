@@ -196,6 +196,15 @@ if(Get-Command pwsh.exe -ErrorAction SilentlyContinue){
         if($LASTEXITCODE -ne 0){throw 'PowerShell 7 runtime sampler tests failed.'}
     }
 }
+$installerSpec=Join-Path $PSScriptRoot 'InstallerSpecTests.ps1'
+foreach($hostName in @('powershell.exe','pwsh.exe')){
+    if(Get-Command $hostName -ErrorAction SilentlyContinue){
+        Invoke-TestGroup ('InstallerSpecTests on '+$hostName) {
+            & $hostName -NoProfile -ExecutionPolicy Bypass -File $installerSpec
+            if($LASTEXITCODE -ne 0){throw ('Installer spec tests failed on '+$hostName)}
+        }
+    }
+}
 }
 } finally {
     Pop-Location

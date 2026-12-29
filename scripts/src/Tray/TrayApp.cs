@@ -4462,7 +4462,7 @@ namespace AtkBatteryTray {
             if(!String.IsNullOrEmpty(DpiError))text+="\r\nDPI读取："+SafeDiagnostic.Clean(DpiError);
             foreach(var device in WirelessDevices)text+="\r\n"+device.Kind+"："+ViewWirelessDevice(device,now).Tooltip+(device.ModelSource=="pack"?" | 来自数据包，待验证":"");
             text+="\r\n通用读取："+(GenericReady?"已就绪":GenericScanning?"识别中":"尚未就绪")+"\r\n读取健康："+(GenericError??GenericHealthSummary??GenericIdleSummary??"正常");foreach(var item in GenericHealth)if(item.State!="ok"&&item.State!="no_devices")text+="\r\n"+item.Provider+"："+item.State+" / "+item.ErrorCode;
-            if((DeviceSettings.Current.TaskbarOverlay!=null&&DeviceSettings.Current.TaskbarOverlay.Enabled)||TaskbarOverlayStatusCode!="disabled")text+="\r\n任务栏浮层："+TaskbarOverlayDiagnostic;
+            if((DeviceSettings.Current.TaskbarOverlay!=null&&DeviceSettings.Current.TaskbarOverlay.Enabled)||TaskbarOverlayStatusCode!="disabled")text+="\r\n任务栏浮层："+TaskbarOverlayDiagnostic; // hygiene:allow-cjk
             text+="\r\n未取得电量的设备（可能未适配，也可能正在休眠）";
             if(unadaptedDevices.Length==0)text+="\r\n无记录";
             foreach(var device in unadaptedDevices)text+="\r\n"+device.DiagnosticLine();
