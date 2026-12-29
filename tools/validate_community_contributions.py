@@ -100,8 +100,8 @@ ACTIVE_READ_MAX_READS = family_spec.MAX_READS
 MAX_FAMILY_POLL_BUDGET_MS = 10000
 MAX_FAMILY_TOTAL_READS = 128
 
-# Deterministic SHA-256 baseline of audited active outbound HID frames across the 65 built-in
-# active families (out of 70 built-in families; the remaining 5 are passive listen-only).
+# Deterministic SHA-256 baseline of audited active outbound HID frames across the 66 built-in
+# active families (out of 71 built-in families; the remaining 5 are passive listen-only).
 # Any newly added or modified outbound query/gate/prelude/DPI frame outside this baseline is
 # blocked until a maintainer manually audits the protocol evidence and refreshes this table.
 AUDITED_ACTIVE_FAMILY_FINGERPRINTS: dict[str, str] = {
@@ -161,6 +161,7 @@ AUDITED_ACTIVE_FAMILY_FINGERPRINTS: dict[str, str] = {
     "skn_ultralink_8k": "4ff67d4f867e7678ee5fa80dfcd2bd322bad9641c688cf807cffcfcff2aef9ba",
     "urx_core75": "218d6f02ea2709cd64241d4358808ddd56d7e192945b6599d72cb99cd08ceea9",
     "vgn_beiying_wired": "8590d5b251cba1e813c3ceec52b23123f305089c6a4e1b87253948f2a267d9f9",
+    "vgn_compx_24g": "f591d0615b22e5f5cdf545d88862d211e849bd3ed07630641f78eb8e4082c361",
     "vgn_ldms": "735979ddc1b8872023cdc9ae1c6f1a33cbcd048980a943890e947bb4d41d3fc7",
     "vgn_ldms_64": "e40344c58718e0462e3f6c595619586b12819ddb6f8111f77cd049f6142f9dd2",
     "vgn_v98pro_v3_wired": "96ca62eb1d48f3939ddeddfc8235b43ab3d5b29442652223030b3c7ddf6870c2",

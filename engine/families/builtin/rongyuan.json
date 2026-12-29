@@ -10,7 +10,7 @@
     "revision": "f1510d0",
     "license": "Apache-2.0 (BrimDeck); protocol origins MIT (HaloBattery, mousedock, vigil-watt, YesCharge)",
     "origin": "HaloBattery monsgeek.py (MIT; 3151:5026 measured 54%/52%), mousedock (MIT; VGN V HUB RyServe.setStatus 391D:2A05 82%; MonsGeek V4 driver 3151:5038 user-tested), vigil-watt (MIT; AK870 3151:4011 41%), YesCharge (MIT; CAROTMAS 3151:502B); field layout corroborated by sharkfin notes (GPL, facts only)",
-    "evidence": "MonsGeek/Akko/FL-ESPORTS web-driver dongle filters (FFFF:0002 MI_02) poll bare F7 and checksummed F7 (byte 8 = 08) for gen2 receivers (#2858); extended with 3151:5029 (#3613 IROK MG68 ACE), 3151:4007 (#3664), 391D:1A34/2017, and 39AB Rongyuan PIDs (BrimDeck RongyuanStatus.cs). Stage-2 probeVendorIds=[3151, 391D] (FFFF:0002 Feature 00/65B only) excludes wired/echo/YICHIP 3020/4015/4026/5007 plus all non-family 3151/391D provider PIDs (pulsar/vgn_ry_ms/veekos_shine60/vgn_*/driver_queries)."
+    "evidence": "MonsGeek/Akko/FL-ESPORTS web-driver dongle filters (FFFF:0002 MI_02) poll bare F7 and checksummed F7 (byte 8 = 08) for gen2 receivers (#2858); extended with 3151:5029 (#3613 IROK MG68 ACE), 3151:4007 (#3664), 391D:1A34/2017, and 39AB Rongyuan PIDs (BrimDeck RongyuanStatus.cs). Stage-2 probeVendorIds=[3151, 374A, 38EE, 391D, 39AB] (FFFF:0002 Feature 00/65B only) excludes wired/echo/YICHIP 3020/4015/4026/5007 plus all non-family provider PIDs on those VIDs (auto-reserved by pair, including valkyrie.py 374A and vgn_*/pulsar 391D)."
   },
   "devices": [
     {
@@ -436,7 +436,7 @@
       "name": "2.4G 接收器"
     }
   ],
-  "probeVendorIds": ["3151", "391D"],
+  "probeVendorIds": ["3151", "374A", "38EE", "391D", "39AB"],
   "excludeProductIds": [
     "0003", "0010", "1004", "1005", "1008", "1015", "1028", "102D", "102F",
     "1039", "1048", "1A01", "1A03", "1A04", "1A05", "1A08", "1A09", "1A13",

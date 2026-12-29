@@ -11,7 +11,7 @@
     "revision": "2026-12-27-main",
     "license": "Apache-2.0 (BrimDeck); protocol facts only from ajazz.yjx2012.com Protocol C / AI HUB, no code copied",
     "origin": "BrimDeck AjazzDevices.cs L7-44 (Protocol C mouse query F0 30 01 on FF01:0010 Report 0xF0 64B); MyFinder user diagnostic #4109 (A8A4:2255 TSG809 PRO YJX-CHIP-G920 MI_02 Col05 FF01:0010 i:F0=64 o:F0=64).",
-    "evidence": "A8A4:2255 and A8A7/A8A9 Protocol C mice exposing FF01:0010 numbered 64B Report 0xF0: read-only output F0 30 01 -> input F0 30 <target!=02> .. percent@8(1..100) charging@9(0/1). Excludes keyboard target 0x02 and A8A5:2255 (owned by mchose provider). Grade C."
+    "evidence": "A8A4:2255 and A8A7/A8A9 Protocol C mice exposing FF01:0010 numbered 64B Report 0xF0: read-only output F0 30 01 -> input F0 30 <target!=02> .. percent@8(1..100) charging@9(0/1). Excludes keyboard target 0x02 and A8A5:2255 (owned by mchose provider). Stage-2 probeVendorIds=[A8A4, A8A7, A8A9] (FF01:0010 Report 0xF0/64B; deliberately excludes A8A5). Grade C."
   },
   "devices": [
     {"vendorId": "A8A4", "productId": "2255", "name": "YJX 鼠标"},
@@ -26,6 +26,7 @@
     {"vendorId": "A8A9", "productId": "2222", "name": "AJAZZ 鼠标"},
     {"vendorId": "A8A9", "productId": "2224", "name": "AJAZZ 鼠标"}
   ],
+  "probeVendorIds": ["A8A4", "A8A7", "A8A9"],
   "collections": [
     {
       "usagePage": "FF01",

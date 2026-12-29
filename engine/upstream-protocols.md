@@ -6370,3 +6370,11 @@ Reviewed and not added:
 - **#4472 `MCHOSE A5 Ultra`（`3837:100C` `"A5 ultra"`，`engine/compatibility.json`）**：用户升级 `v2.3.1` 后实机验证 2.4G 无线读数正常（`86%`，含 `0x0BDA` 应答头与 `0x11` 21B/65B 回退），已登记至兼容性目录并维持 C 级。
 - **#4509 `BETOP Zeus 2 (BTP-T9)`（`20BC:5073` / `20BC:5075`，`engine/providers/betop_t9.py`）**：`parse_report` 此前将 `raw[1] & 0x07 == 0` 映射为 `(0, 0)` 并输出在线 `约 0%（0/4 档）` 卡片（同时绕过空闲退避）；现将档位 `0` 视作离线/休眠返回 `None`，仅接受有效档位 `1..4`（`50/80/100/100%`），仍保持完全只读被动监听零写入。
 - **#4518 狼蛛 `AULA F-NB98` 别名接收器（`05AC:024F` `"F-NB98 Dongle"`，`engine/providers/aula_keyboard.py` + `engine/topology.py`）**：实机 `ver=0130` 诊断证实其与 `#2322` `"KB98 Dongle"` 接口布局完全一致（`MI_03 FF60:0061` `33/33B` + `MI_04 FF60:0061` `65/65B`）。已将 `"F-NB98 Dongle"` 纳入精确产品名白名单、`SONIX_AA1018_FALLBACK_PRODUCTS` 及 `topology.py` `MI_03` 报告证明门控，仍严禁触碰 `MI_04` 与未列名 `05AC:024F` 设备；保持 C 级待实机验证。
+
+### 2026-12-29 Stage-2 泛探扩展（Plan B：新增 8 组成熟品牌族 + 非 family 读取器自动避让）
+
+- **自动避让机制（`engine/families/__init__.py`）**：新增离线静态索引缓存 `_reserved_non_family_pairs()`（调用 `known_ids.build_index(include_packs=False)` + AST 提取 `mchose.LEGACY_3837_PIDS`，避免循环导入或触发硬件枚举），在 `builtin_families()` 初始化时按 `(VID, PID)` 精确二元组写入各泛探族的 `probe_exclude_pairs`，彻底解除 `excludeProductIds` 64 项上限及跨 VID 误排（如 `3434:D028` 归 `keychron.py`，同时保留 `362D:D028` Stage-1）。
+- **全部 12 组 Stage-2 `probeVendorIds` 泛探族（原 4 + 新增 8）**：
+  - 原有 4 组：`rongyuan`（扩展为 `3151/374A/38EE/391D/39AB`）、`dareu_jm_24g_ext`（`260D`）、`mchose_qhw_wired`（`3837`）、`xiberia_actions_4801`（`36F9`）；
+  - 新增 7 组现有族：`ajazz_aj200`（`363C`）、`aula_x5`（`38A6`）、`aula_headset_38a6`（仅 `38A6`，排除 `4C4A`）、`aula_g9`（`38A6` 纯被动监听）、`yjx_mouse_f0`（`A8A4/A8A7/A8A9`，刻意排除 `A8A5`）、`skn_ultralink_8k`（`3434/362D`，显式排除 Nordic `2801/D05B/D077/D078`）、`razer_blackshark_v3`（`1532` `FF14:0001`，自动避让 94 个非 family `1532` PID）；
+  - 新增 `vgn_compx_24g.json`（`391D` `FF02:0002` `08/17B` 带在线门禁 `08 03` + 校验和 `0x55` + `byte[6]==0` 视作休眠）。注：ATK `373B` CompX 已由 `pulsar.py` 全 VID 覆盖，此处不重复加入 `373B` 以免冲突双卡。

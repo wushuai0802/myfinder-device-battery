@@ -10,7 +10,7 @@
     "revision": "577c5991101add85d162b24fa1b899510589fc6e",
     "license": "MIT (battery-hub); independently restated protocol facts, no third-party code copied",
     "origin": "battery-hub@577c5991 (keychron-battery-dkms + HaloBattery #373 M6 8K + Keychron Launcher B6 E2 #164 + VGN vgn-kc2); BrimDeck Keychron.cs (362D:D108/FF09); MyFinder diagnostics #577/#1508 (362D:D028) and #2695 (362D:D107 Wireless Link-KM).",
-    "evidence": "FFC1:0001 numbered 64B reports (Output B3, Input B4/B6): read-only query B3 06 returns either B4 06 .. byte[20] carrying percent in bits 0..6 (1..100, 0=asleep) and charging in bit 7, or Keychron/SKN receiver status frame B6 E2 <mode> <linked> <charging> <level>. Grade C pending MyFinder validation."
+    "evidence": "FFC1:0001 numbered 64B reports (Output B3, Input B4/B6): read-only query B3 06 returns either B4 06 .. byte[20] carrying percent in bits 0..6 (1..100, 0=asleep) and charging in bit 7, or Keychron/SKN receiver status frame B6 E2 <mode> <linked> <charging> <level>. Stage-2 probeVendorIds=[3434, 362D] (FFC1:0001 B3/B4 64B), excluding Keychron Nordic PIDs 2801/D05B/D077/D078; 3434:D028/D029/D048/D060 owned by keychron.py are auto-reserved by pair (362D:D028 stays Stage-1 exact). Grade C pending MyFinder validation."
   },
   "devices": [
     {"vendorId": "362D", "productId": "D028", "name": "SKN Ultra-Link 8K"},
@@ -27,6 +27,8 @@
     {"vendorId": "391D", "productId": "1043", "name": "VGN Dragonfly F1 V5 Air Turbo+"},
     {"vendorId": "391D", "productId": "1045", "name": "VGN Dragonfly 3 RT+"}
   ],
+  "probeVendorIds": ["3434", "362D"],
+  "excludeProductIds": ["2801", "D05B", "D077", "D078"],
   "collections": [{"usagePage": "FFC1", "usage": "0001"}],
   "reports": {
     "input": {"id": "B4", "length": 64},

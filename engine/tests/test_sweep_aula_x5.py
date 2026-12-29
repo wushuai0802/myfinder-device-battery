@@ -163,7 +163,7 @@ class SweepAulaX5Tests(unittest.TestCase):
         fam = loaded["aula_x5"]
         self.assertEqual(fam.level, "C")
         self.assertEqual(fam.kind, "mouse")
-        self.assertFalse(fam.probe)
+        self.assertTrue(fam.probe)
         self.assertEqual(fam.collections, ((0xFFA8, 0x0002),))
         self.assertEqual(fam.input_report, Report(0x0A, 64))
         self.assertEqual(fam.output_report, Report(0x0B, 64))
@@ -180,8 +180,9 @@ class SweepAulaX5Tests(unittest.TestCase):
         self.assertIsNone(fam.device_for(0x38A6, 0x2F1A, "Other Receiver"))
         self.assertIsNone(fam.device_for(0x38A6, 0x2F1A, ""))
         self.assertIsNone(fam.device_for(0x38A6, 0x2F1A, None))
-        # Bootloader PID 38A6:2F1B must never match.
+        # Bootloader PID 38A6:2F1B must never match (even when probing is enabled).
         self.assertIsNone(fam.device_for(0x38A6, 0x2F1B, "AULA Receiver"))
+        self.assertIsNone(fam.device_for(0x38A6, 0x2F1B, "AULA Receiver", probe=True))
 
         # Topology capability hooks ask only for FFA8:0002 input/output proof.
         self.assertTrue(families.wants_caps(0x38A6, 0x2F1A, 0xFFA8, 0x0002))

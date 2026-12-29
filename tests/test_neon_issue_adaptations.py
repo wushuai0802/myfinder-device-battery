@@ -93,6 +93,8 @@ PROBE_ENABLED_FAMILIES = frozenset({
     "dareu_jm_24g_ext",
     "mchose_qhw_wired",
     "xiberia_actions_4801",
+    "yjx_mouse_f0",
+    "skn_ultralink_8k",
 })
 
 
@@ -445,7 +447,7 @@ class ExtendedFamiliesTests(unittest.TestCase):
         listed = {(d.vendor_id, d.product_id) for d in fam.devices}
         for pair in ((0x3151, 0x5029), (0x3151, 0x4007), (0x391D, 0x1A34), (0x391D, 0x2017), (0x39AB, 0x7000), (0x39AB, 0x9019)):
             self.assertIn(pair, listed)
-        self.assertEqual(fam.probe_vendor_ids, (0x3151, 0x391D))
+        self.assertEqual(fam.probe_vendor_ids, (0x3151, 0x374A, 0x38EE, 0x391D, 0x39AB))
         self.assertTrue({0x3020, 0x4015, 0x4026, 0x5007, 0x5026}.issubset(set(fam.exclude_product_ids)))
         for pid in (0x3020, 0x4015, 0x4026, 0x5007, 0x5026):
             row = collection(

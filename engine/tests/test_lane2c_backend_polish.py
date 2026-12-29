@@ -153,9 +153,9 @@ class MatureFamilyProbeArbitrationTests(unittest.TestCase):
         families.set_probe_enabled(False)
         self.addCleanup(families.set_probe_enabled, False)
 
-    def test_non_family_pids_are_completely_excluded_from_all_four_probe_families(self):
-        loaded = families.load()
-        idx = known_ids.build_index()
+    def test_non_family_pids_are_completely_excluded_from_all_twelve_probe_families(self):
+        loaded = families.builtin_families()
+        idx = known_ids.build_index(include_packs=False)
         non_family = {}
         for row in idx["devices"]:
             if row["provider"] != "families":
@@ -163,19 +163,226 @@ class MatureFamilyProbeArbitrationTests(unittest.TestCase):
         non_family[0x3837] |= set(mchose.LEGACY_3837_PIDS)
 
         expectations = {
-            "rongyuan": (0x3151, 0x391D),
+            "rongyuan": (0x3151, 0x374A, 0x38EE, 0x391D, 0x39AB),
             "dareu_jm_24g_ext": (0x260D,),
             "mchose_qhw_wired": (0x3837,),
             "xiberia_actions_4801": (0x36F9,),
+            "ajazz_aj200": (0x363C,),
+            "aula_x5": (0x38A6,),
+            "aula_headset_38a6": (0x38A6,),
+            "aula_g9": (0x38A6,),
+            "yjx_mouse_f0": (0xA8A4, 0xA8A7, 0xA8A9),
+            "skn_ultralink_8k": (0x3434, 0x362D),
+            "razer_blackshark_v3": (0x1532,),
+            "vgn_compx_24g": (0x391D,),
         }
+        explicit_exclude_families = ("rongyuan", "dareu_jm_24g_ext", "mchose_qhw_wired", "xiberia_actions_4801")
         for fid, vids in expectations.items():
             fam = loaded[fid]
-            self.assertEqual(fam.probe_vendor_ids, vids)
+            self.assertEqual(fam.probe_vendor_ids, vids, fid)
             for vid in vids:
                 for pid in non_family.get(vid, ()):
                     with self.subTest(family=fid, vid=f"{vid:04X}", pid=f"{pid:04X}"):
-                        self.assertIn(pid, fam.exclude_product_ids)
+                        if fid in explicit_exclude_families and vid in (0x3151, 0x391D, 0x260D, 0x3837, 0x36F9):
+                            self.assertIn(pid, fam.exclude_product_ids)
                         self.assertIsNone(fam.device_for(vid, pid, "Any Product", probe=True))
+        # Keychron Nordic 8K PIDs stay explicitly excluded on skn_ultralink_8k
+        skn = loaded["skn_ultralink_8k"]
+        for nordic_pid in (0x2801, 0xD05B, 0xD077, 0xD078):
+            self.assertIn(nordic_pid, skn.exclude_product_ids)
+            self.assertIsNone(skn.device_for(0x3434, nordic_pid, "Keychron Mouse", probe=True))
+
+    def test_plan_b_probe_families_and_safety_guards(self):
+        cases = (
+            (
+                "ajazz_aj200",
+                collection(
+                    vendor_id=0x363C, product_id=0xEE99, product_string="AJAZZ New Mouse",
+                    usage_page=0xFFA0, usage=0x0002, path=b"aj-new",
+                    physical_id=r"pnp:usb\vid_363c&pid_ee99\rx",
+                    input_report_length=64, output_report_length=64,
+                    input_report_sizes={"11": 64}, output_report_sizes={"11": 64},
+                ),
+            ),
+            (
+                "aula_x5",
+                collection(
+                    vendor_id=0x38A6, product_id=0x2F99, product_string="AULA New Mouse",
+                    usage_page=0xFFA8, usage=0x0002, path=b"ax5-new",
+                    physical_id=r"pnp:usb\vid_38a6&pid_2f99\rx",
+                    input_report_length=64, output_report_length=64,
+                    input_report_sizes={"10": 64}, output_report_sizes={"11": 64},
+                ),
+            ),
+            (
+                "aula_headset_38a6",
+                collection(
+                    vendor_id=0x38A6, product_id=0x0099, product_string="AULA New Headset",
+                    usage_page=0xFF90, usage=0x0001, path=b"ahs-new",
+                    physical_id=r"pnp:usb\vid_38a6&pid_0099\rx",
+                    input_report_length=64, output_report_length=64,
+                    input_report_sizes={"85": 64}, output_report_sizes={"85": 64},
+                ),
+            ),
+            (
+                "aula_g9",
+                collection(
+                    vendor_id=0x38A6, product_id=0x0098, product_string="AULA Passive Headset",
+                    usage_page=0xFFAB, usage=0x0000, path=b"ag9-new",
+                    physical_id=r"pnp:usb\vid_38a6&pid_0098\rx",
+                    input_report_length=64, output_report_length=0,
+                    input_report_sizes={"171": 64}, output_report_sizes={},
+                ),
+            ),
+            (
+                "yjx_mouse_f0",
+                collection(
+                    vendor_id=0xA8A7, product_id=0x2999, product_string="AJAZZ YJX Mouse",
+                    usage_page=0xFF01, usage=0x0010, path=b"yjx-new",
+                    physical_id=r"pnp:usb\vid_a8a7&pid_2999\rx",
+                    input_report_length=64, output_report_length=64,
+                    input_report_sizes={"240": 64}, output_report_sizes={"240": 64},
+                ),
+            ),
+            (
+                "skn_ultralink_8k",
+                collection(
+                    vendor_id=0x3434, product_id=0xD999, product_string="Keychron New Mouse",
+                    usage_page=0xFFC1, usage=0x0001, path=b"kc-new",
+                    physical_id=r"pnp:usb\vid_3434&pid_d999\rx",
+                    input_report_length=64, output_report_length=64,
+                    input_report_sizes={"180": 64}, output_report_sizes={"179": 64},
+                ),
+            ),
+            (
+                "skn_ultralink_8k",
+                collection(
+                    vendor_id=0x362D, product_id=0xD999, product_string="SKN New Mouse",
+                    usage_page=0xFFC1, usage=0x0001, path=b"skn-new",
+                    physical_id=r"pnp:usb\vid_362d&pid_d999\rx",
+                    input_report_length=64, output_report_length=64,
+                    input_report_sizes={"180": 64}, output_report_sizes={"179": 64},
+                ),
+            ),
+            (
+                "rongyuan",
+                collection(
+                    vendor_id=0x374A, product_id=0xA999, product_string="Valkyrie RY Keyboard",
+                    usage_page=0xFFFF, usage=0x0002, path=b"ry-374a",
+                    physical_id=r"pnp:usb\vid_374a&pid_a999\rx",
+                    input_report_length=0, output_report_length=0, feature_report_length=65,
+                    input_report_sizes={}, output_report_sizes={}, feature_report_sizes={"0": 65},
+                ),
+            ),
+            (
+                "rongyuan",
+                collection(
+                    vendor_id=0x38EE, product_id=0x0099, product_string="Akko RY Keyboard",
+                    usage_page=0xFFFF, usage=0x0002, path=b"ry-38ee",
+                    physical_id=r"pnp:usb\vid_38ee&pid_0099\rx",
+                    input_report_length=0, output_report_length=0, feature_report_length=65,
+                    input_report_sizes={}, output_report_sizes={}, feature_report_sizes={"0": 65},
+                ),
+            ),
+            (
+                "rongyuan",
+                collection(
+                    vendor_id=0x39AB, product_id=0x7999, product_string="Rongyuan New Receiver",
+                    usage_page=0xFFFF, usage=0x0002, path=b"ry-39ab",
+                    physical_id=r"pnp:usb\vid_39ab&pid_7999\rx",
+                    input_report_length=0, output_report_length=0, feature_report_length=65,
+                    input_report_sizes={}, output_report_sizes={}, feature_report_sizes={"0": 65},
+                ),
+            ),
+            (
+                "razer_blackshark_v3",
+                collection(
+                    vendor_id=0x1532, product_id=0x0599, product_string="Razer BlackShark New",
+                    usage_page=0xFF14, usage=0x0001, path=b"bs-new",
+                    physical_id=r"pnp:usb\vid_1532&pid_0599\rx",
+                    input_report_length=64, output_report_length=64,
+                    input_report_sizes={"2": 64}, output_report_sizes={"2": 64},
+                ),
+            ),
+            (
+                "vgn_compx_24g",
+                collection(
+                    vendor_id=0x391D, product_id=0x1999, product_string="VGN New Mouse",
+                    usage_page=0xFF02, usage=0x0002, path=b"vgn-new",
+                    physical_id=r"pnp:usb\vid_391d&pid_1999\rx",
+                    input_report_length=17, output_report_length=17,
+                    input_report_sizes={"8": 17}, output_report_sizes={"8": 17},
+                ),
+            ),
+        )
+        for fid, row in cases:
+            self.assertEqual(families.select([row])[0], [], fid)
+
+        families.set_probe_enabled(True)
+        for fid, row in cases:
+            with self.subTest(family=fid, vid=f"{row['vendor_id']:04X}"):
+                chosen, _ = families.select([row])
+                self.assertEqual(len(chosen), 1)
+                self.assertEqual(chosen[0][0].id, fid)
+
+        # 4C4A:9999 must NOT be probed by aula_headset_38a6, while 4C4A:4155 "AULA-G7Pro" stays Stage-1
+        c4_unknown = collection(
+            vendor_id=0x4C4A, product_id=0x9999, product_string="Unknown 4C4A",
+            usage_page=0xFF90, usage=0x0001, path=b"4c4a-9999",
+            physical_id=r"pnp:usb\vid_4c4a&pid_9999\rx",
+            input_report_length=64, output_report_length=64,
+            input_report_sizes={"85": 64}, output_report_sizes={"85": 64},
+        )
+        c4_g7pro = dict(c4_unknown, product_id=0x4155, product_string="AULA-G7Pro",
+                        path=b"4c4a-4155", physical_id=r"pnp:usb\vid_4c4a&pid_4155\rx")
+        self.assertEqual(families.select([c4_unknown])[0], [])
+        self.assertEqual([f.id for f, _, _ in families.select([c4_g7pro])[0]], ["aula_headset_38a6"])
+
+        # A8A5:2255 must NOT be probed by yjx_mouse_f0
+        a8a5 = dict(cases[4][1], vendor_id=0xA8A5, product_id=0x2255,
+                    physical_id=r"pnp:usb\vid_a8a5&pid_2255\rx")
+        self.assertEqual(families.select([a8a5])[0], [])
+
+        # 3434:D028 (keychron.py) and 3434:D05B (Nordic) stay blocked; 362D:D028 stays Stage-1
+        kc_d028 = dict(cases[5][1], product_id=0xD028, physical_id=r"pnp:usb\vid_3434&pid_d028\rx")
+        kc_nordic = dict(cases[5][1], product_id=0xD05B, physical_id=r"pnp:usb\vid_3434&pid_d05b\rx")
+        skn_d028 = dict(cases[6][1], product_id=0xD028, physical_id=r"pnp:usb\vid_362d&pid_d028\rx")
+        self.assertEqual(families.select([kc_d028])[0], [])
+        self.assertEqual(families.select([kc_nordic])[0], [])
+        self.assertEqual([f.id for f, _, _ in families.select([skn_d028])[0]], ["skn_ultralink_8k"])
+
+        # Non-family provider pairs stay blocked even if they expose matching collections
+        for blocked in (
+            dict(cases[7][1], product_id=0xA301, physical_id=r"pnp:usb\vid_374a&pid_a301\rx"),
+            dict(cases[10][1], product_id=0x00C1, physical_id=r"pnp:usb\vid_1532&pid_00c1\rx"),
+            dict(cases[11][1], product_id=0x1A05, physical_id=r"pnp:usb\vid_391d&pid_1a05\rx"),
+        ):
+            self.assertEqual(families.select([blocked])[0], [])
+
+        # Ambiguous cross-family probe on same 38A6:9999 device (FFA8:0002 + FF90:0001) refused
+        ambig_a = dict(cases[1][1], product_id=0x9999, physical_id=r"pnp:usb\vid_38a6&pid_9999\rx")
+        ambig_b = dict(cases[2][1], product_id=0x9999, physical_id=r"pnp:usb\vid_38a6&pid_9999\rx")
+        chosen_ambig, notes = families.select([ambig_a, ambig_b])
+        self.assertEqual(chosen_ambig, [])
+        self.assertTrue(any("ambiguous vendor probes" in n for n in notes))
+
+        # vgn_compx_24g runner: online gate + valid battery + asleep on byte[6]==00
+        vgn_fam = families.builtin_families()["vgn_compx_24g"]
+        gate_online = bytearray(17)
+        gate_online[0], gate_online[1], gate_online[6] = 0x08, 0x03, 0x01
+        gate_online[16] = (0x55 - sum(gate_online[:16])) & 0xFF
+        bat_82 = bytearray(17)
+        bat_82[0], bat_82[1], bat_82[6], bat_82[7] = 0x08, 0x04, 82, 0x00
+        bat_82[16] = (0x55 - sum(bat_82[:16])) & 0xFF
+        out = runner.run(FakeDevice([bytes(gate_online), bytes(bat_82)]), vgn_fam, vgn_fam.reads[0], clock=lambda: 0.0)
+        self.assertEqual((out.kind, out.level, out.charging), ("reading", 82, False))
+
+        # Non-echo asleep reply (byte[6]==00 with non-zero byte[7] so it is distinct from request echo)
+        bat_zero = bytearray(17)
+        bat_zero[0], bat_zero[1], bat_zero[6], bat_zero[7] = 0x08, 0x04, 0, 0x01
+        bat_zero[16] = (0x55 - sum(bat_zero[:16])) & 0xFF
+        out_asleep = runner.run(FakeDevice([bytes(gate_online), bytes(bat_zero)]), vgn_fam, vgn_fam.reads[0], clock=lambda: 0.0)
+        self.assertEqual(out_asleep.kind, "asleep")
 
     def test_probe_stage_matches_unlisted_compatible_devices_and_respects_stage1_priority(self):
         cases = (

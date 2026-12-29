@@ -10,7 +10,7 @@
     "revision": "2026-12-05-ausdom-webhid",
     "license": "MIT (battery-hub); independently restated protocol facts from public official WebHID bundle (ausdomhub.com), no third-party code copied",
     "origin": "battery-hub@aa5a0840 table.js (OpenMouse docs/ajazz-aj200p.md checked on 363C:ED1C, Wireless-Device-Battery-Monitor ajazz_aj200p.rs, same 0B 13 HECHI layout) and live official AUSDOM Hub WebHID (ausdomhub.com/assets/device-mKHbf-2L.js, #1819 363C:FF9B G04 Pro Dongle plus G02/G03/G04/M05/M06 series using identical sendReport(11,[19,0,0]) and e[17]/e[16]/e[19] layout).",
-    "evidence": "363C FFA0:0002 numbered 64B Report 0B: read-only output 0B 13 00 returns 0A/0B 13 <len> 00 ... charging@17, percent@18 (1..100), receiverFlag@20 (1=receiver wireless). Grade C pending MyFinder user validation."
+    "evidence": "363C FFA0:0002 numbered 64B Report 0B: read-only output 0B 13 00 returns 0A/0B 13 <len> 00 ... charging@17, percent@18 (1..100), receiverFlag@20 (1=receiver wireless). Stage-2 probeVendorIds=[363C] (FFA0:0002 Report 0x0B/0x0A 64B, including _ajazz_aj200_input_0a_proven). Grade C pending MyFinder user validation."
   },
   "devices": [
     {"vendorId": "363C", "productId": "EA00", "name": "AUSDOM M06 Pro"},
@@ -51,6 +51,7 @@
     {"vendorId": "363C", "productId": "FF9E", "name": "AUSDOM G03 Ultra"},
     {"vendorId": "363C", "productId": "FF9F", "name": "AUSDOM G03 Ultra"}
   ],
+  "probeVendorIds": ["363C"],
   "collections": [{"usagePage": "FFA0", "usage": "0002"}],
   "reports": {
     "input": {"id": "0B", "length": 64},

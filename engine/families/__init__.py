@@ -160,11 +160,45 @@ def family_revision(family_id: str) -> Optional[str]:
 _FAMILY_FILE_RE = re.compile(r"\A[a-z0-9_]{1,48}\Z")
 
 
+@lru_cache(maxsize=1)
+def _reserved_non_family_pairs() -> frozenset:
+    """Offline static set of (VID, PID) pairs owned by non-family providers."""
+    import ast
+    import known_ids
+    idx = known_ids.build_index(include_packs=False)
+    reserved = {
+        (row["vendorId"], row["productId"])
+        for row in idx["devices"]
+        if row.get("provider") != "families"
+    }
+    mchose_path = Path(__file__).resolve().parents[1] / "providers" / "mchose.py"
+    if mchose_path.is_file():
+        tree = ast.parse(mchose_path.read_text(encoding="utf-8-sig"))
+        for node in tree.body:
+            if (isinstance(node, ast.Assign)
+                    and any(isinstance(t, ast.Name) and t.id == "LEGACY_3837_PIDS" for t in node.targets)
+                    and isinstance(node.value, ast.Call)
+                    and isinstance(node.value.func, ast.Name)
+                    and node.value.func.id == "frozenset"
+                    and len(node.value.args) == 1):
+                for pid in ast.literal_eval(node.value.args[0]):
+                    if type(pid) is int and 0 <= pid <= 0xFFFF:
+                        reserved.add((0x3837, pid))
+    return frozenset(reserved)
+
+
 def builtin_families() -> Dict[str, Family]:
     global _builtin
     with _registry_lock:
         if _builtin is None:
-            _builtin = load()
+            loaded = load()
+            reserved = _reserved_non_family_pairs()
+            for fid, fam in list(loaded.items()):
+                if fam.probe:
+                    mine = frozenset(p for p in reserved if p[0] in fam.probe_vendor_ids)
+                    if mine:
+                        loaded[fid] = replace(fam, probe_exclude_pairs=fam.probe_exclude_pairs | mine)
+            _builtin = loaded
         return dict(_builtin)
 
 
