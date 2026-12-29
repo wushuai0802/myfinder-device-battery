@@ -10,7 +10,7 @@
     "revision": "c91739807df27e727ebc72d049300aaf89ab688a",
     "license": "GPL-3.0 (Wireless-Device-Battery-Monitor); independently restated protocol facts, no third-party code copied",
     "origin": "ferloom/Wireless-Device-Battery-Monitor@c9173980 (royal_kludge.rs, derived from BatteryHub royal_kludge.cpp & RK web driver).",
-    "evidence": "2E3C:00A6/00E6 (2.4G FF00:0001) & 2E3C:00A5/00E5 (USB FFF2:0001) unnumbered 65B Output/Input: send 00 01 01 02 01, reply (byte[0]&1F==01, byte[1]&0F==01, byte[2]==02): byte[3]&10==0 asleep, byte[7]==00 & byte[6]=percent 1..100, byte[10]==01 charging. Grade C pending MyFinder validation."
+    "evidence": "2E3C:00A6/00E6 (2.4G FF00:0001) & 2E3C:00A5/00E5 (USB FFF2:0001) unnumbered 65B Output/Input: send 00 01 01 02 01, reply (byte[0]&1F==01, byte[1]&0F==01, byte[2]==02): byte[3]&10==0 asleep, byte[7]==00 & byte[6]=percent 1..100, byte[10]==01 charging. Stage-2 probeVendorIds=[2E3C] (FF00/FFF2:0001 00/65B). Grade C pending MyFinder validation."
   },
   "devices": [
     {"vendorId": "2E3C", "productId": "00A5", "name": "Royal Kludge MG6 Pro (USB)"},
@@ -18,6 +18,7 @@
     {"vendorId": "2E3C", "productId": "00A6", "name": "Royal Kludge MG6 Pro"},
     {"vendorId": "2E3C", "productId": "00E6", "name": "Royal Kludge MG6 Pro"}
   ],
+  "probeVendorIds": ["2E3C"],
   "collections": [
     {"usagePage": "FF00", "usage": "0001"},
     {"usagePage": "FFF2", "usage": "0001"}

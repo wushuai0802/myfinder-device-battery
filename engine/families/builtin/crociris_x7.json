@@ -10,12 +10,13 @@
     "revision": "577c5991101add85d162b24fa1b899510589fc6e",
     "license": "MIT (battery-hub); independently restated protocol facts, no third-party code copied",
     "origin": "battery-hub@577c5991 (TaskbarVitals crociris.cpp 97% verified); BrimDeck Xiberia.cs (36F9:AA22 CROCIRIS DS Receiver sharing FF0A:0001 AA 12 protocol); MyFinder #285/#314/#469 (36F9:AA20).",
-    "evidence": "36F9:AA20 FF0A:0001 unnumbered 64B payload (65B Windows in/out): read-only output 00 AA 12 00 00, reply 55 12 <len> 00 <charging> <percent> <full> <link>. Link low nibble 1=linked, 0 or percent 0=asleep, percent 1..100 at byte 5, charging at byte 4. Grade C pending MyFinder validation."
+    "evidence": "36F9:AA20 FF0A:0001 unnumbered 64B payload (65B Windows in/out): read-only output 00 AA 12 00 00, reply 55 12 <len> 00 <charging> <percent> <full> <link>. Link low nibble 1=linked, 0 or percent 0=asleep, percent 1..100 at byte 5, charging at byte 4. Stage-2 probeVendorIds=[36F9] (FF0A:0001 00/65B, disjoint from xiberia_actions_4801 FF90:0001). Grade C pending MyFinder validation."
   },
   "devices": [
     {"vendorId": "36F9", "productId": "AA20", "name": "CROCIRIS X7"},
     {"vendorId": "36F9", "productId": "AA22", "name": "CROCIRIS DS"}
   ],
+  "probeVendorIds": ["36F9"],
   "collections": [{"usagePage": "FF0A", "usage": "0001"}],
   "reports": {
     "input": {"id": "00", "length": 65},

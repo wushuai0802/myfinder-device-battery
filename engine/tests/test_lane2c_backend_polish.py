@@ -153,7 +153,7 @@ class MatureFamilyProbeArbitrationTests(unittest.TestCase):
         families.set_probe_enabled(False)
         self.addCleanup(families.set_probe_enabled, False)
 
-    def test_non_family_pids_are_completely_excluded_from_all_twelve_probe_families(self):
+    def test_non_family_pids_are_completely_excluded_from_all_twenty_probe_families(self):
         loaded = families.builtin_families()
         idx = known_ids.build_index(include_packs=False)
         non_family = {}
@@ -175,6 +175,14 @@ class MatureFamilyProbeArbitrationTests(unittest.TestCase):
             "skn_ultralink_8k": (0x3434, 0x362D),
             "razer_blackshark_v3": (0x1532,),
             "vgn_compx_24g": (0x391D,),
+            "vgn_ldms": (0x391D,),
+            "vgn_ldms_64": (0x391D,),
+            "fifine_ht6": (0x3142,),
+            "savage_sg": (0x38C4,),
+            "royal_kludge_mg6": (0x2E3C,),
+            "akko_ff1c": (0x38EE,),
+            "crociris_x7": (0x36F9,),
+            "bytech_mouse_uni": (0x372E,),
         }
         explicit_exclude_families = ("rongyuan", "dareu_jm_24g_ext", "mchose_qhw_wired", "xiberia_actions_4801")
         for fid, vids in expectations.items():
@@ -383,6 +391,123 @@ class MatureFamilyProbeArbitrationTests(unittest.TestCase):
         bat_zero[16] = (0x55 - sum(bat_zero[:16])) & 0xFF
         out_asleep = runner.run(FakeDevice([bytes(gate_online), bytes(bat_zero)]), vgn_fam, vgn_fam.reads[0], clock=lambda: 0.0)
         self.assertEqual(out_asleep.kind, "asleep")
+
+    def test_tier2_probe_families_and_safety_guards(self):
+        cases = (
+            (
+                "vgn_ldms",
+                collection(
+                    vendor_id=0x391D, product_id=0x1998, product_string="VGN LDMS 33B",
+                    usage_page=0xFFA0, usage=0x0002, path=b"ldms33-new",
+                    physical_id=r"pnp:usb\vid_391d&pid_1998\rx",
+                    input_report_length=33, output_report_length=33,
+                    input_report_sizes={"160": 33}, output_report_sizes={"160": 33},
+                ),
+            ),
+            (
+                "vgn_ldms_64",
+                collection(
+                    vendor_id=0x391D, product_id=0x1997, product_string="VGN LDMS 64B",
+                    usage_page=0xFFA0, usage=0x0002, path=b"ldms64-new",
+                    physical_id=r"pnp:usb\vid_391d&pid_1997\rx",
+                    input_report_length=64, output_report_length=64,
+                    input_report_sizes={"161": 64}, output_report_sizes={"160": 64},
+                ),
+            ),
+            (
+                "fifine_ht6",
+                collection(
+                    vendor_id=0x3142, product_id=0x0099, product_string="FIFINE New Headset",
+                    usage_page=0xFF90, usage=0x0001, path=b"ff-new",
+                    physical_id=r"pnp:usb\vid_3142&pid_0099\rx",
+                    input_report_length=64, output_report_length=64,
+                    input_report_sizes={"85": 64}, output_report_sizes={"85": 64},
+                ),
+            ),
+            (
+                "savage_sg",
+                collection(
+                    vendor_id=0x38C4, product_id=0xC799, product_string="SAVAGE New Mouse",
+                    usage_page=0xFF02, usage=0x0001, path=b"svg-new",
+                    physical_id=r"pnp:usb\vid_38c4&pid_c799\rx",
+                    input_report_length=65, output_report_length=65,
+                    input_report_sizes={"0": 65}, output_report_sizes={"0": 65},
+                ),
+            ),
+            (
+                "royal_kludge_mg6",
+                collection(
+                    vendor_id=0x2E3C, product_id=0x00F9, product_string="RK New Mouse",
+                    usage_page=0xFF00, usage=0x0001, path=b"rk-new",
+                    physical_id=r"pnp:usb\vid_2e3c&pid_00f9\rx",
+                    input_report_length=65, output_report_length=65,
+                    input_report_sizes={"0": 65}, output_report_sizes={"0": 65},
+                ),
+            ),
+            (
+                "akko_ff1c",
+                collection(
+                    vendor_id=0x38EE, product_id=0x0098, product_string="Akko New Mouse",
+                    usage_page=0xFF1C, usage=0x0092, path=b"akko-new",
+                    physical_id=r"pnp:usb\vid_38ee&pid_0098\rx",
+                    input_report_length=64, output_report_length=64,
+                    input_report_sizes={"4": 64}, output_report_sizes={"4": 64},
+                ),
+            ),
+            (
+                "crociris_x7",
+                collection(
+                    vendor_id=0x36F9, product_id=0xAA99, product_string="CROCIRIS New Mouse",
+                    usage_page=0xFF0A, usage=0x0001, path=b"croc-new",
+                    physical_id=r"pnp:usb\vid_36f9&pid_aa99\rx",
+                    input_report_length=65, output_report_length=65,
+                    input_report_sizes={"0": 65}, output_report_sizes={"0": 65},
+                ),
+            ),
+            (
+                "bytech_mouse_uni",
+                collection(
+                    vendor_id=0x372E, product_id=0x10FF, product_string="MouseUni New",
+                    interface_number=3,
+                    usage_page=0xFF04, usage=0x0001, path=b"uni-new",
+                    physical_id=r"pnp:usb\vid_372e&pid_10ff\rx",
+                    input_report_length=64, output_report_length=64,
+                    input_report_sizes={"8": 64}, output_report_sizes={"8": 64},
+                ),
+            ),
+        )
+        for fid, row in cases:
+            self.assertEqual(families.select([row])[0], [], fid)
+
+        families.set_probe_enabled(True)
+        for fid, row in cases:
+            with self.subTest(family=fid):
+                chosen, _ = families.select([row])
+                self.assertEqual(len(chosen), 1)
+                self.assertEqual(chosen[0][0].id, fid)
+
+        # Shared OEM 320F must NOT be probed by akko_ff1c (only 38EE is enabled)
+        oem_320f = dict(cases[5][1], vendor_id=0x320F, product_id=0x9999,
+                        physical_id=r"pnp:usb\vid_320f&pid_9999\rx")
+        self.assertEqual(families.select([oem_320f])[0], [])
+
+        # Non-family 372E:10BB (vgn_zhou) and wrong interface (MI_02) stay blocked
+        zhou_372e = dict(cases[7][1], product_id=0x10BB, physical_id=r"pnp:usb\vid_372e&pid_10bb\rx")
+        wrong_mi = dict(cases[7][1], interface_number=2, physical_id=r"pnp:usb\vid_372e&pid_10ff\mi2")
+        self.assertEqual(families.select([zhou_372e])[0], [])
+        self.assertEqual(families.select([wrong_mi])[0], [])
+
+        # Stage-1 exact 391D:1A2A routes cleanly to vgn_ldms_64 (64B) or vgn_ldms (33B)
+        f3_64 = dict(cases[1][1], product_id=0x1A2A, product_string="Falcon 3 Extreme",
+                     physical_id=r"pnp:usb\vid_391d&pid_1a2a\rx64")
+        f3_33 = dict(cases[0][1], product_id=0x1A2A, product_string="Falcon 3 Extreme",
+                     physical_id=r"pnp:usb\vid_391d&pid_1a2a\rx33")
+        self.assertEqual([f.id for f, _, _ in families.select([f3_64])[0]], ["vgn_ldms_64"])
+        self.assertEqual([f.id for f, _, _ in families.select([f3_33])[0]], ["vgn_ldms"])
+
+        # Stage-1 exact 36F9:AA20 beats cross-family exclusion from xiberia_actions_4801
+        croc_aa20 = dict(cases[6][1], product_id=0xAA20, physical_id=r"pnp:usb\vid_36f9&pid_aa20\rx")
+        self.assertEqual([f.id for f, _, _ in families.select([croc_aa20])[0]], ["crociris_x7"])
 
     def test_probe_stage_matches_unlisted_compatible_devices_and_respects_stage1_priority(self):
         cases = (

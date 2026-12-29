@@ -9,12 +9,13 @@
     "url": "https://qbz.ipigame.cn/assets/wujieProps-DRxzPvDM.js",
     "revision": "wujieProps-DRxzPvDM.js (2026-12-13 static inspection) + #2862 hardware capture",
     "license": "Independently restated read-only protocol facts from static inspection and user hardware capture; no third-party code copied",
-    "evidence": "372E:10F9 (WU-mouse) MI_03 Col04 FF04:0001 Report 0x08 (64B IN/OUT): read-only initial-info gate 08 FD 00 FA -> 08 FD 00 .. 40 84 (sum[0:14]==FF), then status query 08 02 00 00 00 F5 -> 08 02 00 00 04 <mode> <connect> <bat|chg> <low> <chk> (sum[0:10]==FF); user capture 08 02 00 00 04 01 01 1F 00 D0 = 31% matching IPI Hub (#2862). Charging bit (byte[7]&0x80) and offline/asleep (byte[6]==0) corroborated from Zi.getDeviceStatus(). Wired 372E:10F8 (#2084) exposes identical MI_03 FF04:0001 08/64."
+    "evidence": "372E:10F9/10F8 MI_03 FF04:0001 Report 0x08 (64B IN/OUT): gate 08 FD 00 FA -> sum[0:14]==FF, status 08 02 00 00 00 F5 -> sum[0:10]==FF; #2862 capture 31%, byte[7]&0x80 charging, byte[6]==0 asleep. Stage-2 probeVendorIds=[372E] (MI_03 FF04:0001 08/64B; non-family 372E PIDs auto-reserved)."
   },
   "devices": [
     {"vendorId": "372E", "productId": "10F9", "name": "IPI 雾"},
     {"vendorId": "372E", "productId": "10F8", "name": "IPI 雾"}
   ],
+  "probeVendorIds": ["372E"],
   "interface": 3,
   "collections": [
     {"usagePage": "FF04", "usage": "0001"}

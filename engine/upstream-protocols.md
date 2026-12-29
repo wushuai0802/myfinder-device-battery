@@ -6378,3 +6378,18 @@ Reviewed and not added:
   - 原有 4 组：`rongyuan`（扩展为 `3151/374A/38EE/391D/39AB`）、`dareu_jm_24g_ext`（`260D`）、`mchose_qhw_wired`（`3837`）、`xiberia_actions_4801`（`36F9`）；
   - 新增 7 组现有族：`ajazz_aj200`（`363C`）、`aula_x5`（`38A6`）、`aula_headset_38a6`（仅 `38A6`，排除 `4C4A`）、`aula_g9`（`38A6` 纯被动监听）、`yjx_mouse_f0`（`A8A4/A8A7/A8A9`，刻意排除 `A8A5`）、`skn_ultralink_8k`（`3434/362D`，显式排除 Nordic `2801/D05B/D077/D078`）、`razer_blackshark_v3`（`1532` `FF14:0001`，自动避让 94 个非 family `1532` PID）；
   - 新增 `vgn_compx_24g.json`（`391D` `FF02:0002` `08/17B` 带在线门禁 `08 03` + 校验和 `0x55` + `byte[6]==0` 视作休眠）。注：ATK `373B` CompX 已由 `pulsar.py` 全 VID 覆盖，此处不重复加入 `373B` 以免冲突双卡。
+
+### 2026-12-29 Stage-2 泛探二梯队扩展（累计 20 族）
+
+- **新增 8 组专属 VID、单一协议的成熟家族**（保持 `builtinFamilyCount=71`）：
+  - `vgn_ldms`（`391D`，`FFA0:0002` `A0/33B`）与 `vgn_ldms_64`（`391D`，`FFA0:0002` `A0/A1 64B`）；
+  - `fifine_ht6`（`3142`，`FF90:0001` `55/64B`，对齐 BrimDeck `Fifine.cs`）；
+  - `savage_sg`（`38C4`，`FF02:0001` `00/65B`）；
+  - `royal_kludge_mg6`（`2E3C`，`FF00/FFF2:0001` `00/65B`）；
+  - `akko_ff1c`（**仅 `38EE`**，`FF1C:0092` `04/64B`；公版 `320F` 维持精确白名单）；
+  - `crociris_x7`（`36F9`，`FF0A:0001` `00/65B`，与 `xiberia_actions_4801` `FF90:0001` 正交）；
+  - `bytech_mouse_uni`（`372E`，`MI_03` `FF04:0001` `08/64B` + 校验和在线门禁；所有非 family `372E` PID 由 `_reserved_non_family_pairs()` 自动避让）。
+- **经源码复核后刻意保留精确匹配的 3 组**：
+  - **SteelSeries（`1038`）**：不同型号共用 `FFC0` 与 `00 B0` 请求但回复字节布局互不兼容（Nova 7 / Nova 5 / Arctis 7+ / GameBuds / Nova Pro 各异），泛探会误读错字节或假电量；
+  - **HyperX（`03F0` / `0951`）**：HP 与金士顿共用 `FF00:0001`，存在多种无关设备和不同报告格式，不适合整 VID 泛探；
+  - **Nordic Semiconductor（`1915`）**：通用芯片商 VID，跨品牌混用严重，维持精确 PID 匹配。

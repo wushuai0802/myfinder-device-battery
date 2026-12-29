@@ -95,6 +95,7 @@ PROBE_ENABLED_FAMILIES = frozenset({
     "xiberia_actions_4801",
     "yjx_mouse_f0",
     "skn_ultralink_8k",
+    "crociris_x7",
 })
 
 

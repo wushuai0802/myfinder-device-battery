@@ -10,7 +10,7 @@
     "revision": "aa5a0840fbd751d97182a2cfab10f52227338611",
     "license": "MIT (battery-hub); independently restated protocol facts, no third-party code copied",
     "origin": "battery-hub@aa5a0840 (Akko driver.akkogear.com + Wobkey Telink 0xFF1C/0x0092); MyFinder user diagnostic #1479 (38EE:0024 AKKO V9 MAX).",
-    "evidence": "FF1C:0092 numbered 64B Report 04: read-only 04 00 00 1A 06 (fallback summed 04 20 00 1A 06) -> reply 04 .. .. 1A .. .. .. .. <percent 1..100, 0=asleep> <charging==1>. Grade C pending MyFinder validation."
+    "evidence": "FF1C:0092 numbered 64B Report 04: read-only 04 00 00 1A 06 (fallback summed 04 20 00 1A 06) -> reply 04 .. .. 1A .. .. .. .. <percent 1..100, 0=asleep> <charging==1>. Stage-2 probeVendorIds=[38EE] (FF1C:0092 04/64B, disjoint from rongyuan FFFF:0002; shared OEM 320F stays exact-only). Grade C pending MyFinder validation."
   },
   "devices": [
     {"vendorId": "38EE", "productId": "0024", "name": "Akko V9 MAX"},
@@ -18,6 +18,7 @@
     {"vendorId": "320F", "productId": "50C3", "name": "AJAZZ AK992", "kind": "keyboard", "productString": "2.4G Receiver"},
     {"vendorId": "320F", "productId": "2260", "name": "Delux M900 Pro 4K", "productString": "DELUX 4K Receive"}
   ],
+  "probeVendorIds": ["38EE"],
   "collections": [{"usagePage": "FF1C", "usage": "0092"}],
   "reports": {
     "input": {"id": "04", "length": 64},

@@ -10,7 +10,7 @@
     "revision": "577c5991101add85d162b24fa1b899510589fc6e",
     "license": "MIT (battery-hub); independently restated protocol facts, no third-party code copied",
     "origin": "battery-hub@577c5991 (VGN web driver class Wr ldMs); MyFinder user diagnostics #191 (391D:1A29 Falcon 3 Extreme+) and #912 (391D:1A2A Falcon 3 Extreme) showing unique FFA0:0002.",
-    "evidence": "391D:101B/1A18/102E/1A2A/1037/1A29 FFA0:0002 numbered report A0 (33B in/out): read-only query A0 02 25 returns A0 02 25 <percent@3> (1..100). Charging unknown; Grade C pending MyFinder validation."
+    "evidence": "391D:101B/1A18/102E/1A2A/1037/1A29 FFA0:0002 numbered report A0 (33B in/out): read-only query A0 02 25 returns A0 02 25 <percent@3> (1..100). Stage-2 probeVendorIds=[391D] (FFA0:0002 A0/33B; disjoint from vgn_ldms_64 64B, vgn_compx_24g FF02:0002, and rongyuan FFFF:0002; non-family 391D PIDs auto-reserved). Charging unknown; Grade C pending MyFinder validation."
   },
   "devices": [
     {"vendorId": "391D", "productId": "101B", "name": "VGN Dragonfly F1 V2 Extreme"},
@@ -20,6 +20,7 @@
     {"vendorId": "391D", "productId": "1037", "name": "VGN Falcon 3 Extreme+"},
     {"vendorId": "391D", "productId": "1A29", "name": "VGN Falcon 3 Extreme+"}
   ],
+  "probeVendorIds": ["391D"],
   "collections": [{"usagePage": "FFA0", "usage": "0002"}],
   "reports": {
     "input": {"id": "A0", "length": 33},
