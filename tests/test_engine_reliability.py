@@ -1408,6 +1408,16 @@ class CompatibilityCatalogTests(unittest.TestCase):
         self.assertEqual((entry["match"]["vendorId"], entry["match"]["productId"]), ("10D6", "4801"))
         self.assertEqual(entry["capabilities"], [])
 
+    def test_langtu_l98_is_observed_unsupported(self):
+        entries = [e for e in load_catalog()["observedUnsupported"]
+                   if e["id"] == "langtu_l98_observed"]
+        self.assertEqual(len(entries), 1)
+        entry = entries[0]
+        self.assertEqual(entry["verificationLevel"], "D")
+        self.assertFalse(entry["compatible"])
+        self.assertEqual((entry["match"]["vendorId"], entry["match"]["productId"]), ("1A2C", "484A"))
+        self.assertEqual(entry["capabilities"], [])
+
     def test_whole_vidpid_observed_unsupported_never_conflicts_with_builtin_families(self):
         import families as fam_mod
         blocked = {

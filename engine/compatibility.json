@@ -1787,6 +1787,60 @@
       ],
       "reference": "engine/upstream-protocols.md#zhuaudio-zg2-4c4a4155",
       "notes": "#2890 / #2891：MI_03 仅暴露媒体键输入 i:01=3B，无厂商 HID 集合或已知电量通道。仅限该产品名。"
+    },
+    {
+      "id": "langtu_l98_observed",
+      "name": "狼途 LANGTU L98 三模键盘 USB/2.4G（1A2C:484A / 1A2C:7FFF；蓝牙模式可用）",
+      "kind": "keyboard",
+      "verificationLevel": "D",
+      "compatible": false,
+      "match": {
+        "vendorId": "1A2C",
+        "productId": "484A",
+        "productName": "USB Gaming Keyboard"
+      },
+      "transport": "USB（1A2C:484A MI_01 Col07 FF01:0001）与 2.4G（1A2C:7FFF MI_01 Col04 / MI_02）官方驱动均无电量查询协议；蓝牙模式（Fn+1，LANGTU BT5.0_1）通过标准 GATT 0x180F/0x2A19 可正常读取实时电量",
+      "capabilities": [],
+      "observations": [
+        {
+          "connection": "wired",
+          "productName": "USB Gaming Keyboard",
+          "usagePage": "FF01",
+          "usage": "0001",
+          "inputBytes": 0,
+          "outputBytes": 8,
+          "featureBytes": 8,
+          "reportId": "0x07",
+          "standardBatteryCandidates": 0,
+          "checkedOn": "2026-12-29"
+        },
+        {
+          "connection": "2.4G",
+          "productName": "2.4G Wireless Device",
+          "usagePage": "FF01",
+          "usage": "FF01",
+          "inputBytes": 4,
+          "outputBytes": 0,
+          "featureBytes": 0,
+          "reportId": "0x06",
+          "standardBatteryCandidates": 0,
+          "checkedOn": "2026-12-29"
+        },
+        {
+          "connection": "2.4G",
+          "productName": "2.4G Wireless Device",
+          "usagePage": "FF01",
+          "usage": "0001",
+          "inputBytes": 65,
+          "outputBytes": 65,
+          "featureBytes": 0,
+          "reportId": "0x00",
+          "standardBatteryCandidates": 0,
+          "checkedOn": "2026-12-29"
+        }
+      ],
+      "reference": "engine/upstream-protocols.md#langtu-l98-1a2c484a--1a2c7fff-grade-d-observedunsupported",
+      "notes": "#729 / #956 实机与官方驱动静态逆向证实（2026-12-29，Windows 11 25H2 + MyFinder v2.4.1）：狼途国内官网 L98通用驱动.exe 与国际版 L98.exe 为同一安装包（SHA-256 f4f6330fc9fa252966a3a1c42cca6a539cda89ae1dea56f815f31a9784230717，内部名 L19 v1.0.4.4 / 700N 0x3B4F 方案）；主程序 DeviceDriver.exe 未导入 XYUI::BatteryCtrl::SetBatteryInfo，全部 8 个 HID 函数中仅 2 个读回数据（07 FB 01 读改键/宏槽位、07 FD 读固件版本），无任何电量查询逻辑；USB 单次只读 Feature 07 全零、2.4G 被动监听 0 帧。仅限狼途 L98，不影响同用 1A2C:7FFF 的其他品牌键盘，也不得向其发送 1A2C:8FFF（FF02:0002）查询帧；L98 用户请短按 Fn+1 切至蓝牙模式读取实时电量。"
     }
   ],
   "builtinFamilies": [
