@@ -291,15 +291,21 @@ class InventoryTests(unittest.TestCase):
             resolved = inventory.resolve_data_directory()
             if resolved is not None:
                 self.assertEqual(resolved.name, "MyFinderDeviceBattery")
-        with patch.dict("os.environ", {"USERPROFILE": "/tmp/user-home"}, clear=True):
+        # Path.home() reads USERPROFILE on Windows and HOME on POSIX; set both so the
+        # home-directory fallback is exercised on every platform.
+        with patch.dict("os.environ", {"USERPROFILE": "/tmp/user-home", "HOME": "/tmp/user-home"}, clear=True):
             resolved_home = inventory.resolve_data_directory()
-            self.assertIsNotNone(resolved_home)
-            self.assertEqual(resolved_home.name, "MyFinderDeviceBattery")
+            self.assertEqual(resolved_home, Path("/tmp/user-home") / "AppData" / "Local" / "MyFinderDeviceBattery")
         with patch.dict("os.environ", {"LOCALAPPDATA": "/tmp/local", "MYFINDER_DATA_DIR": "/tmp/custom-myfinder"}, clear=True):
             dirs = inventory.resolve_data_directories()
             self.assertEqual(len(dirs), 2)
             self.assertEqual(dirs[0], Path("/tmp/local") / "MyFinderDeviceBattery")
             self.assertEqual(dirs[1], Path("/tmp/custom-myfinder"))
+        # Whitespace-only locations are treated as absent instead of creating stray dirs.
+        with patch.dict("os.environ", {"LOCALAPPDATA": "   ", "USERPROFILE": "/tmp/user-home", "HOME": "/tmp/user-home",
+                                       "MYFINDER_DATA_DIR": "  "}, clear=True):
+            dirs = inventory.resolve_data_directories()
+            self.assertEqual(dirs, [Path("/tmp/user-home") / "AppData" / "Local" / "MyFinderDeviceBattery"])
 
     def test_clean_field_strips_bidi_and_separators_before_redaction(self):
         # Bidi format chars embedded inside path/serial tokens must not evade redaction
