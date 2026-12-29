@@ -493,5 +493,32 @@ class SharedFa09Tests(unittest.TestCase):
                 self.assertEqual(status.name, "MCHOSE X75 V2" if known else "2.4G 无线键盘（3554:FA09）")
             self.assertEqual(len(statuses), 2)
 
+    def test_vxe_v87_dongle_on_fa09_uses_generic_4a_and_keeps_other_pids_gated(self):
+        ff04 = entry("rx-vxe", path=b"vxe-ff04", product_string="VXE V87 2.4G dongle",
+                     input_report_length=0, output_report_length=0,
+                     input_report_sizes={}, output_report_sizes={},
+                     feature_report_length=8, feature_report_sizes={"6": 8})
+        ff02 = entry("rx-vxe", path=b"vxe-ff02", product_string="VXE V87 2.4G dongle",
+                     usage_page=0xFF02, input_report_length=20, output_report_length=20,
+                     input_report_sizes={"19": 20}, output_report_sizes={"19": 20})
+        with fixture([identity("000000000000"), reply(78, 0x10)], [ff04, ff02]) as bus:
+            status, = P().poll()
+        self.assertEqual((status.name, status.kind, status.level), ("VXE V87", "keyboard", 78))
+        self.assertFalse(status.charging_known)
+        self.assertEqual(status.verification_level, "C")
+        self.assertEqual(bus.opened, [b"vxe-ff02"])
+        self.assertEqual(bus.opened, bus.closed)
+        self.assertEqual([frame for _, frame in bus.writes], [M.identity_request(), M.make_request()])
+
+        # Non-FA09 PIDs must stay strictly restricted to RECEIVER_NAMES.
+        for vid, pid in ((0x05AC, 0x024F), (0x41E4, 0x2001), (0x41E4, 0x2004), (0x3837, 0x201B)):
+            inv = [dict(ff04, vendor_id=vid, product_id=pid),
+                   dict(ff02, vendor_id=vid, product_id=pid)]
+            if (vid, pid) in ((0x41E4, 0x2004), (0x3837, 0x201B)):
+                inv[0]["usage_page"], inv[0]["usage"] = 0xFF00, 1
+            with self.subTest(vid=vid, pid=pid), fixture([identity(), reply()], inv) as bus:
+                self.assertEqual(P().poll(), [])
+                self.assertEqual((bus.opened, bus.writes), ([], []))
+
 if __name__ == "__main__":
     unittest.main()

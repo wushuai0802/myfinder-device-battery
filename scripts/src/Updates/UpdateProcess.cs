@@ -28,15 +28,17 @@ namespace AtkBattery {
         internal static string HealthPath(string dataDirectory){
             return Path.Combine(dataDirectory,UpdateHealthRecord.FileName);
         }
-        internal static bool WriteConfirmed(string dataDirectory,int pid,string executablePath,string version,bool uiLoopAlive,bool engineReady,int deviceCount,string bootToken=null){
+        internal static bool WriteConfirmed(string dataDirectory,int pid,string executablePath,string version,bool uiLoopAlive,bool engineReady,int deviceCount,string bootToken=null,bool includeProcessStartTime=true){
             if(String.IsNullOrWhiteSpace(dataDirectory)||pid<=0||String.IsNullOrWhiteSpace(executablePath)||String.IsNullOrWhiteSpace(version))return false;
             if(!uiLoopAlive||!engineReady)return false;
             try{
                 string path=HealthPath(dataDirectory);
                 UpdatePaths.NoLinks(path);
                 string procStartUtc=null;
-                try{using(var self=Process.GetCurrentProcess()){procStartUtc=self.StartTime.ToUniversalTime().ToString("o");}}
-                catch(Exception ex){SafeDiagnostic.Transition("update_health","start_time:"+ex.GetType().Name);}
+                if(includeProcessStartTime){
+                    try{using(var self=Process.GetCurrentProcess()){procStartUtc=self.StartTime.ToUniversalTime().ToString("o");}}
+                    catch(Exception ex){SafeDiagnostic.Transition("update_health","start_time:"+ex.GetType().Name);}
+                }
                 var record=new UpdateHealthRecord {
                     Schema=1,
                     Pid=pid,

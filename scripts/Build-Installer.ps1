@@ -66,6 +66,20 @@ function Find-InnoSetupCompiler([string]$ExplicitPath) {
     if (-not [string]::IsNullOrWhiteSpace($pf86)) { $candidates += (Join-Path $pf86 'Inno Setup 6\ISCC.exe') }
     if (-not [string]::IsNullOrWhiteSpace($pf)) { $candidates += (Join-Path $pf 'Inno Setup 6\ISCC.exe') }
     if (-not [string]::IsNullOrWhiteSpace($localApp)) { $candidates += (Join-Path $localApp 'Programs\Inno Setup 6\ISCC.exe') }
+    foreach ($regPath in @(
+        'HKCU:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\Inno Setup 6_is1',
+        'HKLM:\SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall\Inno Setup 6_is1',
+        'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\Inno Setup 6_is1'
+    )) {
+        try {
+            if (Test-Path -LiteralPath $regPath) {
+                $installLoc = [string](Get-ItemProperty -LiteralPath $regPath -Name 'InstallLocation' -ErrorAction SilentlyContinue).InstallLocation
+                if (-not [string]::IsNullOrWhiteSpace($installLoc)) {
+                    $candidates += (Join-Path $installLoc 'ISCC.exe')
+                }
+            }
+        } catch {}
+    }
     foreach ($cand in $candidates) {
         if (Test-Path -LiteralPath $cand -PathType Leaf) {
             return [IO.Path]::GetFullPath($cand)

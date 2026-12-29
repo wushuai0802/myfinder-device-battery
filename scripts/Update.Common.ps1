@@ -100,7 +100,9 @@ function Test-DeviceBatteryHealthSignal([string]$HealthPath,[string]$Executable,
         if($null -ne $ExpectedStartUtc -and -not [string]::IsNullOrWhiteSpace([string]$doc.processStartTimeUtc)){
             [DateTime]$actualStart=[DateTime]::MinValue
             if(-not [DateTime]::TryParse([string]$doc.processStartTimeUtc,[Globalization.CultureInfo]::InvariantCulture,[Globalization.DateTimeStyles]::AdjustToUniversal -bor [Globalization.DateTimeStyles]::AssumeUniversal,[ref]$actualStart)){return $false}
-            if([Math]::Abs(($actualStart - $ExpectedStartUtc.Value.ToUniversalTime()).TotalSeconds) -gt 5.0){return $false}
+            # Windows PowerShell 5.1 unboxes [Nullable[DateTime]] to [DateTime] (no .Value); PS 7 may keep Nullable.
+            $expectedUtc = if ($ExpectedStartUtc -is [DateTime]) { $ExpectedStartUtc.ToUniversalTime() } else { $ExpectedStartUtc.Value.ToUniversalTime() }
+            if([Math]::Abs(($actualStart - $expectedUtc).TotalSeconds) -gt 5.0){return $false}
         }
         return $true
     }catch{return $false}
@@ -140,12 +142,29 @@ function Clear-DeviceBatteryBootFailure([string]$DataDirectory) {
 function Backup-DeviceBatteryStableInstallation([string]$InstallDirectory,[string]$DataDirectory,[string]$SnapshotRoot) {
     $root=[IO.Path]::GetFullPath($InstallDirectory).TrimEnd([char]92)
     $receipt=Read-DeviceBatteryReceipt $DataDirectory
-    if($null -eq $receipt -or $receipt.Schema -ne 2){return $null}
+    if($null -eq $receipt -or $receipt.Schema -notin @(1,2)){return $null}
     if([IO.Path]::GetFullPath([string]$receipt.InstallDirectory).TrimEnd([char]92) -ine $root){return $null}
+    $snapshotVersion=[string]$receipt.Version
+    $backupFiles=$null
+    if($receipt.Schema -eq 2){
+        $backupFiles=@($receipt.Files)
+    } else {
+        # Schema 1 receipts (e.g. Inno Setup 2.4.0/2.4.1 installs) omit Files.
+        # Derive payload ownership strictly from the verified on-disk package-manifest.json; fail closed on any error.
+        try {
+            $manifest=Read-DeviceBatteryPackageManifest $root
+            if(-not [string]::IsNullOrWhiteSpace($snapshotVersion) -and $manifest.version -cne $snapshotVersion){return $null}
+            if([string]::IsNullOrWhiteSpace($snapshotVersion)){$snapshotVersion=[string]$manifest.version}
+            $backupFiles=@($manifest.files)
+            if($backupFiles.Count -eq 0){return $null}
+        } catch {
+            return $null
+        }
+    }
     $payloadRoot=Join-Path $SnapshotRoot 'payload'
     New-Item -ItemType Directory -Path $payloadRoot -Force | Out-Null
     $copied=New-Object 'System.Collections.Generic.List[string]'
-    foreach($entry in @($receipt.Files)) {
+    foreach($entry in $backupFiles) {
         $rel=[string]$entry.path
         $src=Resolve-DeviceBatteryPayloadPath $root $rel
         if(-not (Test-Path -LiteralPath $src -PathType Leaf)){continue}
@@ -179,7 +198,7 @@ function Backup-DeviceBatteryStableInstallation([string]$InstallDirectory,[strin
     return [pscustomobject]@{
         SnapshotRoot=$SnapshotRoot
         PayloadRoot=$payloadRoot
-        Version=[string]$receipt.Version
+        Version=$snapshotVersion
         InstallDirectory=$root
         Files=$copied.ToArray()
         ExistingFiles=$existingSet.ToArray()
@@ -283,16 +302,19 @@ function Start-DeviceBatteryUpdatedApp([string]$Executable,[int]$ObserveMillisec
     }
     $prevToken=$env:MYFINDER_UPDATE_HEALTH_TOKEN
     $prevDataDir=$env:MYFINDER_DATA_DIR
+    $prevHealthV2=$env:MYFINDER_UPDATE_HEALTH_V2
     try {
         if($useHealthHandshake){
             $env:MYFINDER_UPDATE_HEALTH_TOKEN=$bootToken
             $env:MYFINDER_DATA_DIR=$DataDirectory
+            $env:MYFINDER_UPDATE_HEALTH_V2='1'
         }
         $proc=Start-Process -FilePath $Executable -ArgumentList '--show-updated' -WorkingDirectory (Split-Path -Parent $Executable) -PassThru -ErrorAction Stop
     } finally {
         if($useHealthHandshake){
             $env:MYFINDER_UPDATE_HEALTH_TOKEN=$prevToken
             $env:MYFINDER_DATA_DIR=$prevDataDir
+            $env:MYFINDER_UPDATE_HEALTH_V2=$prevHealthV2
         }
     }
     try {

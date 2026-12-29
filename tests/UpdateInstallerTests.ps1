@@ -47,7 +47,13 @@ class Fixture {
                 if (mode == "slow_ok") { System.Threading.Thread.Sleep(1800); }
                 int pid = System.Diagnostics.Process.GetCurrentProcess().Id;
                 string escExe = System.IO.Path.GetFullPath(exe).Replace("\\", "\\\\");
-                string json = "{\"schema\":1,\"pid\":" + pid + ",\"version\":\"{VER}\",\"executablePath\":\"" + escExe + "\",\"uiLoopAlive\":true,\"engineReady\":true,\"deviceCount\":0,\"bootToken\":\"" + token + "\",\"confirmedAtUtc\":\"2026-12-25T00:00:00Z\"}";
+                string healthV2 = System.Environment.GetEnvironmentVariable("MYFINDER_UPDATE_HEALTH_V2");
+                string startField = "";
+                if (healthV2 == "1") {
+                    string procStart = System.Diagnostics.Process.GetCurrentProcess().StartTime.ToUniversalTime().ToString("o");
+                    startField = "\"processStartTimeUtc\":\"" + procStart + "\",";
+                }
+                string json = "{\"schema\":1,\"pid\":" + pid + ",\"version\":\"{VER}\",\"executablePath\":\"" + escExe + "\",\"uiLoopAlive\":true,\"engineReady\":true,\"deviceCount\":0,\"bootToken\":\"" + token + "\"," + startField + "\"confirmedAtUtc\":\"2026-12-25T00:00:00Z\"}";
                 System.IO.File.WriteAllText(System.IO.Path.Combine(dataDir, "update-health.json"), json, new System.Text.UTF8Encoding(false));
                 System.Threading.Thread.Sleep(250);
             }
@@ -1011,12 +1017,125 @@ function Install-DeviceBattery {
             Assert ($res3.status -ceq 'success') ('slow startup with 0 online devices completes health handshake inside 25s grace window: '+$res3.reason)
             Assert ((Read-DeviceBatteryReceipt $hData).Version -ceq '1.3.6' -and (Read-DeviceBatteryPackageManifest $hTarget).version -ceq '1.3.6') 'healthy upgrade settles on 1.3.6'
             Assert (-not (Test-Path -LiteralPath (Join-Path $hData 'update-boot-failures.json'))) 'successful health handshake clears consecutive boot failure counter'
+
+            # 4) Direct PS5.1/PS7 regression for processStartTimeUtc (Nullable[DateTime] unboxing in PS 5.1)
+            $sigPath=Join-Path $hData 'ps-compat-health.json'
+            $nowUtc=[DateTime]::UtcNow
+            $sigWithStart=([ordered]@{schema=1;pid=4242;version='2.4.2';executablePath=$hExe;uiLoopAlive=$true;engineReady=$true;deviceCount=0;bootToken='tok-ps51';processStartTimeUtc=$nowUtc.ToString('o');confirmedAtUtc=$nowUtc.ToString('o')} | ConvertTo-Json -Compress)
+            [IO.File]::WriteAllText($sigPath,$sigWithStart,(New-Object Text.UTF8Encoding($false)))
+            Assert (Test-DeviceBatteryHealthSignal $sigPath $hExe '2.4.2' 4242 'tok-ps51' $nowUtc) 'health signal with processStartTimeUtc passes on current PowerShell host'
+            Assert (-not (Test-DeviceBatteryHealthSignal $sigPath $hExe '2.4.2' 4242 'tok-ps51' ($nowUtc.AddSeconds(12)))) 'health signal rejects processStartTimeUtc skewed by 12s'
+            $sigLegacy=([ordered]@{schema=1;pid=4242;version='2.4.2';executablePath=$hExe;uiLoopAlive=$true;engineReady=$true;deviceCount=0;bootToken='tok-leg';confirmedAtUtc=$nowUtc.ToString('o')} | ConvertTo-Json -Compress)
+            [IO.File]::WriteAllText($sigPath,$sigLegacy,(New-Object Text.UTF8Encoding($false)))
+            Assert (Test-DeviceBatteryHealthSignal $sigPath $hExe '2.4.2' 4242 'tok-leg' $nowUtc) 'legacy updater health signal without processStartTimeUtc still validates token/pid/version/path'
         } finally {
             $env:MYFINDER_FIXTURE_HEALTH_MODE=$prevMode
             Set-Item Function:\Confirm-DeviceBatteryUpdatePackage $savedConfirm
             Set-Item Function:\Invoke-DeviceBatteryUpdateInstaller $savedInstaller
             Set-Item Function:\Wait-DeviceBatteryUpdateParent $savedWait
             if($savedStartProcess){Set-Item Function:\Start-Process $savedStartProcess}
+        }
+    }
+    function Test-InnoSchema1InPlaceUpdateAndRollback {
+        $iRoot=Join-Path $fixture ('inno-s1-'+[Guid]::NewGuid().ToString('N').Substring(0,8))
+        $iStartup=Join-Path $iRoot 'startup'
+        $iPrograms=Join-Path $iRoot 'programs'
+        New-Item -ItemType Directory -Path $iStartup,$iPrograms -Force | Out-Null
+
+        function Reset-InnoSchema1Fixture([string]$CaseName) {
+            $caseRoot=Join-Path $iRoot $CaseName
+            $AppDir=Join-Path $caseRoot 'installed app'
+            $DataDir=Join-Path $caseRoot 'data'
+            New-Item -ItemType Directory -Path $DataDir -Force | Out-Null
+            Copy-Item -LiteralPath $old -Destination $AppDir -Recurse -Force
+            [IO.File]::WriteAllText((Join-Path $AppDir 'unins000.exe'),'fake-uninstaller',(New-Object Text.UTF8Encoding($false)))
+            [IO.File]::WriteAllText((Join-Path $AppDir 'unins000.dat'),'fake-uninstaller-data',(New-Object Text.UTF8Encoding($false)))
+            $exePath=Join-Path $AppDir 'outputs\AtkMouseBattery.exe'
+            $schema1=[ordered]@{
+                AppId='myfinder-device-battery'
+                Schema=1
+                Version='1.3.4'
+                InstallDirectory=$AppDir
+                ExecutablePath=$exePath
+            } | ConvertTo-Json -Depth 4
+            [IO.File]::WriteAllText((Join-Path $AppDir '.myfinder-device-battery-install.json'),$schema1,(New-Object Text.UTF8Encoding($false)))
+            [IO.File]::WriteAllText((Join-Path $DataDir 'install.json'),$schema1,(New-Object Text.UTF8Encoding($false)))
+            $settingsPath=Join-Path $DataDir 'audio-settings.json'
+            [IO.File]::WriteAllText($settingsPath,'{"Theme":"light","keep":"yes"}',(New-Object Text.UTF8Encoding($false)))
+            return @{AppDir=$AppDir;DataDir=$DataDir;Exe=$exePath;Settings=$settingsPath;SettingsHash=(Get-FileHash -LiteralPath $settingsPath -Algorithm SHA256).Hash}
+        }
+        function New-IWork([string]$DataDir,[string]$Version) {
+            $w=Join-Path $DataDir ('updates\'+$Version+'\run-'+[Guid]::NewGuid().ToString('N'))
+            New-Item -ItemType Directory -Path $w -Force | Out-Null
+            return $w
+        }
+
+        $savedConfirm=(Get-Item Function:\Confirm-DeviceBatteryUpdatePackage).ScriptBlock
+        $savedInstaller=(Get-Item Function:\Invoke-DeviceBatteryUpdateInstaller).ScriptBlock
+        $savedWait=(Get-Item Function:\Wait-DeviceBatteryUpdateParent).ScriptBlock
+        $savedStartProcess=if(Test-Path Function:\Start-Process){(Get-Item Function:\Start-Process).ScriptBlock}else{$null}
+        if($savedStartProcess){Remove-Item Function:\Start-Process}
+        $prevMode=$env:MYFINDER_FIXTURE_HEALTH_MODE
+        try {
+            function Confirm-DeviceBatteryUpdatePackage([string]$Executable,[string]$WorkDirectory,[string]$Version){return $candidate}
+            function Invoke-DeviceBatteryUpdateInstaller([string]$Package,[string]$InstallDirectory,[string]$DataDirectory){
+                $null=Install-DeviceBattery -SourceRoot $Package -InstallDirectory $InstallDirectory -DataDirectory $DataDirectory -StartupDirectory $iStartup -ProgramsDirectory $iPrograms -PreserveStartup
+            }
+            function Wait-DeviceBatteryUpdateParent([int]$ParentId,[string]$ParentStartUtc,[string]$Executable,[int]$TimeoutMilliseconds=60000){return $true}
+
+            # 1) Schema 1 (Inno Setup) upgrades in place to Schema 2 v1.3.6 and preserves settings + unins000.*
+            $fx=Reset-InnoSchema1Fixture 'upgrade'
+            Assert (Test-DeviceBatteryUpdateInstallation $fx.Exe $fx.DataDir) 'Inno Schema 1 install qualifies as stable'
+            $env:MYFINDER_FIXTURE_HEALTH_MODE='slow_ok'
+            $null=Invoke-DeviceBatteryUpdate -Executable $fx.Exe -DataDirectory $fx.DataDir -Version '1.3.6' -WorkDirectory (New-IWork $fx.DataDir '1.3.6') -ParentId 999999 -ParentStartUtc '2026-01-01T00:00:00.0000000Z' -HealthTimeoutMilliseconds 25000
+            $res1=Get-Content -LiteralPath (Join-Path $fx.DataDir 'update-result.json') -Raw -Encoding UTF8 | ConvertFrom-Json
+            $rec1=Read-DeviceBatteryReceipt $fx.DataDir
+            Assert ($res1.status -ceq 'success') ('Inno Schema 1 in-place update succeeds: '+$res1.reason)
+            Assert ($rec1.Schema -eq 2 -and $rec1.Version -ceq '1.3.6') 'Inno Schema 1 receipt upgrades to Schema 2 v1.3.6'
+            Assert ((Get-FileHash -LiteralPath $fx.Settings -Algorithm SHA256).Hash -ceq $fx.SettingsHash) 'Inno Schema 1 update preserves user settings'
+            Assert ((Test-Path -LiteralPath (Join-Path $fx.AppDir 'unins000.exe') -PathType Leaf) -and (Test-Path -LiteralPath (Join-Path $fx.AppDir 'unins000.dat') -PathType Leaf)) 'Inno Schema 1 update preserves unins000.*'
+
+            # 2) Schema 1 install with crashing 1.3.6 rolls back cleanly to 1.3.4 Schema 1 receipt and keeps unins000.*
+            $fx=Reset-InnoSchema1Fixture 'rollback'
+            $newRel='outputs/new-in-136.txt'
+            [IO.File]::WriteAllText((Join-Path $candidate 'outputs\new-in-136.txt'),'only-136',(New-Object Text.UTF8Encoding($false)))
+            $null=New-DeviceBatteryPackageManifest $candidate
+            try {
+                $env:MYFINDER_FIXTURE_HEALTH_MODE='crash'
+                $null=Invoke-DeviceBatteryUpdate -Executable $fx.Exe -DataDirectory $fx.DataDir -Version '1.3.6' -WorkDirectory (New-IWork $fx.DataDir '1.3.6') -ParentId 999999 -ParentStartUtc '2026-01-01T00:00:00.0000000Z' -HealthTimeoutMilliseconds 3000
+                $res2=Get-Content -LiteralPath (Join-Path $fx.DataDir 'update-result.json') -Raw -Encoding UTF8 | ConvertFrom-Json
+                $rec2=Read-DeviceBatteryReceipt $fx.DataDir
+                Assert ($res2.status -ceq 'failed' -and $res2.reason -like '*Automatic rollback restored previous stable version 1.3.4*') 'Schema 1 crash rolls back to 1.3.4'
+                Assert ($rec2.Schema -eq 1 -and $rec2.Version -ceq '1.3.4' -and (Read-DeviceBatteryPackageManifest $fx.AppDir).version -ceq '1.3.4') 'Schema 1 rollback restores original Schema 1 receipt and 1.3.4 manifest'
+                Assert ((Test-Path -LiteralPath (Join-Path $fx.AppDir 'unins000.exe') -PathType Leaf) -and (Test-Path -LiteralPath (Join-Path $fx.AppDir 'unins000.dat') -PathType Leaf)) 'Schema 1 rollback preserves unins000.*'
+                Assert (-not (Test-Path -LiteralPath (Join-Path $fx.AppDir $newRel))) 'Schema 1 rollback removes file added only in 1.3.6'
+            } finally {
+                Remove-Item -LiteralPath (Join-Path $candidate 'outputs\new-in-136.txt') -Force -ErrorAction SilentlyContinue
+                $null=New-DeviceBatteryPackageManifest $candidate
+            }
+
+            # 3) Schema 1 fail-closed when package-manifest.json is tampered or missing
+            $fx=Reset-InnoSchema1Fixture 'failclosed'
+            [IO.File]::AppendAllText((Join-Path $fx.AppDir 'engine\server.py'),'# tampered')
+            Assert ($null -eq (Backup-DeviceBatteryStableInstallation $fx.AppDir $fx.DataDir (Join-Path $iRoot 'snap-tampered'))) 'Schema 1 backup fails closed on tampered payload'
+            $script:failClosedRestarts=@()
+            function Start-Process {
+                [CmdletBinding()]param([string]$FilePath,[string]$ArgumentList,[string]$WorkingDirectory,[string]$WindowStyle,[switch]$PassThru)
+                $script:failClosedRestarts+=,$FilePath
+            }
+            $null=Invoke-DeviceBatteryUpdate -Executable $fx.Exe -DataDirectory $fx.DataDir -Version '1.3.6' -WorkDirectory (New-IWork $fx.DataDir '1.3.6') -ParentId 999999 -ParentStartUtc '2026-01-01T00:00:00.0000000Z' -HealthTimeoutMilliseconds 3000
+            $res3=Get-Content -LiteralPath (Join-Path $fx.DataDir 'update-result.json') -Raw -Encoding UTF8 | ConvertFrom-Json
+            Assert ($res3.status -ceq 'failed' -and $res3.reason -like '*Unable to create rollback snapshot*') 'Schema 1 tampered payload aborts in-place overwrite'
+            Assert ($script:failClosedRestarts.Count -eq 1 -and $script:failClosedRestarts[0] -ceq $fx.Exe) 'Schema 1 tampered payload restarts old executable'
+            Remove-Item -LiteralPath (Join-Path $fx.AppDir 'package-manifest.json') -Force
+            Assert ($null -eq (Backup-DeviceBatteryStableInstallation $fx.AppDir $fx.DataDir (Join-Path $iRoot 'snap-missing'))) 'Schema 1 backup fails closed when package-manifest.json is missing'
+        } finally {
+            $env:MYFINDER_FIXTURE_HEALTH_MODE=$prevMode
+            Set-Item Function:\Confirm-DeviceBatteryUpdatePackage $savedConfirm
+            Set-Item Function:\Invoke-DeviceBatteryUpdateInstaller $savedInstaller
+            Set-Item Function:\Wait-DeviceBatteryUpdateParent $savedWait
+            if($savedStartProcess){Set-Item Function:\Start-Process $savedStartProcess}
+            elseif(Test-Path Function:\Start-Process){Remove-Item Function:\Start-Process}
         }
     }
     $regressionFailures=@()
@@ -1035,7 +1154,8 @@ function Install-DeviceBattery {
         {Test-CustomInstallPathMigration},
         {Test-PortableUpdateInstall},
         {Test-AtomicResultAndRollbackHardening},
-        {Test-HealthHandshakeAndAutoRollback}
+        {Test-HealthHandshakeAndAutoRollback},
+        {Test-InnoSchema1InPlaceUpdateAndRollback}
     )) {
         try {& $regression}catch{$regressionFailures+=,$_.Exception.Message;Write-Output $_.Exception.Message}
     }

@@ -2697,6 +2697,8 @@ device/class/filter mapping is still needed before any implementation.
 ### MCHOSE BY keyboard receiver 3554:FA09
 
 **C / 待本项目实机验证; `kind="keyboard"`.** Independently implemented in
+
+- **#4537 补充（`3554:FA09` `"VXE V87 2.4G dongle"`，C 级待实机验证）**：实机描述符确认 `MI_01 Col01 FF02:0002`（`i:13=20`, `o:13=20`）+ `MI_01 Col06 FF04:0002`（`f:06=8/8`），仅被 `RECEIVER_NAMES` 拦截；已在 `mchose_by_keyboard.py` 新增仅限 `(0x3554, 0xFA09)` 的 `FA09_RECEIVER_NAMES` 纳入 `"VXE V87 2.4G dongle"`，未知型号回退显示 `"VXE V87"`（仅电量、充电未知），不放宽非 FA09 PID 门控。
 `providers/mchose_by_keyboard.py` on 2026-11-05. Source: the official
 [M HUB bundle](https://www.mchose.com.cn/assets/main-DCRwBIvm.js), supplied at
 `.ai/evidence/mhub/main-DCRwBIvm.js` (9,375,649 bytes, SHA-256
@@ -6218,6 +6220,7 @@ For 342D:E554 (#2728), [NUT108 type check](https://github.com/lie-jiu/nut108-dri
   - 用户 `#3308` Windows 诊断显示 `CORSAIR HS80 RGB Wireless Gaming Receiver`（`1B1C:0A6B`）暴露 `MI_03 Col04 FF42:0001`（`o:02=64`, `i:01=64`）与只读通知集合 `MI_03 Col05 FF42:0002`（`i:03=64`），且用户确认 iCUE 显示满/中/低/极低 4 档位电量。
   - 上游 `jurkovic-nikola/OpenLinkHub`（`GPL-3.0`，仅核对协议结构、未复制任何代码）`src/devices/devices.go` 中十进制 `2667`（`0x0A6B`）与 `2660`（`0x0A64`, Virtuoso XT）同属 `headsetdongle` Bragi/Slipstream 家族，查询属性 `0x0F`（电量，0.1% 单位）与 `0x10`（充电状态）。
   - 在 `corsair.py` 中将 `0x0A6B` 加入 `BRAGI_PIDS`、`BRAGI_KEYS`（`corsair:hs80-wireless`）、`BRAGI_BARE_PIDS`（64B 裸帧 `02 <route> 02 <prop>`）及 `_routes` 的 `(0x0A3E, 0x0A64, 0x0A6B)`（优先 `0x09`，无回包回退 `0x08`）；不启软件模式，保持 C 级待实机验证。
+  - **#4589 补充（`1B1C:0A73`，C 级待实机验证）**：用户 Windows 诊断显示 `CORSAIR HS80 RGB Wireless Gaming Receiver`（`1B1C:0A73`）暴露相同的 `MI_03 Col05 FF42:0001`（`i:01=64/64`, `o:02=64/64`）与只读通知集合 `MI_03 Col06 FF42:0002`（`i:03=64/64`）；已同步纳入 `BRAGI_PIDS`、`BRAGI_KEYS`（`corsair:hs80-wireless`）、`BRAGI_BARE_PIDS` 与 `_routes`。
 
 ### #3442 TickType EVO75 (`36B0:3002` / `36B0:30A9`)
 

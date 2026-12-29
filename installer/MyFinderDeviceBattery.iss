@@ -176,6 +176,74 @@ begin
   Result := True;
 end;
 
+function TryBuildSchema2FilesJson(const AppDir: String; var FilesJson: String): Boolean;
+var
+  ManifestPath: String;
+  ManifestBytes: AnsiString;
+  ManifestText: String;
+  KeyPos: Integer;
+  Idx: Integer;
+  Len: Integer;
+  OpenBracket: Integer;
+  CloseBracket: Integer;
+  Inner: String;
+  ManifestSha: String;
+  SelfEntry: String;
+  Ch: Char;
+begin
+  Result := False;
+  FilesJson := '';
+  ManifestPath := AddBackslash(AppDir) + 'package-manifest.json';
+  if not FileExists(ManifestPath) then
+    Exit;
+  if not LoadStringFromFile(ManifestPath, ManifestBytes) then
+    Exit;
+  if Length(ManifestBytes) <= 0 then
+    Exit;
+  ManifestText := String(ManifestBytes);
+  KeyPos := Pos('"files"', ManifestText);
+  if KeyPos <= 0 then
+    Exit;
+  Idx := KeyPos + Length('"files"');
+  Len := Length(ManifestText);
+  while (Idx <= Len) and ((ManifestText[Idx] = ' ') or (ManifestText[Idx] = #9) or (ManifestText[Idx] = #13) or (ManifestText[Idx] = #10)) do
+    Idx := Idx + 1;
+  if (Idx > Len) or (ManifestText[Idx] <> ':') then
+    Exit;
+  Idx := Idx + 1;
+  while (Idx <= Len) and ((ManifestText[Idx] = ' ') or (ManifestText[Idx] = #9) or (ManifestText[Idx] = #13) or (ManifestText[Idx] = #10)) do
+    Idx := Idx + 1;
+  if (Idx > Len) or (ManifestText[Idx] <> '[') then
+    Exit;
+  OpenBracket := Idx;
+  CloseBracket := Len;
+  while CloseBracket > OpenBracket do
+  begin
+    Ch := ManifestText[CloseBracket];
+    if Ch = ']' then
+      Break;
+    CloseBracket := CloseBracket - 1;
+  end;
+  if CloseBracket <= OpenBracket then
+    Exit;
+  Inner := Trim(Copy(ManifestText, OpenBracket + 1, CloseBracket - OpenBracket - 1));
+  if Inner = '' then
+    Exit;
+  if Inner[Length(Inner)] = ',' then
+    Exit;
+  ManifestSha := Lowercase(GetSHA256OfFile(ManifestPath));
+  if Length(ManifestSha) <> 64 then
+    Exit;
+  SelfEntry :=
+    '{' +
+    '"path":"package-manifest.json",' +
+    '"length":' + IntToStr(Length(ManifestBytes)) + ',' +
+    '"sha256":"' + ManifestSha + '"' +
+    '}';
+  FilesJson := '[' + Inner + ',' + #13#10 + '    ' + SelfEntry + ']';
+  Result := True;
+end;
+
 procedure WriteInstallReceipts(const AppDir: String);
 var
   DataDir: String;
@@ -186,6 +254,7 @@ var
   VersionJson: String;
   ReceiptJson: String;
   InstallJson: String;
+  FilesJson: String;
 begin
   DataDir := ExpandConstant('{localappdata}\MyFinderDeviceBattery');
   ForceDirectories(DataDir);
@@ -205,14 +274,31 @@ begin
     '}' + #13#10;
   SaveStringToFile(AddBackslash(DataDir) + 'install-receipt.json', ReceiptJson, False);
 
-  InstallJson :=
-    '{' + #13#10 +
-    '  "AppId": "' + AppIdJson + '",' + #13#10 +
-    '  "Schema": 1,' + #13#10 +
-    '  "Version": "' + VersionJson + '",' + #13#10 +
-    '  "InstallDirectory": "' + InstallDirJson + '",' + #13#10 +
-    '  "ExecutablePath": "' + ExePathJson + '"' + #13#10 +
-    '}' + #13#10;
+  if TryBuildSchema2FilesJson(AppDir, FilesJson) then
+  begin
+    InstallJson :=
+      '{' + #13#10 +
+      '  "AppId": "' + AppIdJson + '",' + #13#10 +
+      '  "Schema": 2,' + #13#10 +
+      '  "Version": "' + VersionJson + '",' + #13#10 +
+      '  "ConfigSchema": 1,' + #13#10 +
+      '  "EngineSchema": 2,' + #13#10 +
+      '  "InstallDirectory": "' + InstallDirJson + '",' + #13#10 +
+      '  "ExecutablePath": "' + ExePathJson + '",' + #13#10 +
+      '  "Files": ' + FilesJson + #13#10 +
+      '}' + #13#10;
+  end
+  else
+  begin
+    InstallJson :=
+      '{' + #13#10 +
+      '  "AppId": "' + AppIdJson + '",' + #13#10 +
+      '  "Schema": 1,' + #13#10 +
+      '  "Version": "' + VersionJson + '",' + #13#10 +
+      '  "InstallDirectory": "' + InstallDirJson + '",' + #13#10 +
+      '  "ExecutablePath": "' + ExePathJson + '"' + #13#10 +
+      '}' + #13#10;
+  end;
   SaveStringToFile(AddBackslash(DataDir) + 'install.json', InstallJson, False);
   SaveStringToFile(AddBackslash(AppDir) + '.myfinder-device-battery-install.json', InstallJson, False);
 end;

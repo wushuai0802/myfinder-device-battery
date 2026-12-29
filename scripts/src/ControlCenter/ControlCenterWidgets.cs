@@ -4704,7 +4704,7 @@ namespace AtkBatteryTray {
         readonly float dpi;
         ThemePalette hostPalette;
         bool dark;
-        bool selected, pressed;
+        bool selected;
         object motionHandle;
         readonly SpringChannel hoverT = new SpringChannel(0f, SpringParams.Gentle);
         readonly SpringChannel pressT = new SpringChannel(0f, SpringParams.Snappy);
@@ -4816,7 +4816,6 @@ namespace AtkBatteryTray {
             base.OnMouseEnter(e);
         }
         protected override void OnMouseLeave(EventArgs e) {
-            pressed = false;
             hoverT.SetTarget(0f, MotionAllowed);
             pressT.SetTarget(0f, MotionAllowed);
             if (!hoverT.Settled || !pressT.Settled) EnsureMotion();
@@ -4825,7 +4824,6 @@ namespace AtkBatteryTray {
         }
         protected override void OnMouseDown(MouseEventArgs e) {
             if (e.Button == MouseButtons.Left) {
-                pressed = true;
                 pressT.SetTarget(1f, MotionAllowed);
                 if (!pressT.Settled) EnsureMotion();
                 Invalidate();
@@ -4834,7 +4832,6 @@ namespace AtkBatteryTray {
         }
         protected override void OnMouseUp(MouseEventArgs e) {
             if (e.Button == MouseButtons.Left) {
-                pressed = false;
                 pressT.SetTarget(0f, MotionAllowed);
                 if (!pressT.Settled) EnsureMotion();
                 Invalidate();
@@ -4842,7 +4839,7 @@ namespace AtkBatteryTray {
             base.OnMouseUp(e);
         }
         protected override void OnGotFocus(EventArgs e) { Invalidate(); base.OnGotFocus(e); }
-        protected override void OnLostFocus(EventArgs e) { pressed = false; pressT.Snap(0f); Invalidate(); base.OnLostFocus(e); }
+        protected override void OnLostFocus(EventArgs e) { pressT.Snap(0f); Invalidate(); base.OnLostFocus(e); }
         protected override void Dispose(bool disposing) {
             if (disposing && motionHandle != null) { SharedMotionDriver.Unsubscribe(motionHandle); motionHandle = null; }
             base.Dispose(disposing);

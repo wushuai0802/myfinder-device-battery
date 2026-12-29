@@ -2851,7 +2851,8 @@ namespace AtkBatteryTray {
                         }
                         if(!engineOk||disposed)return;
                         int liveCount=CountLiveDevices();
-                        if(UpdateHealthHandshake.WriteConfirmed(DeviceSettings.DataDirectory,processId,exe,AppRuntime.Version,true,true,liveCount,bootToken)){
+                        bool legacyUpdater=!String.IsNullOrWhiteSpace(bootToken)&&!String.Equals(Environment.GetEnvironmentVariable("MYFINDER_UPDATE_HEALTH_V2"),"1",StringComparison.Ordinal);
+                        if(UpdateHealthHandshake.WriteConfirmed(DeviceSettings.DataDirectory,processId,exe,AppRuntime.Version,true,true,liveCount,bootToken,!legacyUpdater)){
                             Interlocked.Exchange(ref startupHealthConfirmed,1);
                             SafeDiagnostic.Transition("update_health","confirmed:devices="+liveCount);
                         }else{

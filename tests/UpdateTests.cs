@@ -2222,6 +2222,10 @@ static class UpdateTests {
         Check(UpdateHealthHandshake.WriteConfirmed(dataDir,4242,exePath,"2.1.0",true,true,0,"tok-abc"),"UpdateHealthHandshake writes confirmation with 0 online devices");
         var rec=UpdateHealthHandshake.TryRead(dataDir);
         Check(UpdateHealthHandshake.IsValid(rec,exePath,"2.1.0",4242,"tok-abc"),"UpdateHealthHandshake validates matching PID, version, path, token and 0 devices");
+        Check(!String.IsNullOrWhiteSpace(rec.ProcessStartTimeUtc),"UpdateHealthHandshake includes processStartTimeUtc by default");
+        Check(UpdateHealthHandshake.WriteConfirmed(dataDir,4242,exePath,"2.1.0",true,true,0,"tok-legacy",false),"UpdateHealthHandshake writes legacy updater confirmation without processStartTimeUtc");
+        var recLegacy=UpdateHealthHandshake.TryRead(dataDir);
+        Check(recLegacy.ProcessStartTimeUtc==null&&UpdateHealthHandshake.IsValid(recLegacy,exePath,"2.1.0",4242,"tok-legacy"),"UpdateHealthHandshake omits processStartTimeUtc for legacy updaters while keeping token/pid/version checks");
         Check(!UpdateHealthHandshake.IsValid(rec,exePath,"2.0.9",4242,"tok-abc"),"UpdateHealthHandshake rejects mismatched version");
         Check(!UpdateHealthHandshake.IsValid(rec,exePath,"2.1.0",9999,"tok-abc"),"UpdateHealthHandshake rejects mismatched PID");
         Check(!UpdateHealthHandshake.IsValid(rec,exePath,"2.1.0",4242,"tok-other"),"UpdateHealthHandshake rejects mismatched bootToken");

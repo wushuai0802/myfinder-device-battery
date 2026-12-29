@@ -417,6 +417,7 @@ class BragiPollTest(unittest.TestCase):
             0x0A64: "Corsair Virtuoso RGB Wireless XT",
             0x0A62: "Corsair Virtuoso RGB Wireless XT",
             0x0A6B: "Corsair HS80 RGB Wireless",
+            0x0A73: "Corsair HS80 RGB Wireless",
         })
         # a headset's receiver and cable ids share one icon; the session the
         # 0A40 was measured with stays scoped to it
@@ -585,6 +586,32 @@ class VirtuosoFamilyTests(unittest.TestCase):
             [("corsair:hs80-wireless", 62, False)],
         )
         self.assertEqual([w[1] for w in alt.writes], [0x09, 0x08, 0x08, 0x08])
+
+        # 3. 1B1C:0A73 (#4589) shares the same HS80 receiver Bragi bare 64B exchange
+        d_0a73 = HS80Dongle()
+        notice_0a73 = FakeDongle()
+        out_0a73 = self.poll(
+            [
+                entry(0x0A73, b"hs80-0a73-notice", 3, 0xFF42, 0x0002),
+                entry(0x0A73, b"hs80-0a73-ctrl", 3, 0xFF42, 0x0001),
+            ],
+            {b"hs80-0a73-notice": notice_0a73, b"hs80-0a73-ctrl": d_0a73},
+        )
+        self.assertEqual(
+            [(s.key, s.name, s.level, s.charging, s.kind) for s in out_0a73],
+            [("corsair:hs80-wireless", "Corsair HS80 RGB Wireless", 73, True, "headset")],
+        )
+        self.assertEqual(notice_0a73.writes, [])
+        self.assertEqual(d_0a73.writes[0], bytes([0x02, 0x09, 0x02, 0x0F]) + bytes(60))
+        self.assertEqual(d_0a73.writes[2], bytes([0x02, 0x09, 0x02, 0x10]) + bytes(60))
+
+        alt_0a73 = AltHS80Dongle()
+        out_alt_0a73 = self.poll([entry(0x0A73, b"hs80-0a73-alt", 3, 0xFF42, 0x0001)], {b"hs80-0a73-alt": alt_0a73})
+        self.assertEqual(
+            [(s.key, s.level, s.charging) for s in out_alt_0a73],
+            [("corsair:hs80-wireless", 62, False)],
+        )
+        self.assertEqual([w[1] for w in alt_0a73.writes], [0x09, 0x08, 0x08, 0x08])
 
     def test_short_write_none_bool_aborts_and_malformed_inventory_guarded(self):
         # 1. Legacy _write and Bragi _write_bragi reject None, bool True, and short writes

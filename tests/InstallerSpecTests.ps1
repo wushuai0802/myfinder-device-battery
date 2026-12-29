@@ -103,7 +103,10 @@ Assert ($iss -match 'chinesesimplified' -and $iss -match 'english') 'ISS support
 Assert ($iss -match "'--exit'" -and $iss -notmatch '(?i)taskkill\s+/f') 'ISS requests graceful --exit without force-kill'
 Assert ($iss -match 'StartupApproved\\StartupFolder' -and $iss -match 'FirstByte\s*=\s*3' -and $iss -match 'FirstByte\s*=\s*7') 'ISS honors Windows StartupApproved disabled state'
 Assert ($iss -match 'install-receipt\.json' -and $iss -match 'install\.json' -and $iss -match '\.myfinder-device-battery-install\.json') 'ISS writes compatible portable/installer receipts'
+Assert ($iss -match 'GetSHA256OfFile' -and $iss -match '"Schema": 2' -and $iss -match 'package-manifest\.json') 'ISS builds Schema 2 ownership receipt from package-manifest.json with SHA-256'
 Assert ($iss -notmatch '(?im)^\[UninstallDelete\]') 'ISS avoids [UninstallDelete] so user data is never wiped automatically'
+$builderText = [IO.File]::ReadAllText($builderPath, [Text.Encoding]::UTF8)
+Assert ($builderText -match 'Inno Setup 6_is1') 'Build-Installer.ps1 probes Inno Setup 6 registry keys'
 Assert ($iss -match 'MB_DEFBUTTON2' -and $iss -match 'IDNO') 'ISS uninstall data cleanup defaults safely to No'
 Assert ($iss -match '\{localappdata\}\\MyFinderDeviceBattery') 'ISS preserves/references standard user data directory'
 

@@ -17,6 +17,7 @@ PIDS = {
     (0x05AC, 0x024F): "MCHOSE BY keyboard (model identification required)",
 }
 RECEIVER_NAMES = frozenset(("2.4G Wireless Receiver", "MCHOSE 2.4G Wireless"))
+FA09_RECEIVER_NAMES = RECEIVER_NAMES | frozenset(("VXE V87 2.4G dongle",))
 
 # Six-byte model identifiers from M HUB's keyboardPwds table, not credentials.
 # The official generic-receiver path matches this entire table, not just the
@@ -208,8 +209,13 @@ class MchoseByKeyboardProvider(H.BatteryHidProvider):
             return None
         self._key = (info.get("physical_id", ""), info.get("path"))
         self._seen.add(self._key)
-        if (info.get("product_string") not in RECEIVER_NAMES
-                or candidates[0].get("product_string") not in RECEIVER_NAMES):
+        allowed_names = (
+            FA09_RECEIVER_NAMES
+            if (info["vendor_id"], info["product_id"]) == (0x3554, 0xFA09)
+            else RECEIVER_NAMES
+        )
+        if (info.get("product_string") not in allowed_names
+                or candidates[0].get("product_string") not in allowed_names):
             self._diag.append("unrecognized wireless receiver name: nothing sent")
             return None
         return info
@@ -218,6 +224,9 @@ class MchoseByKeyboardProvider(H.BatteryHidProvider):
         if (info.get("vendor_id"), info.get("product_id")) == (0x3554, 0xFA09) and self._model == "G87":
             return "MCHOSE G87 / 机械师 KG98（3554:FA09）"
         if self._model is False:
+            if ((info.get("vendor_id"), info.get("product_id")) == (0x3554, 0xFA09)
+                    and info.get("product_string") == "VXE V87 2.4G dongle"):
+                return "VXE V87"
             return PIDS[(info["vendor_id"], info["product_id"])]
         return "MCHOSE " + self._model.replace("_", " ")
 
