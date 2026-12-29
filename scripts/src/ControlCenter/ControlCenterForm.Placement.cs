@@ -69,6 +69,7 @@ namespace AtkBatteryTray {
                 }, new[] { "theme-auto", "sun", "moon" }), true);
 
             var preview = new ControlCenterLivePreview(owner, palette, dark, uiScale) { Dock = DockStyle.Top, Height = S(360) };
+            appearanceLivePreview = preview;
 
             int layoutIdx = Array.IndexOf(PanelLayouts.Keys, PanelLayouts.Normalize(pref.PanelLayout));
             if (layoutIdx < 0) layoutIdx = 0;
@@ -143,28 +144,62 @@ namespace AtkBatteryTray {
             grid.Controls.Add(leftCard, 0, 0);
             grid.Controls.Add(rightWrap, 1, 0);
             // Keep all six swatches reachable alongside the compact navigation rail.
-            grid.SizeChanged += delegate {
-                bool stack = grid.ClientSize.Width < S(736);
-                // Size the section before docking its grid. Changing a parent's height from
-                // a docked child's SizeChanged leaves that child at the previous height.
-                int contentWidth = grid.ClientSize.Width - (stack ? 0 : S(294) + S(14))
-                    - leftCard.Padding.Horizontal - swatchSection.Padding.Horizontal;
-                // Allow 6px between cards, 10px around the image and 5px below each row.
-                int imageWidth = Math.Max(0, contentWidth / 3 - S(16));
-                int rowHeight = (int)Math.Ceiling(imageWidth / ControlCenterSwatchCard.PreviewAspect) + S(35);
-                int height = swatchSection.Padding.Vertical + swatchTitle.PreferredHeight + 2 * rowHeight;
-                swatchSection.Height = Math.Max(S(292), Math.Min(S(420), height));
-                if (stack == (grid.RowCount == 2)) return;
-                grid.SuspendLayout();
+            // Height and cell changes below raise SizeChanged synchronously, so coalesce every
+            // re-entrant notification into one idempotent pass that stops as soon as the geometry
+            // is stable. This keeps a resize from bouncing between two layouts (flicker) or
+            // recursing without bound while the page is being built. Each round re-reads
+            // grid.ClientSize.Width after ResumeLayout so a scrollbar appearing or disappearing,
+            // which only changes the client width once layout runs, gets its own bounded round.
+            bool syncingSwatchLayout = false;
+            Action syncSwatchLayout = null;
+            syncSwatchLayout = delegate {
+                if (syncingSwatchLayout || grid.IsDisposed || grid.Disposing || swatchSection.IsDisposed || swatchTitle.IsDisposed || leftCard.IsDisposed || rightWrap.IsDisposed) return;
+                syncingSwatchLayout = true;
+                bool layoutChanged = false;
                 try {
-                    grid.ColumnStyles[1].Width = stack ? 0 : S(294);
-                    grid.RowCount = stack ? 2 : 1;
-                    grid.SetCellPosition(rightWrap, stack ? new TableLayoutPanelCellPosition(0, 1) : new TableLayoutPanelCellPosition(1, 0));
-                    leftCard.Margin = stack ? Sp(0, 0, 0, 14) : Sp(0, 0, 14, 0);
-                } finally { grid.ResumeLayout(); }
+                    for (int round = 0; round < 4; round++) {
+                        int width = grid.ClientSize.Width;
+                        bool roundChanged = false;
+                        grid.SuspendLayout();
+                        try {
+                            bool stack = width < S(736);
+                            // Size the section before docking its grid. Changing a parent's height from
+                            // a docked child's SizeChanged leaves that child at the previous height.
+                            int contentWidth = width - (stack ? 0 : S(294) + S(14))
+                                - leftCard.Padding.Horizontal - swatchSection.Padding.Horizontal;
+                            // Allow 6px between cards, 10px around the image and 5px below each row.
+                            int imageWidth = Math.Max(0, contentWidth / 3 - S(16));
+                            int rowHeight = (int)Math.Ceiling(imageWidth / ControlCenterSwatchCard.PreviewAspect) + S(35);
+                            int height = Math.Max(S(292), Math.Min(S(420), swatchSection.Padding.Vertical + swatchTitle.PreferredHeight + 2 * rowHeight));
+                            if (swatchSection.Height != height) {
+                                swatchSection.Height = height;
+                                roundChanged = true;
+                            }
+                            if (stack != (grid.RowCount == 2)) {
+                                if (stack && grid.RowStyles.Count < 2) grid.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+                                grid.ColumnStyles[1].Width = stack ? 0 : S(294);
+                                grid.RowCount = stack ? 2 : 1;
+                                grid.SetCellPosition(rightWrap, stack ? new TableLayoutPanelCellPosition(0, 1) : new TableLayoutPanelCellPosition(1, 0));
+                                leftCard.Margin = stack ? Sp(0, 0, 0, 14) : Sp(0, 0, 14, 0);
+                                roundChanged = true;
+                            }
+                        } finally { grid.ResumeLayout(true); }
+                        layoutChanged = layoutChanged || roundChanged;
+                        if (grid.IsDisposed || grid.Disposing) break;
+                        if (!roundChanged && grid.ClientSize.Width == width) break;
+                    }
+                } finally { syncingSwatchLayout = false; }
+                if (layoutChanged && !grid.IsDisposed && !grid.Disposing) {
+                    // grid.Invalidate(true) is the single repaint call: it invalidates the whole
+                    // grid and every child recursively (swatchSection, its swatch grid and cards,
+                    // and the setting rows that shift), which a swatchSection-only call would miss.
+                    grid.Invalidate(true);
+                }
             };
+            grid.SizeChanged += delegate { syncSwatchLayout(); };
             root.Controls.Add(grid);
             root.Controls.SetChildIndex(grid, 0);
+            syncSwatchLayout();
             return root;
         }
 
