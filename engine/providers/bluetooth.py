@@ -475,7 +475,7 @@ _HEX12 = re.compile(r"(?<![0-9A-F])([0-9A-F]{12})(?![0-9A-F])")
 
 def mac_of(instance_id: str) -> Optional[str]:
     """Device MAC address from the instance id of any of its PnP nodes."""
-    s = (instance_id or "").upper()
+    s = instance_id.upper() if isinstance(instance_id, str) else ""
     m = re.search(r"DEV_([0-9A-F]{12})(?![0-9A-F])", s)
     if m:
         return m.group(1)
@@ -485,7 +485,9 @@ def mac_of(instance_id: str) -> Optional[str]:
 
 def norm_addr(addr: str) -> Optional[str]:
     """'a1:b2:c3:d4:e5:f6' -> 'A1B2C3D4E5F6'"""
-    h = re.sub(r"[^0-9A-Fa-f]", "", addr or "").upper()
+    if not isinstance(addr, str):
+        return None
+    h = re.sub(r"[^0-9A-Fa-f]", "", addr).upper()
     return h if len(h) == 12 else None
 
 
@@ -536,9 +538,11 @@ def _as_bool(v) -> Optional[bool]:
 
 
 def _as_list(v):
-    if v is None:
-        return []
-    return [v] if isinstance(v, dict) else list(v)
+    if isinstance(v, dict):
+        return [v]
+    if isinstance(v, (list, tuple)):
+        return [item for item in v if isinstance(item, dict)]
+    return []
 
 
 # Paired HID peripherals that drop their Bluetooth link to save power while idle (#3959).
@@ -557,14 +561,17 @@ def group_devices(data: dict, diag: List[str],
     connected_out - filled with the MACs shown as connected in this snapshot."""
     if last_levels is None:
         last_levels = {}
+    if not isinstance(data, dict):
+        diag.append("[Bluetooth] FAILURE: unexpected snapshot shape")
+        return []
     devs = _as_list(data.get("devs"))
     props = _as_list(data.get("props"))
     aep = _as_list(data.get("aep"))
     if data.get("aep_error"):
-        diag.append(f"[Bluetooth] WinRT unavailable ({data['aep_error'][:150]}), "
+        diag.append(f"[Bluetooth] WinRT unavailable ({str(data['aep_error'])[:150]}), "
                     f"using the fallback PnP flag")
 
-    info = {d.get("id"): d for d in devs if d.get("id")}
+    info = {d["id"]: d for d in devs if isinstance(d.get("id"), str) and d.get("id")}
     by_mac: Dict[str, dict] = {}
 
     def slot(mac):
@@ -574,22 +581,29 @@ def group_devices(data: dict, diag: List[str],
                                        "kind": "", "audio": False, "container": ""})
 
     for d in devs:
-        mac = mac_of(d.get("id"))
+        inst_id = d.get("id")
+        if not isinstance(inst_id, str):
+            continue
+        mac = mac_of(inst_id)
         if mac:
             g = slot(mac)
-            if _is_root(d.get("id")) and d.get("name"):
+            if _is_root(inst_id) and isinstance(d.get("name"), str) and d["name"]:
                 g["root_name"] = d["name"]
             if d.get("container") and not g["container"]:
                 g["container"] = str(d["container"]).strip().lower()
-            if any(u in (d.get("id") or "").lower() for u in AUDIO_SERVICES):
+            if any(u in inst_id.lower() for u in AUDIO_SERVICES):
                 g["audio"] = True
 
     for p in props:
-        mac = mac_of(p.get("id"))
+        inst_id = p.get("id")
+        if not isinstance(inst_id, str):
+            continue
+        mac = mac_of(inst_id)
         if not mac:
             continue
         g = slot(mac)
-        key = (p.get("key") or "").upper()
+        key = p.get("key")
+        key = key.upper() if isinstance(key, str) else ""
         if key == K_BAT.upper():
             try:
                 raw_level = p.get("data")
@@ -600,8 +614,9 @@ def group_devices(data: dict, diag: List[str],
                 g["level"] = int(raw_level)
             except (TypeError, ValueError):
                 continue
-            d = info.get(p.get("id")) or {}
-            g["name"] = g["name"] or d.get("name")
+            d = info.get(inst_id) or {}
+            if isinstance(d.get("name"), str) and d["name"]:
+                g["name"] = g["name"] or d["name"]
             g["status_ok"] = g["status_ok"] or str(d.get("status", "")).upper() == "OK"
         elif key == K_CONN.upper():
             b = _as_bool(p.get("data"))
@@ -619,7 +634,8 @@ def group_devices(data: dict, diag: List[str],
         b = _as_bool(a.get("conn"))
         if b is not None:
             g["aep_conn"] = bool(g["aep_conn"]) or b
-        g["aep_name"] = g["aep_name"] or a.get("name")
+        if isinstance(a.get("name"), str) and a["name"]:
+            g["aep_name"] = g["aep_name"] or a["name"]
         g["kind"] = g["kind"] or kind_from_class(a.get("cls"), bool(_as_bool(a.get("le"))))
         raw_gatt = a.get("gatt")
         if (not isinstance(raw_gatt, bool)
@@ -968,8 +984,11 @@ class BluetoothProvider(Provider):
             return None
         try:
             data = json.loads(raw)
-        except ValueError:
-            self._diag.append(f"[Bluetooth] FAILURE: could not parse the output: {raw[:300]}")
+        except (TypeError, ValueError):
+            self._diag.append(f"[Bluetooth] FAILURE: could not parse the output: {str(raw)[:300]}")
+            return None
+        if not isinstance(data, dict):
+            self._diag.append("[Bluetooth] FAILURE: unexpected output shape")
             return None
         from datetime import datetime, timezone
         now = datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
@@ -1110,11 +1129,16 @@ class BluetoothWatcher:
                         return
                 full = now >= next_full or bool(followups and now >= followups[0])
                 response = self._request(proc, pnp["roots"], full)
+                # Schedule from the moment the blocking pipe exchange finished: a slow
+                # response must still leave the full heartbeat/snapshot interval before
+                # the next request instead of turning the loop into back-to-back polls.
+                now = _monotonic_now()
                 key = self._connection_key(response)
                 if previous is not None and key != previous:
                     followups = [now + offset for offset in (3, 8, 15)]
                     if not full:
                         response = self._request(proc, pnp["roots"], True)
+                        now = _monotonic_now()
                         key = self._connection_key(response)
                         full = True
                 previous = key
