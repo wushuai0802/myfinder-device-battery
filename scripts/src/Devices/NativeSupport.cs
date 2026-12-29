@@ -249,6 +249,21 @@ namespace AtkBatteryTray {
         [DllImport("user32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
         [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
         static extern bool PostMessage(IntPtr hWnd, int msg, IntPtr wParam, IntPtr lParam);
+        [DllImport("user32.dll", SetLastError = true)]
+        [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+        static extern IntPtr RegisterPowerSettingNotification(IntPtr hRecipient, ref Guid powerSettingGuid, uint flags);
+        [DllImport("user32.dll", SetLastError = true)]
+        [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+        static extern bool UnregisterPowerSettingNotification(IntPtr handle);
+        [StructLayout(LayoutKind.Sequential, Pack = 4)]
+        struct POWERBROADCAST_SETTING {
+            internal Guid PowerSetting;
+            internal uint DataLength;
+            internal byte Data;
+        }
+        internal const int WmPowerBroadcast = 0x0218;
+        internal const long PbtPowerSettingChange = 0x8013;
+        internal static readonly Guid GuidConsoleDisplayState = new Guid("6FE69556-704A-47A0-8F24-C28D936FDA47");
         const int WM_CLOSE = 0x0010;
         readonly object disposeGate = new object();
         readonly int creatorThreadId;
@@ -258,7 +273,9 @@ namespace AtkBatteryTray {
         readonly Action taskbarCreated;
         readonly Action sessionEnding;readonly Action<bool> endSession;
         readonly Action<int> hotKey;
+        readonly Action<bool> displayOffChanged;
         readonly List<IntPtr> deviceNotifications = new List<IntPtr>();
+        IntPtr displayPowerNotification;
         int disposed;
         bool wtsRegistered;
         [DllImport("user32.dll",CharSet=CharSet.Unicode)]
@@ -272,12 +289,37 @@ namespace AtkBatteryTray {
         [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
         static extern bool WTSUnRegisterSessionNotification(IntPtr hwnd);
         internal int RegisteredDeviceNotificationCount { get { lock (disposeGate) { return deviceNotifications.Count; } } }
-        public DeviceEventsWindow(Action callback,Action appearanceChanged=null,Action<bool> sessionChanged=null,Action trayRecreated=null,Action onSessionEnding=null,Action<bool> onEndSession=null,Action<int> onHotKey=null,Action onHotplug=null) {
+        internal static bool TryParseConsoleDisplayState(Guid settingGuid, uint dataLength, byte data, out bool displayOff) {
+            displayOff = false;
+            if (settingGuid != GuidConsoleDisplayState || dataLength == 0) return false;
+            if (data == 0) { displayOff = true; return true; }
+            if (data == 1 || data == 2) { displayOff = false; return true; }
+            return false;
+        }
+        internal static bool TryParsePowerSettingBroadcast(int msg, IntPtr wParam, IntPtr lParam, out bool displayOff) {
+            displayOff = false;
+            if (msg != WmPowerBroadcast || wParam.ToInt64() != PbtPowerSettingChange || lParam == IntPtr.Zero) return false;
+            try {
+                var setting = (POWERBROADCAST_SETTING)Marshal.PtrToStructure(lParam, typeof(POWERBROADCAST_SETTING));
+                return TryParseConsoleDisplayState(setting.PowerSetting, setting.DataLength, setting.Data, out displayOff);
+            } catch (Exception ex) {
+                AtkBattery.SafeDiagnostic.Transition("display_power", "parse:" + ex.GetType().Name);
+                return false;
+            }
+        }
+        public DeviceEventsWindow(Action callback,Action appearanceChanged=null,Action<bool> sessionChanged=null,Action trayRecreated=null,Action onSessionEnding=null,Action<bool> onEndSession=null,Action<int> onHotKey=null,Action onHotplug=null,Action<bool> onDisplayOffChanged=null) {
             creatorThreadId = Thread.CurrentThread.ManagedThreadId;
-            changed=callback;hotplug=onHotplug;appearance=appearanceChanged;session=sessionChanged;taskbarCreated=trayRecreated;sessionEnding=onSessionEnding;endSession=onEndSession;hotKey=onHotKey;
+            changed=callback;hotplug=onHotplug;appearance=appearanceChanged;session=sessionChanged;taskbarCreated=trayRecreated;sessionEnding=onSessionEnding;endSession=onEndSession;hotKey=onHotKey;displayOffChanged=onDisplayOffChanged;
             try {
                 CreateHandle(new CreateParams {Caption="MyFinder Device Battery Events"});
                 if(session!=null)try{wtsRegistered=WTSRegisterSessionNotification(Handle,0);}catch(DllNotFoundException){AtkBattery.SafeDiagnostic.Transition("session_notifications","wts_unavailable");}catch(EntryPointNotFoundException){AtkBattery.SafeDiagnostic.Transition("session_notifications","wts_unavailable");}
+                if(displayOffChanged!=null){
+                    try{
+                        Guid displayGuid=GuidConsoleDisplayState;
+                        displayPowerNotification=RegisterPowerSettingNotification(Handle,ref displayGuid,DEVICE_NOTIFY_WINDOW_HANDLE);
+                    }catch(DllNotFoundException){AtkBattery.SafeDiagnostic.Transition("display_power","unavailable");}
+                    catch(EntryPointNotFoundException){AtkBattery.SafeDiagnostic.Transition("display_power","unavailable");}
+                }
                 RegisterHotplugInterfaces();
             } catch {
                 Dispose();
@@ -361,6 +403,10 @@ namespace AtkBatteryTray {
                 }
             }
             if(Interlocked.CompareExchange(ref disposed,0,0)==0&&(message.Msg==WM_THEMECHANGED||message.Msg==BackdropColorSampler.WmDwmColorizationColorChanged)&&appearance!=null)appearance();
+            if(Interlocked.CompareExchange(ref disposed,0,0)==0&&message.Msg==WmPowerBroadcast&&displayOffChanged!=null){
+                bool isOff;
+                if(TryParsePowerSettingBroadcast(message.Msg,message.WParam,message.LParam,out isOff))displayOffChanged(isOff);
+            }
             if(Interlocked.CompareExchange(ref disposed,0,0)==0&&message.Msg==0x02B1&&session!=null&&(value==7||value==8))session(value==7);
             if(Interlocked.CompareExchange(ref disposed,0,0)==0&&TaskbarCreated!=0&&message.Msg==TaskbarCreated&&taskbarCreated!=null)taskbarCreated();
             base.WndProc(ref message);
@@ -368,14 +414,23 @@ namespace AtkBatteryTray {
         public void Dispose(){
             if(Interlocked.Exchange(ref disposed,1)!=0)return;
             IntPtr[] tokens;
+            IntPtr displayToken;
             bool unregisterWts;
             lock(disposeGate){
                 tokens=deviceNotifications.ToArray();
                 deviceNotifications.Clear();
+                displayToken=displayPowerNotification;
+                displayPowerNotification=IntPtr.Zero;
                 unregisterWts=wtsRegistered;
                 wtsRegistered=false;
             }
             try{
+                if(displayToken!=IntPtr.Zero){
+                    try{UnregisterPowerSettingNotification(displayToken);}
+                    catch(DllNotFoundException){AtkBattery.SafeDiagnostic.Transition("display_power","unavailable");}
+                    catch(EntryPointNotFoundException){AtkBattery.SafeDiagnostic.Transition("display_power","unavailable");}
+                    catch(Exception ex){AtkBattery.SafeDiagnostic.Transition("display_power","unregister:"+ex.GetType().Name);}
+                }
                 for(int i=0;i<tokens.Length;i++){
                     IntPtr token=tokens[i];
                     if(token==IntPtr.Zero)continue;

@@ -171,6 +171,86 @@ class X23Tests(unittest.TestCase):
             self.assertEqual(provider.poll(), [])
         self.assertIn("X23 Pro HID handle close failed", provider.diagnostics())
 
+    def test_flx_receiver_picks_col05_zero_write_offline_and_wake_settle(self):
+        col05 = row(
+            path=rb"\\?\HID#VID_04F3&PID_026F&MI_01&Col05#flx#{test}",
+            product_string="FLX 2.4G Receiver",
+            input_report_length=32,
+            input_report_sizes={"4": 32},
+        )
+        col06 = row(
+            path=rb"\\?\HID#VID_04F3&PID_026F&MI_01&Col06#flx#{test}",
+            product_string="FLX 2.4G Receiver",
+            input_report_length=0,
+            input_report_sizes={},
+            feature_report_length=136,
+        )
+
+        def flx_frame(link, level):
+            return list(bytes((4, link, 1, 0x11, level)) + bytes(27))
+
+        self.assertIsNone(x23.parse_flx_report(flx_frame(2, 90), 4))
+        self.assertIsNone(x23.parse_flx_report(flx_frame(1, 0), 4))
+        self.assertEqual(x23.parse_flx_report(flx_frame(1, 90), 4), (90, True))
+        self.assertEqual(x23.parse_flx_report(flx_frame(0, 90), 4), (90, False))
+
+        clock = [10.0]
+        dev = MagicMock()
+        # Poll 1: initial listen sees online 90%
+        # Poll 2: drain sees link=0 (mouse OFF) -> historical 90%, offline
+        # Poll 3: drain sees link=1, 100% (t=15s) -> wake settle filters spike -> historical 90%
+        # Poll 4: drain sees link=1, 100% (t=20s, <15s since wake) -> still filtered
+        # Poll 5: drain sees link=1, 88% (t=22s) -> accepts real <100% immediately
+        # Poll 6: link=0 -> link=1, 100% (t=40s) filtered; then t=56s (>=15s) genuine 100% accepted
+        dev.read.side_effect = [
+            flx_frame(1, 90),
+            flx_frame(1, 92), flx_frame(0, 92), [],
+            flx_frame(1, 100), [],
+            flx_frame(1, 100), [],
+            flx_frame(1, 88), [],
+            flx_frame(0, 88), flx_frame(1, 100), [],
+            flx_frame(1, 100), [],
+        ]
+        provider = x23.EweadnX23Provider()
+        try:
+            with patch.object(x23.hidlist, "enumerate", return_value=[col06, col05]), \
+                 patch.object(x23.hid, "device", return_value=dev), \
+                 patch.object(x23.time, "monotonic", side_effect=lambda: clock[0]):
+                c1, = provider.poll()
+                self.assertEqual((c1.name, c1.level, c1.online, c1.cached), ("GANSS FLX1.1", 90, True, False))
+                dev.open_path.assert_called_once_with(col05["path"])
+
+                clock[0] = 15.0
+                c2, = provider.poll()
+                self.assertEqual((c2.level, c2.online, c2.cached), (90, False, True))
+
+                clock[0] = 16.0
+                c3, = provider.poll()
+                self.assertEqual((c3.level, c3.online, c3.cached), (90, False, True))
+
+                clock[0] = 20.0
+                c4, = provider.poll()
+                self.assertEqual((c4.level, c4.online, c4.cached), (90, False, True))
+
+                clock[0] = 22.0
+                c5, = provider.poll()
+                self.assertEqual((c5.level, c5.online, c5.cached), (88, True, False))
+
+                clock[0] = 40.0
+                c6, = provider.poll()
+                self.assertEqual((c6.level, c6.online, c6.cached), (88, False, True))
+
+                clock[0] = 56.0
+                c7, = provider.poll()
+                self.assertEqual((c7.level, c7.online, c7.cached), (100, True, False))
+
+                dev.write.assert_not_called()
+                dev.send_feature_report.assert_not_called()
+                dev.get_feature_report.assert_not_called()
+        finally:
+            provider.close()
+        dev.close.assert_called_once()
+
 
 if __name__ == "__main__":
     unittest.main()

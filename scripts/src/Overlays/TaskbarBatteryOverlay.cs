@@ -594,6 +594,7 @@ namespace AtkBatteryTray {
         static int buttonProbeThreadSpawnCount;
         static int buttonProbeRunCount;
 
+        internal static event Action ButtonBoundsUpdated;
         internal static int ButtonProbeThreadSpawnCountForTest { get { lock(buttonProbeGate) return buttonProbeThreadSpawnCount; } }
         internal static int ButtonProbeRunCountForTest { get { lock(buttonProbeGate) return buttonProbeRunCount; } }
 
@@ -672,6 +673,13 @@ namespace AtkBatteryTray {
                             buttonBounds=result;
                             buttonBoundsDirty=false;
                             buttonProbeRunCount++;
+                        }
+                        Action updatedHandler=ButtonBoundsUpdated;
+                        if(updatedHandler!=null) {
+                            foreach(Action listener in updatedHandler.GetInvocationList()) {
+                                try { listener(); }
+                                catch(Exception ex) { SafeDiagnostic.Transition("taskbar_overlay","bounds_notify:"+ex.GetType().Name); }
+                            }
                         }
                     } catch(Exception ex){SafeDiagnostic.Transition("taskbar_overlay","buttons_probe:"+ex.GetType().Name);}
                 }
@@ -2245,6 +2253,7 @@ namespace AtkBatteryTray {
         IntPtr lastKnownTaskbarHwnd;
         readonly bool useNativeForegroundHook;
         readonly WinEventDelegate foregroundHookProc;
+        Action buttonBoundsUpdatedHandler;
         IntPtr foregroundHookHandle;
         IntPtr reorderHookHandle;
         IntPtr locationHookHandle;
@@ -2477,6 +2486,7 @@ namespace AtkBatteryTray {
 
         protected override void OnHandleDestroyed(EventArgs e) {
             StopMicroAnimMotion();
+            UnsubscribeButtonBoundsUpdated();
             if (watchTimer.Enabled) watchTimer.Stop();
             if (eventRefreshTimer.Enabled) eventRefreshTimer.Stop();
             if (startupVerifyTimer.Enabled) startupVerifyTimer.Stop();
@@ -2520,8 +2530,35 @@ namespace AtkBatteryTray {
             fullscreenSettleTimer.Start();
         }
 
+        void SubscribeButtonBoundsUpdated() {
+            if (!useNativeForegroundHook || IsDisposed || Disposing || buttonBoundsUpdatedHandler != null) return;
+            buttonBoundsUpdatedHandler = HandleButtonBoundsUpdated;
+            TaskbarEnvironmentProbe.ButtonBoundsUpdated += buttonBoundsUpdatedHandler;
+        }
+
+        void UnsubscribeButtonBoundsUpdated() {
+            Action handler = buttonBoundsUpdatedHandler;
+            if (handler == null) return;
+            buttonBoundsUpdatedHandler = null;
+            TaskbarEnvironmentProbe.ButtonBoundsUpdated -= handler;
+        }
+
+        void HandleButtonBoundsUpdated() {
+            if (IsDisposed || Disposing || !watching || !IsHandleCreated) return;
+            try {
+                BeginInvoke((MethodInvoker)delegate {
+                    if (!IsDisposed && !Disposing && watching && !dragging) ScheduleEventRefresh();
+                });
+            } catch (ObjectDisposedException ex) {
+                SafeDiagnostic.Transition("taskbar_overlay", "bounds_dispatch:" + ex.GetType().Name);
+            } catch (InvalidOperationException ex) {
+                SafeDiagnostic.Transition("taskbar_overlay", "bounds_dispatch:" + ex.GetType().Name);
+            }
+        }
+
         void InstallForegroundHook() {
             if (!useNativeForegroundHook || IsDisposed) return;
+            SubscribeButtonBoundsUpdated();
             if (foregroundHookHandle == IntPtr.Zero) {
                 try {
                     foregroundHookHandle = SetWinEventHook(
@@ -2567,6 +2604,7 @@ namespace AtkBatteryTray {
         }
 
         void UninstallForegroundHook() {
+            UnsubscribeButtonBoundsUpdated();
             IntPtr h = foregroundHookHandle;
             foregroundHookHandle = IntPtr.Zero;
             if (h != IntPtr.Zero) {
@@ -2637,17 +2675,18 @@ namespace AtkBatteryTray {
                 }
                 if (eventType == EVENT_OBJECT_REORDER) {
                     if (idObject != OBJID_WINDOW || !overlayVisible) return;
-                    if (hwnd != IntPtr.Zero && hwnd != lastKnownTaskbarHwnd) {
+                    bool relevantWindow = hwnd == IntPtr.Zero || hwnd == lastKnownTaskbarHwnd;
+                    if (!relevantWindow) {
                         string reorderCls = ReadWindowClass(hwnd);
-                        if (!DesktopDisplayWatch.IsTaskbarClassName(reorderCls) && !DesktopDisplayWatch.IsShellFlyoutClassName(reorderCls)) {
-                            return;
-                        }
+                        relevantWindow = DesktopDisplayWatch.IsTaskbarClassName(reorderCls) || DesktopDisplayWatch.IsShellFlyoutClassName(reorderCls);
                     }
                     long nowReorderMs = animClock.ElapsedMilliseconds;
                     if (lastReorderLiftMs >= 0 && (nowReorderMs - lastReorderLiftMs) < 25) return;
+                    bool taskbarAbove = IsTaskbarAboveSelf();
+                    if (!relevantWindow && !taskbarAbove) return;
                     lastReorderLiftMs = nowReorderMs;
                     TaskbarEnvironmentProbe.InvalidateButtonBoundsCache();
-                    if (IsTaskbarAboveSelf()) {
+                    if (taskbarAbove) {
                         TryImmediateLiftAboveTaskbar(true);
                         ArmSettleTimer(FlyoutSettleIntervalsMs);
                     }
@@ -2965,7 +3004,6 @@ namespace AtkBatteryTray {
             flyoutExitGraceUntilMs = -1;
             lastFlyoutOrTaskbarActive = false;
             StopMicroAnimMotion();
-            if (startupVerifyTimer.Enabled) startupVerifyTimer.Stop();
             if (flyoutSettleTimer.Enabled) flyoutSettleTimer.Stop();
             if (fullscreenSettleTimer.Enabled) fullscreenSettleTimer.Stop();
             backdropDebouncer.Cancel();

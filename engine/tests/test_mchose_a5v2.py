@@ -368,6 +368,50 @@ class A5V2Tests(unittest.TestCase):
                     item["product_string"] = bad_name
                 self.assert_no_io(bad_infos)
 
+    def test_a5_ultra_accepts_0bda_header_and_falls_back_from_65_to_21_bytes(self):
+        # #4472: 3837:100C "A5 ultra" shares RealTek A5 ultra reply VID 0x0BDA and
+        # declares feat_len=65 alongside Report 0x11=21.
+        infos_a5 = inventory(65)
+        infos_a5[0].update(
+            product_string="A5 ultra",
+            feature_report_length=65,
+            feature_report_sizes={"17": 21, "18": 65, "20": 21},
+        )
+        infos_a5[1].update(product_string="A5 ultra")
+
+        # Direct 0x0BDA reply header succeeds
+        self.clock.now = 0
+        frame_bda = reply(65, level=86, charge=0, vid=0x0BDA, pid=0x4762)
+        dev_bda = Device([frame_bda, frame_bda])
+        status, = self.poll(dev_bda, infos_a5)
+        self.assertEqual((status.key, status.name, status.level, status.charging),
+                         (KEY, "MCHOSE A5 Ultra", 86, False))
+
+        # No stable reply on 65B falls back to 21B within A5V2_TIMEOUT
+        self.clock.now = 0
+        frame_21 = reply(21, level=86, charge=0, vid=0x0BDA, pid=0x4762)
+        dev_fb = Device([b""] * 10 + [frame_21, frame_21])
+        status, = self.poll(dev_fb, infos_a5)
+        self.assertEqual((status.level, status.charging), (86, False))
+        self.assertTrue(any(len(s) == 65 for s in dev_fb.sent))
+        self.assertTrue(any(len(s) == 21 for s in dev_fb.sent))
+        self.assertTrue(any(g == (0x11, 21) for g in dev_fb.gets))
+        self.assertLessEqual(self.clock.now, M.A5V2_TIMEOUT)
+
+        # Short write on 65B immediately falls back to 21B
+        self.clock.now = 0
+
+        class ShortOn65Device(Device):
+            def send_feature_report(self, frame):
+                self.sent.append(bytes(frame))
+                return 0 if len(frame) == 65 else len(frame)
+
+        dev_short = ShortOn65Device([frame_21, frame_21])
+        status, = self.poll(dev_short, infos_a5)
+        self.assertEqual((status.level, status.charging), (86, False))
+        self.assertEqual([len(s) for s in dev_short.sent], [65, 21, 21])
+        self.assertEqual(dev_short.gets, [(0x11, 21), (0x11, 21)])
+
 
 if __name__ == "__main__":
     unittest.main()

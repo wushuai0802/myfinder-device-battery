@@ -428,13 +428,13 @@
     },
     {
       "provider": "eweadn_x23",
-      "name": "前行者 X23 Pro / LEOBOG GM5 Pro（04F3:026F 2.4G）",
+      "name": "前行者 X23 Pro / LEOBOG GM5 Pro / 高斯 FLX1.1（04F3:026F 2.4G）",
       "kinds": [
         "mouse"
       ],
       "verificationLevel": "C",
       "source": "engine/providers/eweadn_x23.py",
-      "matchScope": "04F3:026F，零写入持久句柄被动监听 000A:0000 的 32 字节输入报告（排空队列取最新值，静默保留历史读数至拔出，修复 #1252）：前行者 X23 Pro 限精确产品名 X23 Pro Receiver + MI_01 Col04；LEOBOG GM5 / GM5 Pro（#1817，官方网页驱动 hid-driver.top/leobog/GM5）限精确产品名 2.4G Wireless Receiver + MI_01 唯一证明 Report ID 0x04（32B）集合且忽略 0% 休眠占位；充电未知，待本版实机反馈",
+      "matchScope": "04F3:026F，零写入持久句柄被动监听 000A:0000 的 32 字节输入报告（排空队列取最新值，静默保留历史读数至拔出，修复 #1252）：前行者 X23 Pro 限精确产品名 X23 Pro Receiver + MI_01 Col04（或唯一输入集合）；LEOBOG GM5 / GM5 Pro（#1817，官方网页驱动 hid-driver.top/leobog/GM5）限精确产品名 2.4G Wireless Receiver + MI_01 唯一证明 Report ID 0x04（32B）集合且忽略 0% 休眠占位；高斯 GANSS FLX1.1（#4336/#4268/#4155，贡献者实测）限精确产品名 FLX 2.4G Receiver + MI_01 唯一证明 Report ID 0x04（32B）集合（避开 Col06 Feature-only），按 raw[1] linkStatus 识别关机并忽略开机 15s 内瞬态 100% 虚高；充电未知，待本版实机反馈",
       "reference": "engine/upstream-protocols.md#batch-11-29-wave-6-darkrim-shadow-razer-barracuda-x-2022-and-eweadn-x23-pro-retained-passive-handle"
     },
     {

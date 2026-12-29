@@ -128,7 +128,8 @@ A5V2_PRODUCT_DISPLAY = {
 }
 A5V2_PRODUCT_NAMES = frozenset(A5V2_PRODUCT_DISPLAY)
 # Aligned with #1186 RealTek A5 hardware capture (pay[0:2]=0x0001) and 41E4:1102 (#1693).
-A5V2_REPLY_HEADERS = (A5V2_VID, 0x5253, 0x41E4, 0x0001)
+# Also accepts 0x0BDA (RealTek A5 ultra wired/reply VID, #4472).
+A5V2_REPLY_HEADERS = (A5V2_VID, 0x5253, 0x41E4, 0x0001, 0x0BDA)
 A5V2_ATTEMPTS, A5V2_TIMEOUT, A5V2_GAP = 20, 2.0, 0.09
 # Official M HUB also maps 41E4:1102 ("MCHOSE A5 V2 Ultra", #1693) to the same
 # FF01:0001 V2 Feature 0x11/0x06 protocol (pids: ["4353", "4354", "4108"]).
@@ -1399,46 +1400,64 @@ class MchoseProvider(Provider):
             return None
         return info, report_len
 
-    def _read_v2_feature(self, info, *, length, valid_vids, note_fn, expected_pid=None, allowed_reply_lengths=None):
+    def _read_v2_feature(self, info, *, length, valid_vids, note_fn, expected_pid=None, allowed_reply_lengths=None, fallback_lengths=()):
         # A soft deadline cannot cancel a blocking native call. The existing
         # isolated worker's 7 s budget remains the hard containment boundary.
         deadline = time.monotonic() + A5V2_TIMEOUT
-        previous, dev = None, None
-        request = make_a5v2_request(length)
+        dev = None
+        candidates = tuple(dict.fromkeys((length,) + tuple(fallback_lengths)))
+        saw_no_reply = False
+        saw_set_failed = False
         try:
             dev = hid_guard.open_device(self.name, allowed_paths=(info["path"],))
             dev.open_path(info["path"])
-            for _ in range(A5V2_ATTEMPTS):
-                if time.monotonic() >= deadline:
+            for idx, req_len in enumerate(candidates):
+                remaining_total = deadline - time.monotonic()
+                if remaining_total <= 0:
                     break
-                written = dev.send_feature_report(request)
-                if type(written) is not int or written <= 0 or written < length:
-                    note_fn("set_failed")
-                    return None
-                # Do not shorten the sourced 90 ms wait to fit another GET.
-                if deadline - time.monotonic() < A5V2_GAP:
-                    break
-                time.sleep(A5V2_GAP)
-                if time.monotonic() >= deadline:
-                    break
-                try:
-                    response = dev.get_feature_report(0x11, length)
-                except Exception:
-                    previous = None
-                    continue
-                if time.monotonic() >= deadline:
-                    break
-                payload = parse_a5v2(
-                    response, length, valid_vids=valid_vids,
-                    expected_pid=expected_pid, allowed_lengths=allowed_reply_lengths)
-                if payload is None:
-                    previous = None
-                    continue
-                if payload == previous:
-                    note_fn("stable_reply_C_pending_hardware")
-                    return payload[9], bool(payload[10])
-                previous = payload
-            note_fn("no_stable_reply")
+                is_last = idx == len(candidates) - 1
+                phase_deadline = deadline if is_last else min(deadline, time.monotonic() + remaining_total / 2.0)
+                phase_attempts = A5V2_ATTEMPTS if len(candidates) == 1 else max(2, A5V2_ATTEMPTS // len(candidates))
+                request = make_a5v2_request(req_len)
+                previous = None
+                req_failed_set = False
+                for _ in range(phase_attempts):
+                    if time.monotonic() >= phase_deadline:
+                        break
+                    written = dev.send_feature_report(request)
+                    if type(written) is not int or written <= 0 or written < req_len:
+                        saw_set_failed = True
+                        req_failed_set = True
+                        break
+                    # Do not shorten the sourced 90 ms wait to fit another GET.
+                    if phase_deadline - time.monotonic() < A5V2_GAP:
+                        break
+                    time.sleep(A5V2_GAP)
+                    if time.monotonic() >= phase_deadline:
+                        break
+                    try:
+                        response = dev.get_feature_report(0x11, req_len)
+                    except Exception:
+                        previous = None
+                        continue
+                    if time.monotonic() >= phase_deadline:
+                        break
+                    payload = parse_a5v2(
+                        response, req_len, valid_vids=valid_vids,
+                        expected_pid=expected_pid, allowed_lengths=allowed_reply_lengths)
+                    if payload is None:
+                        previous = None
+                        continue
+                    if payload == previous:
+                        note_fn("stable_reply_C_pending_hardware")
+                        return payload[9], bool(payload[10])
+                    previous = payload
+                if not req_failed_set:
+                    saw_no_reply = True
+            if saw_no_reply or not saw_set_failed:
+                note_fn("no_stable_reply")
+            else:
+                note_fn("set_failed")
         except Exception:
             note_fn("io_failed")
         finally:
@@ -1456,9 +1475,11 @@ class MchoseProvider(Provider):
             return None
         max_len = info["feature_report_length"]
         allowed = tuple(dict.fromkeys((max_len, report_len)))
+        fallbacks = (report_len,) if report_len != max_len else ()
         return self._read_v2_feature(
             info, length=max_len, valid_vids=A5V2_REPLY_HEADERS,
-            note_fn=self._note_a5v2, allowed_reply_lengths=allowed)
+            note_fn=self._note_a5v2, allowed_reply_lengths=allowed,
+            fallback_lengths=fallbacks)
 
     def _read_k7_ultra(self, info, report_len):
         return self._read_v2_feature(

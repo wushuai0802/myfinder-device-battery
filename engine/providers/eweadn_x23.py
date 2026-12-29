@@ -30,9 +30,16 @@ PRODUCT = "X23 Pro Receiver"
 # uses the exact same zero-write passive 32B Input Report ID 0x04 (battery at raw[4])
 # on 04F3:026F MI_01 000A:0000 with generic product string "2.4G Wireless Receiver".
 GENERIC_PRODUCT = "2.4G Wireless Receiver"
+# GANSS FLX1.1 (#4336, #4268, #4155): same 04F3:026F MI_01 000A:0000 32B Input Report ID 0x04
+# pushed every 5s passively (Col05 on FLX1.1; Col06 is feature-only). raw[1] is linkStatus
+# (1=online, 0=switched off while receiver still pushes stale battery). Switching ON emits
+# a transient 100% spike for ~10-12s before settling to the real level.
+FLX_PRODUCT = "FLX 2.4G Receiver"
+FLX_WAKE_SETTLE_S = 15.0
 PRODUCTS = {
     PRODUCT: "EWEADN X23 Pro",
     GENERIC_PRODUCT: "2.4G 无线鼠标（04F3:026F）",
+    FLX_PRODUCT: "GANSS FLX1.1",
 }
 USB_PARENT = "pnp:usb\\vid_04f3&pid_026f\\"
 HID_PATH = "\\\\?\\hid#vid_04f3&pid_026f&mi_01&col04#"
@@ -77,7 +84,7 @@ def matches_collection(info):
             or type(usage) is not int or usage != 0):
         return False
     lowered = path.lower()
-    if product == PRODUCT:
+    if product in (PRODUCT, FLX_PRODUCT):
         return PRODUCT_HID_PATH_RE.match(lowered) is not None
     if product == GENERIC_PRODUCT:
         return lowered.startswith(GENERIC_HID_PATH) and len(path) > len(GENERIC_HID_PATH)
@@ -118,6 +125,23 @@ def parse_report(raw, identifier, *, allow_zero=True):
     return level if lo <= level <= 100 else None
 
 
+def parse_flx_report(raw, identifier):
+    """Validate one FLX 2.4G Receiver 32-byte Input Report ID 0x04 frame -> (level, online)."""
+    if (type(identifier) is not int or identifier != 4
+            or not isinstance(raw, (bytes, bytearray, list, tuple))
+            or len(raw) != WINDOWS_LENGTH):
+        return None
+    if not isinstance(raw, (bytes, bytearray)):
+        if any(type(b) is not int or not 0 <= b <= 255 for b in raw):
+            return None
+    if raw[0] != 4 or raw[1] not in (0, 1):
+        return None
+    level = raw[4]
+    if not 1 <= level <= 100:
+        return None
+    return level, raw[1] == 1
+
+
 class EweadnX23Provider(Provider):
     name = "eweadn_x23"
     vid, pids = VID, PIDS
@@ -125,17 +149,19 @@ class EweadnX23Provider(Provider):
 
     def __init__(self):
         self._diag = []
-        self._handles = {}  # physical_id -> (path, open hid handle)
-        self._last = {}     # physical_id -> last DeviceStatus
-        self._paths = {}    # physical_id -> observed HID paths
+        self._handles = {}      # physical_id -> (path, open hid handle)
+        self._last = {}         # physical_id -> last DeviceStatus
+        self._paths = {}        # physical_id -> observed HID paths
+        self._flx_offline = set()   # physical_ids last seen with linkStatus == 0
+        self._flx_wake_at = {}      # physical_id -> monotonic timestamp of link 0->1
 
     def _pick(self, infos):
         matches = [info for info in infos if matches_collection(info)]
         if len(matches) > 1:
-            if all(info.get("product_string") == GENERIC_PRODUCT for info in matches):
-                # Shared 04F3:026F receivers (e.g. LEOBOG GM5 Pro #1817) expose two
-                # 000A:0000 collections on MI_01; select strictly the unique collection
-                # whose runtime descriptor proves Input Report ID 0x04 (32 bytes).
+            if all(info.get("product_string") in (GENERIC_PRODUCT, FLX_PRODUCT) for info in matches):
+                # Shared 04F3:026F receivers (e.g. LEOBOG GM5 Pro #1817, GANSS FLX1.1 #4336)
+                # expose two 000A:0000 collections on MI_01; select strictly the unique
+                # collection whose runtime descriptor proves Input Report ID 0x04 (32 bytes).
                 proven = [info for info in matches if report_id(info) == 4]
                 if len(proven) == 1:
                     matches = proven
@@ -178,12 +204,32 @@ class EweadnX23Provider(Provider):
             self._diag.append("X23 Pro USB parent unproven; not opened")
             return None
         rid = report_id(info)
-        if rid is None or (info.get("product_string") == GENERIC_PRODUCT and rid != 4):
+        if rid is None or (info.get("product_string") in (GENERIC_PRODUCT, FLX_PRODUCT) and rid != 4):
             self._diag.append("X23 Pro 32-byte input report unproven"
                               + report_proof_summary(info, "input", include_declared=True)
                               + "; not opened")
             return None
         return info
+
+    def _accept_flx_reading(self, physical, level, online):
+        if not online:
+            self._flx_offline.add(physical)
+            self._flx_wake_at.pop(physical, None)
+            return None
+        now_mono = time.monotonic()
+        if physical in self._flx_offline:
+            self._flx_offline.discard(physical)
+            self._flx_wake_at[physical] = now_mono
+        wake_at = self._flx_wake_at.get(physical)
+        if wake_at is not None:
+            if level < 100:
+                self._flx_wake_at.pop(physical, None)
+                return level
+            if (now_mono - wake_at) < FLX_WAKE_SETTLE_S:
+                return None
+            self._flx_wake_at.pop(physical, None)
+            return 100
+        return level
 
     def _query(self, dev, info):
         identifier = report_id(info)
@@ -193,6 +239,12 @@ class EweadnX23Provider(Provider):
         # hidapi removes that zero byte. The upstream battery field is byte 4.
         length = WINDOWS_LENGTH - (identifier == 0)
         raw = dev.read(length, READ_WINDOW_MS)
+        if info.get("product_string") == FLX_PRODUCT:
+            parsed = parse_flx_report(raw, identifier)
+            if parsed is None:
+                return None
+            level = self._accept_flx_reading(info.get("physical_id"), parsed[0], parsed[1])
+            return (level, False, "") if level is not None else None
         allow_zero = info.get("product_string") != GENERIC_PRODUCT
         level = parse_report(raw, identifier, allow_zero=allow_zero)
         return (level, False, "") if level is not None else None
@@ -202,6 +254,8 @@ class EweadnX23Provider(Provider):
         if identifier is None:
             return None
         length = WINDOWS_LENGTH - (identifier == 0)
+        is_flx = info.get("product_string") == FLX_PRODUCT
+        physical = info.get("physical_id")
         allow_zero = info.get("product_string") != GENERIC_PRODUCT
         deadline = time.monotonic() + READ_WINDOW_MS / 1000.0
         for _ in range(MAX_READS):
@@ -212,6 +266,13 @@ class EweadnX23Provider(Provider):
             raw = dev.read(length, remaining_ms)
             if not raw:
                 break
+            if is_flx:
+                parsed = parse_flx_report(raw, identifier)
+                if parsed is not None:
+                    level = self._accept_flx_reading(physical, parsed[0], parsed[1])
+                    if level is not None:
+                        return level
+                continue
             level = parse_report(raw, identifier, allow_zero=allow_zero)
             if level is not None:
                 return level
@@ -224,12 +285,20 @@ class EweadnX23Provider(Provider):
         if identifier is None:
             return None
         length = WINDOWS_LENGTH - (identifier == 0)
+        is_flx = info.get("product_string") == FLX_PRODUCT
+        physical = info.get("physical_id")
         allow_zero = info.get("product_string") != GENERIC_PRODUCT
         newest = None
         for _ in range(MAX_DRAIN):
             raw = dev.read(length, DRAIN_TIMEOUT_MS)
             if not raw:
                 break
+            if is_flx:
+                parsed = parse_flx_report(raw, identifier)
+                if parsed is not None:
+                    accepted = self._accept_flx_reading(physical, parsed[0], parsed[1])
+                    newest = accepted if parsed[1] else None
+                continue
             level = parse_report(raw, identifier, allow_zero=allow_zero)
             if level is not None:
                 newest = level
@@ -352,6 +421,8 @@ class EweadnX23Provider(Provider):
                     result.append(self._historical(self._last[physical]))
             else:
                 self._last.pop(physical, None)
+                self._flx_offline.discard(physical)
+                self._flx_wake_at.pop(physical, None)
                 del self._paths[physical]
         for physical in [p for p in self._handles if p not in groups]:
             self._release(physical)

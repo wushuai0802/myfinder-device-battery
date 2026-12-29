@@ -1860,6 +1860,7 @@ static class TaskbarOverlayTests {
         Run("Control Center Placement null, save-failure, and monitor label guards", ControlCenterPlacementNullSaveAndMonitorGuards);
         Run("Showcase devices strictly excluded from taskbar overlay", ShowcaseIsolationFromTaskbarOverlay);
         Run("RC8-C studio shell toggle and TWS vector bolt rendering", StudioShellToggleAndTwsVectorBoltRendering);
+        Run("v2.3.1 issue triage: startupVerifyTimer, display-off gate, and taskbar feedback diagnostic", IssueTriageV231Hardening);
         Run("Taskbar overlay visual showcase render", RenderShowcasePng);
 
         Console.WriteLine(checks + " checks, " + failures + " failed groups");
@@ -2920,6 +2921,64 @@ static class TaskbarOverlayTests {
             CompactRenderer.LabelObserver = prevLabelObserver;
             VisualDesign.HighContrastOverride = prevHc;
             SupporterBadgeVerifier.PublicKeyOverride = prevPub;
+            DeviceSettings.UseTransientConfiguration(prevPref);
+        }
+    }
+
+    static void IssueTriageV231Hardening() {
+        // 1. Display-off console state parser (#4429)
+        bool off;
+        Check(DeviceEventsWindow.TryParseConsoleDisplayState(DeviceEventsWindow.GuidConsoleDisplayState, 4, 0, out off) && off,
+            "GUID_CONSOLE_DISPLAY_STATE=0 reports display off");
+        Check(DeviceEventsWindow.TryParseConsoleDisplayState(DeviceEventsWindow.GuidConsoleDisplayState, 4, 1, out off) && !off,
+            "GUID_CONSOLE_DISPLAY_STATE=1 reports display on");
+        Check(DeviceEventsWindow.TryParseConsoleDisplayState(DeviceEventsWindow.GuidConsoleDisplayState, 4, 2, out off) && !off,
+            "GUID_CONSOLE_DISPLAY_STATE=2 (dimmed) reports display on");
+        Check(!DeviceEventsWindow.TryParseConsoleDisplayState(Guid.NewGuid(), 4, 0, out off),
+            "unrelated power setting GUID is ignored");
+        Check(!DeviceEventsWindow.TryParseConsoleDisplayState(DeviceEventsWindow.GuidConsoleDisplayState, 0, 0, out off),
+            "zero-length console display state payload is ignored");
+
+        // 2. TrayContext display-off gate + HideOverlayWindow keeps startupVerifyTimer alive (#4450)
+        var prevPref = DeviceSettings.Current.Clone();
+        try {
+            var pref = new AudioBindings { RememberReadings = false };
+            pref.TaskbarOverlay.Enabled = true;
+            DeviceSettings.UseTransientConfiguration(pref);
+
+            var hiddenSnap = MakeValidBottomBar();
+            hiddenSnap.TaskbarVisible = false;
+            var commitFunc = new TaskbarOverlayCommitFunc(delegate(IntPtr hwnd, Point loc, Size logical, float scale, byte opacity, Action<Graphics, SizeF> paint, out int err) {
+                err = 0;
+                return true;
+            });
+
+            using (var owner = new TrayContext(false, delegate(bool b) { return new MouseSnapshot(); }, delegate(int s) { return null; })) {
+                owner.HandleDisplayOffChanged(true);
+                Check(owner.DisplayOffForTest, "HandleDisplayOffChanged(true) engages display-off gate");
+                var canStart = (bool)typeof(TrayContext).GetMethod("ActivityCanStart", Private).Invoke(owner, new object[] { true });
+                Check(!canStart, "ActivityCanStart returns false while display is off");
+                owner.HandleDisplayOffChanged(false);
+                Check(!owner.DisplayOffForTest, "HandleDisplayOffChanged(false) clears display-off gate");
+
+                using (var form = new TaskbarBatteryOverlayForm(owner, delegate { return hiddenSnap; }, commitFunc, new TaskbarOverlayRecoveryPolicy(), null)) {
+                    var startupTimer = (System.Windows.Forms.Timer)form.GetType().GetField("startupVerifyTimer", Private).GetValue(form);
+                    startupTimer.Interval = 5000;
+                    startupTimer.Start();
+                    form.StartWatching();
+                    Check(!form.OverlayVisible && startupTimer.Enabled,
+                        "#4450: transient !CanDisplay hide does not cancel startupVerifyTimer");
+                    startupTimer.Stop();
+                }
+
+                // 3. FeedbackReport carries sanitized taskbar overlay diagnostic when supplied
+                var report = new FeedbackReport("2.3.1", "10.0.26300", new WirelessDevice[0], new SuppressedDevice[0], new UnadaptedDevice[0], new ReaderHealth[0], new[] { "SECRET_TOKEN" }, DevicePackManager.NotUsedDiagnostic, null, "已启用 | 状态=zorder_occluded | 可见=否 | SECRET_TOKEN | C:\\Users\\alice\\app");
+                string text = report.FullText;
+                Check(text.Contains("任务栏浮层：") && text.Contains("zorder_occluded") && !text.Contains("SECRET_TOKEN") && !text.Contains(@"C:\Users\alice"),
+                    "#4450: FeedbackReport includes sanitized taskbar overlay diagnostic");
+                owner.ExitThread();
+            }
+        } finally {
             DeviceSettings.UseTransientConfiguration(prevPref);
         }
     }

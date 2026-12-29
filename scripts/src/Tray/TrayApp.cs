@@ -1929,7 +1929,7 @@ namespace AtkBatteryTray {
         Microsoft.Win32.SessionEndingEventHandler sessionEndingHandler;
         Microsoft.Win32.PowerModeChangedEventHandler powerModeHandler;
         readonly System.Windows.Forms.Timer alertResumeTimer=new System.Windows.Forms.Timer();
-        bool sessionLocked,audioNeedsReconcile,systemShuttingDown;
+        bool sessionLocked,displayOff,audioNeedsReconcile,systemShuttingDown;
         string trayDeviceKey;
         string activePhysicalId;
         bool activeNative;
@@ -2246,16 +2246,17 @@ namespace AtkBatteryTray {
             // Program.Main already holds Local\ATK-A9-Air-Battery-Tray for this lifetime.
             FeedbackReplies=new FeedbackReplies(FeedbackStore.Current,new FeedbackHttp());
             feedbackChecks=new FeedbackReplyController(FeedbackReplies,dispatch,delegate(FeedbackBalloon balloon){balloonRoute.Set(TrayBalloonKind.Feedback,balloon.Number);ShowBalloonIfTrayVisible(5000,balloon.Title,balloon.Text,ToolTipIcon.Info);});
-            deviceDebounce.Interval=1200;deviceDebounce.Tick+=delegate {if(disposed)return;deviceDebounce.Stop();RefreshBattery(false);};
-            hotplugDebounce.Interval=HotplugDebouncePolicy.DefaultDebounceMs;hotplugDebounce.Tick+=delegate {if(disposed)return;hotplugDebounce.Stop();RefreshHotplug();};
-            settleRepoll.Tick+=delegate {if(disposed)return;settleRepoll.Stop();RequestWirelessRead(false,null,null,true);};
+            deviceDebounce.Interval=1200;deviceDebounce.Tick+=delegate {if(disposed)return;deviceDebounce.Stop();if(displayOff)return;RefreshBattery(false);};
+            hotplugDebounce.Interval=HotplugDebouncePolicy.DefaultDebounceMs;hotplugDebounce.Tick+=delegate {if(disposed)return;hotplugDebounce.Stop();if(displayOff)return;RefreshHotplug();};
+            settleRepoll.Tick+=delegate {if(disposed)return;settleRepoll.Stop();if(displayOff)return;RequestWirelessRead(false,null,null,true);};
             deviceEvents=new DeviceEventsWindow(
-                delegate {if(!disposed&&!systemShuttingDown){ActivityTopologyChanged();deviceDebounce.Stop();deviceDebounce.Start();}},
+                delegate {if(!disposed&&!systemShuttingDown&&!displayOff){ActivityTopologyChanged();deviceDebounce.Stop();deviceDebounce.Start();}},
                 HandleSystemAppearanceChanged,
-                delegate(bool locked){sessionLocked=locked;refresh.Interval=locked?Math.Max(300000,DeviceSettings.Current.BackgroundSeconds*1000):DeviceSettings.Current.BackgroundSeconds*1000;if(locked){activityTimer.Stop();if(details!=null&&!details.IsDisposed)details.CloseAnimated();}else if(!systemShuttingDown){deviceDebounce.Stop();deviceDebounce.Start();}},
+                delegate(bool locked){sessionLocked=locked;refresh.Interval=locked?Math.Max(300000,DeviceSettings.Current.BackgroundSeconds*1000):DeviceSettings.Current.BackgroundSeconds*1000;if(locked){activityTimer.Stop();if(details!=null&&!details.IsDisposed)details.CloseAnimated();}else if(!systemShuttingDown&&!displayOff){deviceDebounce.Stop();deviceDebounce.Start();}},
                 delegate{if(!disposed){trayIcons.RecreateAll();if(taskbarOverlay!=null)taskbarOverlay.NotifyTaskbarRecreated();}},
                 HandleSessionEnding,HandleEndSession,HandleAudioHotkey,
-                delegate {if(!disposed&&!systemShuttingDown){HotplugTopologyChanged();hotplugDebounce.Stop();hotplugDebounce.Start();}});
+                delegate {if(!disposed&&!systemShuttingDown&&!displayOff){HotplugTopologyChanged();hotplugDebounce.Stop();hotplugDebounce.Start();}},
+                HandleDisplayOffChanged);
             ApplyAudioHotkeys();
             sessionEndingHandler=delegate{SystemShutdown.NotifySessionEnding();if(genericWorker!=null)genericWorker.MarkShuttingDown();};
             Microsoft.Win32.SystemEvents.SessionEnding+=sessionEndingHandler;
@@ -2404,7 +2405,7 @@ namespace AtkBatteryTray {
             if(diagnostics) {
                 skinWatchdogTimer=new System.Windows.Forms.Timer {Interval=1000};
                 skinWatchdogTimer.Tick+=delegate {
-                    if(disposed||systemShuttingDown||sessionLocked)return;
+                    if(disposed||systemShuttingDown||sessionLocked||displayOff)return;
                     // Reuse the one-second heartbeat even when the background poll interval is long.
                     if(!FullscreenPaused())ResumeFullscreenPolling();
                     try {
@@ -2420,7 +2421,7 @@ namespace AtkBatteryTray {
             ApplyAudioHotkeys();
             ApplySceneAutomationSettings();
             refresh.Interval=DeviceSettings.Current.BackgroundSeconds*1000;refresh.Tick+=delegate {
-                if(disposed)return;
+                if(disposed||displayOff)return;
                 if(FullscreenPaused()){RequestAudioRead(false);return;}
                 if(!ResumeFullscreenPolling()&&!panelOpen){RequestRead(true,false);RequestHeadsetRead(false);RequestAudioRead(false);RequestWirelessRead(false);}
             };refresh.Start();
@@ -2601,7 +2602,7 @@ namespace AtkBatteryTray {
             }
             if(sceneWatchTimer==null){
                 sceneWatchTimer=new System.Windows.Forms.Timer {Interval=2500};
-                sceneWatchTimer.Tick+=delegate{if(!disposed&&!sessionLocked&&!systemShuttingDown)PollSceneAutomation();};
+                sceneWatchTimer.Tick+=delegate{if(!disposed&&!sessionLocked&&!systemShuttingDown&&!displayOff)PollSceneAutomation();};
                 sceneWatchTimer.Start();
             }
             PollSceneAutomation();
@@ -3038,6 +3039,20 @@ namespace AtkBatteryTray {
                 if(view.Fresh&&!view.Unconfirmed&&!view.ExternalChargeSpike&&view.Percent.HasValue){batteryHistory.Record(device.Id,view.Percent.Value,view.Charging,now);dailySummary.RecordSample(device.Id,view.Percent.Value,view.Charging,now);}
             }
         }
+        internal bool DisplayOffForTest {get{return displayOff;}}
+        internal void HandleDisplayOffChanged(bool isOff){
+            if(disposed||displayOff==isOff)return;
+            displayOff=isOff;
+            if(isOff){
+                activityTimer.Stop();
+                deviceDebounce.Stop();
+                hotplugDebounce.Stop();
+                settleRepoll.Stop();
+            }else if(!systemShuttingDown&&!sessionLocked){
+                deviceDebounce.Stop();
+                deviceDebounce.Start();
+            }
+        }
         internal void HandlePowerResume(){
             if(disposed)return;
             DateTime now=activityClock();
@@ -3388,7 +3403,7 @@ namespace AtkBatteryTray {
         }
         public void RefreshWireless(string deviceId=null){manualRefresh=true;QueueWirelessRead(true,deviceId,null,false,true);UpdateIcon();}
         internal void HandleMouseActivity(MouseActivitySource source){
-            if(disposed||sessionLocked||source==null)return;
+            if(disposed||sessionLocked||displayOff||source==null)return;
             if(source.IsNativeAtk)NativeMousePresent=true;
             DateTime now=activityClock();
             bool revived=false;
@@ -3457,7 +3472,7 @@ namespace AtkBatteryTray {
             }
             return found;
         }
-        bool ActivityCanStart(bool native){return !disposed&&!sessionLocked&&!clearingHistory&&(native?busy==0&&pendingStage<0&&!pendingRead:genericWorker!=null&&genericWorker.Available&&genericBusy==0&&!genericQueued&&pendingWirelessDpi.Count==0&&pendingControls.Count==0);}
+        bool ActivityCanStart(bool native){return !disposed&&!sessionLocked&&!displayOff&&!clearingHistory&&(native?busy==0&&pendingStage<0&&!pendingRead:genericWorker!=null&&genericWorker.Available&&genericBusy==0&&!genericQueued&&pendingWirelessDpi.Count==0&&pendingControls.Count==0);}
         void DrainActivityRefresh(){
             if(disposed)return;activityTimer.Stop();
             if(activityRefresh.Pending>0&&FullscreenPaused())return;
@@ -4473,7 +4488,10 @@ namespace AtkBatteryTray {
             string engineStatus=!String.IsNullOrWhiteSpace(GenericError)
                 ?GenericError
                 :(!GenericReady&&WirelessDevices.Length==0&&unadaptedDevices.Length==0?(GenericScanning?"识别中":"尚未就绪"):null);
-            return new FeedbackReport(AppRuntime.Version,WindowsVersion.Read(),cards,suppressedDevices,unadaptedDevices,GenericHealth,privateValues,DevicePackDiagnostic,engineStatus);
+            string taskbarStatus=((DeviceSettings.Current.TaskbarOverlay!=null&&DeviceSettings.Current.TaskbarOverlay.Enabled)||TaskbarOverlayStatusCode!="disabled")
+                ?TaskbarOverlayDiagnostic
+                :null;
+            return new FeedbackReport(AppRuntime.Version,WindowsVersion.Read(),cards,suppressedDevices,unadaptedDevices,GenericHealth,privateValues,DevicePackDiagnostic,engineStatus,taskbarStatus);
         }
         internal string OpenFeedback(Action<string> copy=null,Action<string> open=null){
             var report=CreateFeedbackReport();

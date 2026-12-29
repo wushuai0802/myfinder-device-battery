@@ -6359,3 +6359,8 @@ Reviewed and not added:
 - Rapoo wired `24AE:4622`: no evidence of the exact input report length.
 - ATK `373B:1115`: a capture exists, but it needs an active query and an audited family or a `pulsar` change.
 - MCHOSE layout: no hardware check of a Windows/Mac write upstream. ATK and Keychron keyboards: writes not exercised.
+
+### 2026-12-29 v2.3.1 Issue Triage: GANSS FLX1.1 (`04F3:026F`, `#4336` / `#4268` / `#4155`)
+
+- **Source & evidence**: Community contributor `@z65002` verified on Windows 11 Build 26300 (`#4336` attachments `FLX1.1-电量协议-实测.md`, `FLX电量读取.py`) that `"FLX 2.4G Receiver"` (`04F3:026F`) pushes the same 32-byte Input Report ID `0x04` every 5.00 s passively on `MI_01 Col05` (`000A:0000`, `input_report_length=32`, `input_report_sizes={"4": 32}`), while `MI_01 Col06` is feature-only (`len=[0,0,136]`).
+- **Behavior**: Zero-write passive listener retained in `eweadn_x23` (`PASSIVE_READ_ONLY_PROVIDERS`, no `GET_FEATURE(5)` trigger sent). Selects the unique `MI_01` `000A:0000` collection proving Input Report ID `0x04` (32B). Validates `raw[1]` `linkStatus` (`0` = powered off -> marks offline/historical instead of online stale battery; `1` = online), filters transient `100%` spikes for `15s` after `linkStatus` `0 -> 1` while accepting `<100%` immediately, and rejects `0%` / invalid link values. Display name: `"GANSS FLX1.1"`. Grade C pending `v2.3.1` verification.
