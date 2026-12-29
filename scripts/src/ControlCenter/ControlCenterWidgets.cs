@@ -4704,7 +4704,10 @@ namespace AtkBatteryTray {
         readonly float dpi;
         ThemePalette hostPalette;
         bool dark;
-        bool selected, hovered;
+        bool selected, pressed;
+        object motionHandle;
+        readonly SpringChannel hoverT = new SpringChannel(0f, SpringParams.Gentle);
+        readonly SpringChannel pressT = new SpringChannel(0f, SpringParams.Snappy);
 
         internal event EventHandler Chosen;
 
@@ -4792,11 +4795,58 @@ namespace AtkBatteryTray {
 
         void Activate() { if (Chosen != null) Chosen(this, EventArgs.Empty); }
 
+        bool MotionAllowed { get { return SharedMotionDriver.MotionEnabled && IsHandleCreated && Visible; } }
+
+        void EnsureMotion() {
+            if (motionHandle != null || IsDisposed) return;
+            motionHandle = SharedMotionDriver.Subscribe(delegate(float dt) {
+                if (IsDisposed || Disposing) { motionHandle = null; return false; }
+                bool active = hoverT.Step(dt) | pressT.Step(dt);
+                Invalidate();
+                if (!active) motionHandle = null;
+                return active;
+            });
+        }
+
         protected override void OnClick(EventArgs e) { base.OnClick(e); Activate(); }
-        protected override void OnMouseEnter(EventArgs e) { hovered = true; Invalidate(); base.OnMouseEnter(e); }
-        protected override void OnMouseLeave(EventArgs e) { hovered = false; Invalidate(); base.OnMouseLeave(e); }
+        protected override void OnMouseEnter(EventArgs e) {
+            hoverT.SetTarget(1f, MotionAllowed);
+            if (!hoverT.Settled) EnsureMotion();
+            Invalidate();
+            base.OnMouseEnter(e);
+        }
+        protected override void OnMouseLeave(EventArgs e) {
+            pressed = false;
+            hoverT.SetTarget(0f, MotionAllowed);
+            pressT.SetTarget(0f, MotionAllowed);
+            if (!hoverT.Settled || !pressT.Settled) EnsureMotion();
+            Invalidate();
+            base.OnMouseLeave(e);
+        }
+        protected override void OnMouseDown(MouseEventArgs e) {
+            if (e.Button == MouseButtons.Left) {
+                pressed = true;
+                pressT.SetTarget(1f, MotionAllowed);
+                if (!pressT.Settled) EnsureMotion();
+                Invalidate();
+            }
+            base.OnMouseDown(e);
+        }
+        protected override void OnMouseUp(MouseEventArgs e) {
+            if (e.Button == MouseButtons.Left) {
+                pressed = false;
+                pressT.SetTarget(0f, MotionAllowed);
+                if (!pressT.Settled) EnsureMotion();
+                Invalidate();
+            }
+            base.OnMouseUp(e);
+        }
         protected override void OnGotFocus(EventArgs e) { Invalidate(); base.OnGotFocus(e); }
-        protected override void OnLostFocus(EventArgs e) { Invalidate(); base.OnLostFocus(e); }
+        protected override void OnLostFocus(EventArgs e) { pressed = false; pressT.Snap(0f); Invalidate(); base.OnLostFocus(e); }
+        protected override void Dispose(bool disposing) {
+            if (disposing && motionHandle != null) { SharedMotionDriver.Unsubscribe(motionHandle); motionHandle = null; }
+            base.Dispose(disposing);
+        }
         protected override void OnKeyDown(KeyEventArgs e) {
             if (e.KeyCode == Keys.Space || e.KeyCode == Keys.Enter) { e.Handled = true; Activate(); }
             base.OnKeyDown(e);
@@ -4815,12 +4865,21 @@ namespace AtkBatteryTray {
                 using (CompactRenderer.BeginControlTextSurface(g)) {
                 float lw = Width / scale, lh = Height / scale;
                 if (lw <= 18f || lh <= 4f) return;
+                float ht = VisualDesign.HighContrast ? 0f : Math.Max(0f, Math.Min(1f, hoverT.Value));
+                float pt = VisualDesign.HighContrast ? 0f : Math.Max(0f, Math.Min(1f, pressT.Value));
+                if (pt > 0.005f && Enabled) {
+                    float sc = 1f - 0.018f * pt;
+                    g.TranslateTransform(lw / 2f, lh / 2f);
+                    g.ScaleTransform(sc, sc);
+                    g.TranslateTransform(-lw / 2f, -lh / 2f);
+                }
                 var card = new RectangleF(1f, 1f, lw - 2f, lh - 2f);
-                Color fill = hovered && !VisualDesign.HighContrast ? hostPalette.RaisedSurface : hostPalette.Card;
+                Color fill = ht > 0.01f ? SharedMotionDriver.LerpColor(hostPalette.Card, hostPalette.RaisedSurface, ht) : hostPalette.Card;
                 CompactRenderer.Fill(g, card, fill, 8f);
                 // Only the chosen swatch keeps a crisp outline; the others fade to a hairline so the grid stays quiet.
                 Color border = VisualDesign.HighContrast ? (selected ? SystemColors.Highlight : SystemColors.WindowText)
-                    : selected ? hostPalette.Foreground : Color.FromArgb(dark ? 70 : 90, hostPalette.Border);
+                    : selected ? hostPalette.Foreground
+                    : Color.FromArgb((int)Math.Round((dark ? 70 : 90) + (dark ? 42 : 52) * ht), hostPalette.Border);
                 using (var path = VisualDesign.RoundRect(card.X, card.Y, card.Width, card.Height, 8f))
                 using (var pen = new Pen(border, selected && !VisualDesign.HighContrast ? 1.5f : 1f)) g.DrawPath(pen, path);
 
@@ -4866,6 +4925,8 @@ namespace AtkBatteryTray {
         bool hovered;
         bool previewHovered;
         RectangleF previewBtnRect;
+        object motionHandle;
+        readonly SpringChannel hoverT = new SpringChannel(0f, SpringParams.Gentle);
 
         internal event EventHandler Chosen;
         internal event EventHandler PreviewRequested;
@@ -4990,10 +5051,39 @@ namespace AtkBatteryTray {
             Activate();
         }
 
-        protected override void OnMouseEnter(EventArgs e) { hovered = true; Invalidate(); base.OnMouseEnter(e); }
-        protected override void OnMouseLeave(EventArgs e) { hovered = false; previewHovered = false; tierBadgeHovered = false; Invalidate(); base.OnMouseLeave(e); }
+        bool MotionAllowed { get { return SharedMotionDriver.MotionEnabled && IsHandleCreated && Visible; } }
+
+        void EnsureMotion() {
+            if (motionHandle != null || IsDisposed) return;
+            motionHandle = SharedMotionDriver.Subscribe(delegate(float dt) {
+                if (IsDisposed || Disposing) { motionHandle = null; return false; }
+                bool active = hoverT.Step(dt);
+                Invalidate();
+                if (!active) motionHandle = null;
+                return active;
+            });
+        }
+
+        protected override void OnMouseEnter(EventArgs e) {
+            hovered = true;
+            hoverT.SetTarget(1f, MotionAllowed);
+            if (!hoverT.Settled) EnsureMotion();
+            Invalidate();
+            base.OnMouseEnter(e);
+        }
+        protected override void OnMouseLeave(EventArgs e) {
+            hovered = false; previewHovered = false; tierBadgeHovered = false;
+            hoverT.SetTarget(0f, MotionAllowed);
+            if (!hoverT.Settled) EnsureMotion();
+            Invalidate();
+            base.OnMouseLeave(e);
+        }
         protected override void OnGotFocus(EventArgs e) { Invalidate(); base.OnGotFocus(e); }
         protected override void OnLostFocus(EventArgs e) { Invalidate(); base.OnLostFocus(e); }
+        protected override void Dispose(bool disposing) {
+            if (disposing && motionHandle != null) { SharedMotionDriver.Unsubscribe(motionHandle); motionHandle = null; }
+            base.Dispose(disposing);
+        }
         protected override void OnKeyDown(KeyEventArgs e) {
             if (e.KeyCode == Keys.Space || e.KeyCode == Keys.Enter) { e.Handled = true; Activate(); }
             base.OnKeyDown(e);
@@ -5013,8 +5103,10 @@ namespace AtkBatteryTray {
 
                 Color emerald = ThemePalette.LevelColorFor(palette.ThemeKey, 90, dark);
                 Color accent = pluginRunning ? emerald : palette.Accent;
-                Color? tint = hovered ? palette.Interaction(false) : (Color?)null;
-                if (selected) tint = Color.FromArgb((dark ? 20 : 12) + (hovered ? 12 : 0), accent);
+                float ht = VisualDesign.HighContrast ? 0f : Math.Max(0f, Math.Min(1f, hoverT.Value));
+                Color hoverTint = palette.Interaction(false);
+                Color? tint = ht > 0.01f ? Color.FromArgb((int)Math.Round(hoverTint.A * ht), hoverTint) : (Color?)null;
+                if (selected) tint = Color.FromArgb((int)Math.Round((dark ? 20 : 12) + 12 * ht), accent);
                 var card = ThemeSurfaceRenderer.DrawCard(g, new RectangleF(1.5f, 1.5f, lw - 3f, lh - 3f),
                     palette, prominent: true, selected: selected, accent: selected ? (Color?)accent : null, tint: tint);
                 if (card.IsEmpty) return;
