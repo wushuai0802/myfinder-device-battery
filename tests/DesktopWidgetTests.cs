@@ -1500,6 +1500,7 @@ static class DesktopWidgetTests {
                 foreach (string style in DesktopWidgetGeometry.StyleKeys) {
                     var cfgOn = paidPref.DesktopWidget.Clone();
                     cfgOn.Style = style;
+                    cfgOn.SurfaceMode = "card";
                     cfgOn.UseStudioShell = true;
                     var cfgOff = cfgOn.Clone();
                     cfgOff.UseStudioShell = false;
@@ -1510,8 +1511,25 @@ static class DesktopWidgetTests {
                     using (var bmpOff = LayeredSurface.RenderToBitmap(sz, 1f, delegate(Graphics g, SizeF s) {
                         DesktopWidgetRenderer.Paint(g, s, entries, pal, false, cfgOff, false, false, false, null, DesktopWidgetExpandedHit.Empty, false, lightWall, "neutral");
                     })) {
-                        Check(WidgetBitmapsDiffer(bmpOn, bmpOff), "DesktopWidget " + style + " renders studio shell distinctly from auto_blend");
+                        Check(WidgetBitmapsDiffer(bmpOn, bmpOff), "DesktopWidget " + style + " renders studio shell on the solid card surface");
                     }
+                }
+
+                // #4531: auto_blend stays translucent, so the opaque studio shell yields there.
+                var cfgAutoOn = paidPref.DesktopWidget.Clone();
+                cfgAutoOn.Style = "capsule";
+                cfgAutoOn.SurfaceMode = "auto_blend";
+                cfgAutoOn.UseStudioShell = true;
+                var cfgAutoOff = cfgAutoOn.Clone();
+                cfgAutoOff.UseStudioShell = false;
+                var autoSz = DesktopWidgetGeometry.CollapsedLogicalSize("capsule", entries.Count, false, "none", false);
+                using (var autoOn = LayeredSurface.RenderToBitmap(autoSz, 1f, delegate(Graphics g, SizeF s) {
+                    DesktopWidgetRenderer.Paint(g, s, entries, pal, false, cfgAutoOn, false, false, false, null, DesktopWidgetExpandedHit.Empty, false, lightWall, "neutral");
+                }))
+                using (var autoOff = LayeredSurface.RenderToBitmap(autoSz, 1f, delegate(Graphics g, SizeF s) {
+                    DesktopWidgetRenderer.Paint(g, s, entries, pal, false, cfgAutoOff, false, false, false, null, DesktopWidgetExpandedHit.Empty, false, lightWall, "neutral");
+                })) {
+                    Check(!WidgetBitmapsDiffer(autoOn, autoOff), "#4531 DesktopWidget auto_blend ignores the studio shell so the translucent plate is restored");
                 }
 
                 // Transparent mode yields cleanly without throwing

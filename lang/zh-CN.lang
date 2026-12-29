@@ -1172,7 +1172,7 @@ tray.updated_notice = 已更新到 {0}
 
 # RC8-C: studio hardware shell toggle
 placement.studio_shell.title = 实体棚拍表壳
-placement.studio_shell.desc = 支持者及以上档位默认开启，关闭后恢复纯色 / 自动融合样式；切换全透明或自定义配色时自动让位
+placement.studio_shell.desc = 支持者及以上档位默认开启（仅「纯平卡片」模式启用），关闭后恢复纯平卡片样式；自动融合 / 全透明 / 自定义配色时自动让位
 placement.studio_shell.menu_supporter_only = 实体棚拍表壳（支持者专享）
 
 # v2.4 P2-3: secondary dialogs, feedback & overlay status localization
