@@ -39,6 +39,7 @@ namespace AtkBatteryTray {
         readonly Icon windowIcon;
         bool windowIconDisposed;
         InlineDpiEditPopup activeInlineDpiPopup;
+        ControlCenterLivePreview appearanceLivePreview;
 
         internal Func<string> ChooseAdaptationExportPath { get; set; }
         internal Func<System.Diagnostics.ProcessStartInfo, bool> AdaptationExportRunner { get; set; }
@@ -1720,6 +1721,13 @@ namespace AtkBatteryTray {
             string sig = ComputeDataSignature();
             if (sig == lastDataSignature) {
                 deferredDataRefresh = false;
+                // Volatile readings (battery percent, wireless freshness, DPI stages) are excluded
+                // from the Appearance signature so polls no longer rebuild its swatch grid. Repaint
+                // only the live preview control so it still shows the newest readings.
+                if (currentPage == ControlCenterPage.Appearance) {
+                    var livePreview = appearanceLivePreview;
+                    if (livePreview != null && !livePreview.IsDisposed && !livePreview.Disposing) livePreview.Invalidate();
+                }
                 return;
             }
             RebuildCurrentPage();
@@ -1874,18 +1882,23 @@ namespace AtkBatteryTray {
             sb.Append(pref.PrimaryTrayGroupName ?? "").Append('|');
             sb.Append(pref.TaskbarOverlayStyle ?? "").Append('|').Append(pref.BatterySemanticColorMode ?? "").Append('|').Append(pref.EnableMicroAnimations).Append('|');
             sb.Append(pref.PausePollingInFullscreen).Append('|').Append(pref.OnboardingDismissed).Append('|').Append(audioBindingScopeKey ?? "").Append('|');
-            sb.Append(owner.TaskbarOverlayStatusCode).Append('|').Append(owner.TaskbarOverlayStatusMessage ?? "").Append('|').Append(owner.TaskbarOverlayDiagnostic ?? "").Append('|');
-            sb.Append(owner.StoppedFamilyDeviceCount).Append('|').Append(owner.IsProbeToggleBusy).Append('|').Append(owner.IsFamilyOpBusy).Append('|');
-            sb.Append(owner.GenericReady).Append('|').Append(owner.GenericError ?? "").Append('|').Append(owner.GenericHealthSummary ?? "").Append('|').Append(VendorStepAsideHelper.BuildSignature(VendorStepAsideHelper.Collect(owner.GenericHealth))).Append('|');
-            sb.Append(owner.Current != null ? owner.Current.Percent.ToString() + ":" + owner.Current.Charging : "-").Append('|');
-            sb.Append(owner.Dpi != null ? owner.Dpi.ActiveStage.ToString() + ":" + (owner.Dpi.Stages != null ? owner.Dpi.Stages.Count : 0) : "-").Append('|');
-            sb.Append(owner.IsDpiRefreshing).Append('|').Append(owner.DpiError ?? "").Append('|');
-            if (owner.WirelessDevices != null) {
-                foreach (var d in owner.WirelessDevices) {
-                    if (d == null) continue;
-                    sb.Append(d.Key).Append(':').Append(d.Percent.HasValue ? d.Percent.Value.ToString() : "-").Append(':').Append(d.Fresh).Append(':').Append(d.Charging);
-                    if (d.Dpi != null) sb.Append(':').Append(d.Dpi.Current.HasValue ? d.Dpi.Current.Value.ToString() : "-");
-                    sb.Append(';');
+            // Appearance shows preferences only; its live preview paints from the owner without a
+            // rebuild. Leaving volatile readings and overlay status in its signature made every
+            // background poll or DPI/overlay status change rebuild (and visibly flash) the page.
+            if (currentPage != ControlCenterPage.Appearance) {
+                sb.Append(owner.TaskbarOverlayStatusCode).Append('|').Append(owner.TaskbarOverlayStatusMessage ?? "").Append('|').Append(owner.TaskbarOverlayDiagnostic ?? "").Append('|');
+                sb.Append(owner.StoppedFamilyDeviceCount).Append('|').Append(owner.IsProbeToggleBusy).Append('|').Append(owner.IsFamilyOpBusy).Append('|');
+                sb.Append(owner.GenericReady).Append('|').Append(owner.GenericError ?? "").Append('|').Append(owner.GenericHealthSummary ?? "").Append('|').Append(VendorStepAsideHelper.BuildSignature(VendorStepAsideHelper.Collect(owner.GenericHealth))).Append('|');
+                sb.Append(owner.Current != null ? owner.Current.Percent.ToString() + ":" + owner.Current.Charging : "-").Append('|');
+                sb.Append(owner.Dpi != null ? owner.Dpi.ActiveStage.ToString() + ":" + (owner.Dpi.Stages != null ? owner.Dpi.Stages.Count : 0) : "-").Append('|');
+                sb.Append(owner.IsDpiRefreshing).Append('|').Append(owner.DpiError ?? "").Append('|');
+                if (owner.WirelessDevices != null) {
+                    foreach (var d in owner.WirelessDevices) {
+                        if (d == null) continue;
+                        sb.Append(d.Key).Append(':').Append(d.Percent.HasValue ? d.Percent.Value.ToString() : "-").Append(':').Append(d.Fresh).Append(':').Append(d.Charging);
+                        if (d.Dpi != null) sb.Append(':').Append(d.Dpi.Current.HasValue ? d.Dpi.Current.Value.ToString() : "-");
+                        sb.Append(';');
+                    }
                 }
             }
             if (pref.HiddenDeviceIds != null) {
@@ -2515,6 +2528,7 @@ namespace AtkBatteryTray {
             bool layoutResumed = false;
             try {
                 try {
+                    appearanceLivePreview = null;
                     while (pageHost.Controls.Count > 0) {
                         var old = pageHost.Controls[0];
                         pageHost.Controls.RemoveAt(0);

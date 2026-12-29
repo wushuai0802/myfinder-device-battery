@@ -7610,6 +7610,52 @@ static class ControlCenterTests {
         }
     }
 
+    // #4530 / #4532: the Appearance page must settle on one swatch layout for every window size
+    // (no bouncing between stacked/inline rows) and must not rebuild its swatch grid when only
+    // live battery telemetry changes, which is what made the palette cards flicker.
+    static void AppearanceLayoutAndRefreshStability() {
+        using (var f = new Fixture("nordic", "light"))
+        using (var form = new ControlCenterForm(f.Owner, ControlCenterPage.Appearance, delegate { }, delegate { })) {
+            form.Show();
+            Application.DoEvents();
+            var page = (Panel)Field(form, "pageHost");
+            foreach (int width in new[] { 1400, 1120, 1090, 1060, 1040, 1010, 980, 950, 900, 820, 680, 1040 }) {
+                ForceWindowSize(form, width, 760);
+                Application.DoEvents();
+                Application.DoEvents();
+                CheckSwatchLayout(page);
+            }
+            Control contentBefore = page.Controls[0];
+            var livePreview = Field(form, "appearanceLivePreview") as Control;
+            Check(livePreview != null && !livePreview.IsDisposed, "appearance exposes its live preview control");
+            int previewInvalidations = 0;
+            livePreview.Invalidated += delegate { previewInvalidations++; };
+            var oldDevices = f.Owner.WirelessDevices;
+            var oldCurrent = f.Owner.Current;
+            try {
+                f.Owner.WirelessDevices = new[] {
+                    new WirelessDevice { Id = "dev-headset", Name = "ROG Delta II", Kind = "headset", Transport = "2.4 GHz 接收器", Percent = 21, Fresh = false, Online = true, ConnectionState = "connected" },
+                    new WirelessDevice { Id = "dev-kb", Name = "VGN Neon75 Air", Kind = "keyboard", Transport = "2.4 GHz 接收器", Percent = 77, Fresh = true, Online = true, ConnectionState = "connected", Charging = true }
+                };
+                f.Owner.Current = new BatteryReading { Percent = 55, Charging = true, TimestampUtc = DateTime.UtcNow };
+                form.RefreshData();
+                Application.DoEvents();
+                Check(page.Controls.Count == 1 && ReferenceEquals(page.Controls[0], contentBefore),
+                    "live battery telemetry does not rebuild the static Appearance page");
+                Check(previewInvalidations > 0,
+                    "volatile telemetry invalidates the live preview without rebuilding Appearance");
+            } finally {
+                f.Owner.WirelessDevices = oldDevices;
+                f.Owner.Current = oldCurrent;
+            }
+            form.RefreshTheme();
+            Application.DoEvents();
+            Check(page.Controls.Count == 1 && !ReferenceEquals(page.Controls[0], contentBefore), "explicit theme refresh still rebuilds Appearance");
+            CheckSwatchLayout(page);
+            form.Close();
+        }
+    }
+
     [DllImport("user32.dll")]
     [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
     static extern uint GetGuiResources(IntPtr process, uint flags);
@@ -8501,6 +8547,7 @@ static class ControlCenterTests {
         Run("embedded theme images and swatch handles", SwatchImageAndHandles);
         Run("search, gallery and placement surfaces across six themes", SearchAndGallerySurfaces);
         Run("six swatches and tier gates", ThemePicker);
+        Run("#4530/#4532 Appearance swatch layout and refresh stability", AppearanceLayoutAndRefreshStability);
         Run("B1/B3/P1 artwork and fallback", UiV2AssetRendering);
         Run("large desktop test precondition helper", LargeDesktopPreconditionHelper);
         Run("Wave 3A watchdog backoff, breaker and recovery UI",WatchdogPolicyAndRecovery);
