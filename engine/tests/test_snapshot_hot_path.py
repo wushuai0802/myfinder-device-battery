@@ -69,6 +69,36 @@ class SecretRedactionTests(unittest.TestCase):
         redaction = server._secret_redaction(server._redaction_secrets(inventory))
         self.assertEqual(server.inventory_safe_name("Mouse SECRET-9", (), redaction), derived)
 
+    def test_explicit_none_redaction_is_final_and_does_not_rescan_inventory(self):
+        inventory = [{"serial_number": "SECRET-9"}]
+        calls = []
+        original = server._redaction_secrets
+
+        def spy(rows):
+            calls.append(rows)
+            return original(rows)
+
+        server._redaction_secrets = spy
+        try:
+            # None is the valid "no secrets" result of _secret_redaction(()), not
+            # a request to derive them again from the inventory on every status.
+            self.assertEqual(server.inventory_safe_name("Mouse SECRET-9", inventory, None), "Mouse SECRET-9")
+            self.assertEqual(calls, [])
+            self.assertEqual(server.inventory_safe_name("Mouse SECRET-9", inventory), "Mouse [redacted]")
+            self.assertEqual(len(calls), 1)
+        finally:
+            server._redaction_secrets = original
+
+    def test_empty_or_none_secrets_never_become_an_alternation_branch(self):
+        self.assertIsNone(server._secret_redaction(()))
+        self.assertIsNone(server._secret_redaction(("",)))
+        self.assertIsNone(server._secret_redaction(("", None)))
+        self.assertEqual(server._secret_redaction(("", "SECRET-9")).pattern, "SECRET\\-9")
+        # Without filtering, "" would match before every character of the name.
+        self.assertEqual(server._secret_redaction(("", "SECRET-9")).sub("[redacted]", "abc"), "abc")
+        self.assertEqual(server.inventory_safe_name("Prod act 1", [{"serial_number": "act"}]),
+                         "Prod [redacted] 1")
+
     def test_redaction_cache_is_bounded(self):
         info = server._secret_redaction.cache_info()
         self.assertEqual(info.maxsize, 256)
@@ -113,6 +143,15 @@ class UnadaptedRedactionTests(unittest.TestCase):
         self.assertEqual(result[0]["inferredKind"], "mouse")
         self.assertEqual(result[0]["collections"],
                          [{"usagePage": 1, "usage": 2}, {"usagePage": 1, "usage": 6}])
+
+    def test_row_without_path_or_physical_id_uses_collection_group_and_redacts_it(self):
+        info = {"vendor_id": 0x1234, "product_id": 0x9999, "product_string": "Widget collection:slot",
+                "usage_page": 1, "usage": 2}
+        result = server.unadapted_devices([info], {})
+        self.assertEqual(len(result), 1)
+        # physical_instance() falls back to "collection:" + path; it is never empty
+        # for a group key, and the group key itself is redacted from product strings.
+        self.assertEqual(result[0]["product"], "Widget [redacted]slot")
 
 
 class SnapshotDedupTests(unittest.TestCase):
