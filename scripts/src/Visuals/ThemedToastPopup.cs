@@ -723,30 +723,33 @@ namespace AtkBatteryTray {
                 float closeP = Clamp01(closeHoverT.Value);
                 float closePressP = pressedAction == 99 ? Clamp01(pressT.Value) : 0f;
                 GraphicsState closeState = null;
-                if (closePressP > 0.005f) {
-                    closeState = g.Save();
-                    float closeCx = closeHitRect.X + closeHitRect.Width / 2f;
-                    float closeCy = closeHitRect.Y + closeHitRect.Height / 2f;
-                    float closeScale = 1f - 0.018f * closePressP;
-                    g.TranslateTransform(closeCx, closeCy);
-                    g.ScaleTransform(closeScale, closeScale);
-                    g.TranslateTransform(-closeCx, -closeCy);
-                }
-                if (closeP > 0.001f) {
-                    Color wash = palette.Interaction(false);
-                    using (var closeBg = new SolidBrush(closeP >= 1f ? wash : SharedMotionDriver.LerpColor(Color.FromArgb(0, wash), wash, closeP))) {
-                        g.FillEllipse(closeBg, closeHitRect);
+                try {
+                    if (closePressP > 0.005f) {
+                        closeState = g.Save();
+                        float closeCx = closeHitRect.X + closeHitRect.Width / 2f;
+                        float closeCy = closeHitRect.Y + closeHitRect.Height / 2f;
+                        float closeScale = 1f - 0.018f * closePressP;
+                        g.TranslateTransform(closeCx, closeCy);
+                        g.ScaleTransform(closeScale, closeScale);
+                        g.TranslateTransform(-closeCx, -closeCy);
                     }
+                    if (closeP > 0.001f) {
+                        Color wash = palette.Interaction(false);
+                        using (var closeBg = new SolidBrush(closeP >= 1f ? wash : SharedMotionDriver.LerpColor(Color.FromArgb(0, wash), wash, closeP))) {
+                            g.FillEllipse(closeBg, closeHitRect);
+                        }
+                    }
+                    Color closeInk = closeP <= 0.001f ? palette.Muted : closeP >= 1f ? palette.Foreground : SharedMotionDriver.LerpColor(palette.Muted, palette.Foreground, closeP);
+                    using (var closePen = new Pen(closeInk, 1.4f * uiScale) { StartCap = LineCap.Round, EndCap = LineCap.Round }) {
+                        float cx = closeHitRect.X + closeHitRect.Width / 2f;
+                        float cy = closeHitRect.Y + closeHitRect.Height / 2f;
+                        float r = S(4);
+                        g.DrawLine(closePen, cx - r, cy - r, cx + r, cy + r);
+                        g.DrawLine(closePen, cx + r, cy - r, cx - r, cy + r);
+                    }
+                } finally {
+                    if (closeState != null) g.Restore(closeState);
                 }
-                Color closeInk = closeP <= 0.001f ? palette.Muted : closeP >= 1f ? palette.Foreground : SharedMotionDriver.LerpColor(palette.Muted, palette.Foreground, closeP);
-                using (var closePen = new Pen(closeInk, 1.4f * uiScale) { StartCap = LineCap.Round, EndCap = LineCap.Round }) {
-                    float cx = closeHitRect.X + closeHitRect.Width / 2f;
-                    float cy = closeHitRect.Y + closeHitRect.Height / 2f;
-                    float r = S(4);
-                    g.DrawLine(closePen, cx - r, cy - r, cx + r, cy + r);
-                    g.DrawLine(closePen, cx + r, cy - r, cx - r, cy + r);
-                }
-                if (closeState != null) g.Restore(closeState);
 
                 float bodyMaxH = Math.Max(S(18), dividerY - bodyY - S(8));
                 float bodyMaxW = Math.Max(S(120), ClientSize.Width - contentX - padX);
@@ -782,68 +785,71 @@ namespace AtkBatteryTray {
                     }
                     // Subtle press scale around the action button, matching the dialog buttons.
                     GraphicsState btnState = null;
-                    if (pressP > 0.005f) {
-                        btnState = g.Save();
-                        float btnCx = btn.Rect.X + btn.Rect.Width / 2f;
-                        float btnCy = btn.Rect.Y + btn.Rect.Height / 2f;
-                        float btnScale = 1f - 0.018f * pressP;
-                        g.TranslateTransform(btnCx, btnCy);
-                        g.ScaleTransform(btnScale, btnScale);
-                        g.TranslateTransform(-btnCx, -btnCy);
-                    }
-                    RectangleF face = btn.Rect;
-                    if (!VisualDesign.HighContrast && themeKey == ThemeTokens6.Retro && btn.Rect.Height >= S(12)) {
-                        float lip = Math.Max(1.5f, 1.5f * uiScale);
-                        face = new RectangleF(btn.Rect.X, btn.Rect.Y, btn.Rect.Width, btn.Rect.Height - lip);
-                        var lipRect = new RectangleF(btn.Rect.X, btn.Rect.Y + lip, btn.Rect.Width, face.Height);
-                        Color lipColor = btn.Primary
-                            ? ThemePalette.Blend(bg, Color.Black, dark ? 110 : 78)
-                            : (dark ? Color.FromArgb(16, 19, 22) : Color.FromArgb(168, 178, 177));
-                        CompactRenderer.Fill(g, lipRect, lipColor, btnRadius);
-                    }
-                    CompactRenderer.Fill(g, face, bg, btnRadius);
-                    if (!VisualDesign.HighContrast) {
-                        if ((themeKey == ThemeTokens6.Leica || themeKey == ThemeTokens6.Mica || themeKey == ThemeTokens6.Retro) && face.Width > btnRadius * 2f + 2f) {
-                            int hiAlpha = btn.Primary ? (dark ? 44 : 80) : (dark ? 28 : 185);
-                            using (var hiPen = new Pen(Color.FromArgb(hiAlpha, Color.White), 1f)) {
-                                g.DrawLine(hiPen, face.X + btnRadius, face.Y + 1f, face.Right - btnRadius, face.Y + 1f);
-                            }
+                    try {
+                        if (pressP > 0.005f) {
+                            btnState = g.Save();
+                            float btnCx = btn.Rect.X + btn.Rect.Width / 2f;
+                            float btnCy = btn.Rect.Y + btn.Rect.Height / 2f;
+                            float btnScale = 1f - 0.018f * pressP;
+                            g.TranslateTransform(btnCx, btnCy);
+                            g.ScaleTransform(btnScale, btnScale);
+                            g.TranslateTransform(-btnCx, -btnCy);
                         }
-                        if (themeKey == ThemeTokens6.Neumorphic) {
-                            var btnClip = g.Save();
-                            try {
-                                using (var p = VisualDesign.RoundRect(face.X, face.Y, face.Width, face.Height, btnRadius)) {
-                                    g.SetClip(p, CombineMode.Intersect);
-                                    Color hiEdge = btn.Primary ? Color.FromArgb(dark ? 48 : 85, Color.White) : Color.FromArgb(dark ? 40 : 195, Color.White);
-                                    Color shEdge = btn.Primary ? Color.FromArgb(dark ? 90 : 58, Color.Black) : Color.FromArgb(dark ? 92 : 60, dark ? Color.Black : Color.FromArgb(148, 162, 182));
-                                    using (var pHi = new Pen(hiEdge, 1f))
-                                    using (var pSh = new Pen(shEdge, 1f)) {
-                                        g.DrawLine(pHi, face.X + 1f, face.Y + 0.5f, face.Right - 2f, face.Y + 0.5f);
-                                        g.DrawLine(pHi, face.X + 0.5f, face.Y + 1f, face.X + 0.5f, face.Bottom - 2f);
-                                        g.DrawLine(pSh, face.X + 2f, face.Bottom - 0.5f, face.Right - 1f, face.Bottom - 0.5f);
-                                        g.DrawLine(pSh, face.Right - 0.5f, face.Y + 2f, face.Right - 0.5f, face.Bottom - 1f);
-                                    }
+                        RectangleF face = btn.Rect;
+                        if (!VisualDesign.HighContrast && themeKey == ThemeTokens6.Retro && btn.Rect.Height >= S(12)) {
+                            float lip = Math.Max(1.5f, 1.5f * uiScale);
+                            face = new RectangleF(btn.Rect.X, btn.Rect.Y, btn.Rect.Width, btn.Rect.Height - lip);
+                            var lipRect = new RectangleF(btn.Rect.X, btn.Rect.Y + lip, btn.Rect.Width, face.Height);
+                            Color lipColor = btn.Primary
+                                ? ThemePalette.Blend(bg, Color.Black, dark ? 110 : 78)
+                                : (dark ? Color.FromArgb(16, 19, 22) : Color.FromArgb(168, 178, 177));
+                            CompactRenderer.Fill(g, lipRect, lipColor, btnRadius);
+                        }
+                        CompactRenderer.Fill(g, face, bg, btnRadius);
+                        if (!VisualDesign.HighContrast) {
+                            if ((themeKey == ThemeTokens6.Leica || themeKey == ThemeTokens6.Mica || themeKey == ThemeTokens6.Retro) && face.Width > btnRadius * 2f + 2f) {
+                                int hiAlpha = btn.Primary ? (dark ? 44 : 80) : (dark ? 28 : 185);
+                                using (var hiPen = new Pen(Color.FromArgb(hiAlpha, Color.White), 1f)) {
+                                    g.DrawLine(hiPen, face.X + btnRadius, face.Y + 1f, face.Right - btnRadius, face.Y + 1f);
                                 }
-                            } finally {
-                                g.Restore(btnClip);
                             }
-                        } else if (!btn.Primary || themeKey == ThemeTokens6.Nothing || themeKey == ThemeTokens6.Leica || themeKey == ThemeTokens6.Retro) {
-                            Color edge = btn.Primary
-                                ? ThemePalette.Blend(bg, themeKey == ThemeTokens6.Nothing ? palette.Foreground : Color.Black, dark ? 56 : 48)
-                                : (themeKey == ThemeTokens6.Nothing ? ToastBorderColor(palette, accent) : palette.Border);
-                            using (var p = VisualDesign.RoundRect(face.X + 0.5f, face.Y + 0.5f, face.Width - 1f, face.Height - 1f, Math.Max(0f, btnRadius - 0.5f)))
-                            using (var pen = new Pen(edge, 1f)) {
+                            if (themeKey == ThemeTokens6.Neumorphic) {
+                                var btnClip = g.Save();
+                                try {
+                                    using (var p = VisualDesign.RoundRect(face.X, face.Y, face.Width, face.Height, btnRadius)) {
+                                        g.SetClip(p, CombineMode.Intersect);
+                                        Color hiEdge = btn.Primary ? Color.FromArgb(dark ? 48 : 85, Color.White) : Color.FromArgb(dark ? 40 : 195, Color.White);
+                                        Color shEdge = btn.Primary ? Color.FromArgb(dark ? 90 : 58, Color.Black) : Color.FromArgb(dark ? 92 : 60, dark ? Color.Black : Color.FromArgb(148, 162, 182));
+                                        using (var pHi = new Pen(hiEdge, 1f))
+                                        using (var pSh = new Pen(shEdge, 1f)) {
+                                            g.DrawLine(pHi, face.X + 1f, face.Y + 0.5f, face.Right - 2f, face.Y + 0.5f);
+                                            g.DrawLine(pHi, face.X + 0.5f, face.Y + 1f, face.X + 0.5f, face.Bottom - 2f);
+                                            g.DrawLine(pSh, face.X + 2f, face.Bottom - 0.5f, face.Right - 1f, face.Bottom - 0.5f);
+                                            g.DrawLine(pSh, face.Right - 0.5f, face.Y + 2f, face.Right - 0.5f, face.Bottom - 1f);
+                                        }
+                                    }
+                                } finally {
+                                    g.Restore(btnClip);
+                                }
+                            } else if (!btn.Primary || themeKey == ThemeTokens6.Nothing || themeKey == ThemeTokens6.Leica || themeKey == ThemeTokens6.Retro) {
+                                Color edge = btn.Primary
+                                    ? ThemePalette.Blend(bg, themeKey == ThemeTokens6.Nothing ? palette.Foreground : Color.Black, dark ? 56 : 48)
+                                    : (themeKey == ThemeTokens6.Nothing ? ToastBorderColor(palette, accent) : palette.Border);
+                                using (var p = VisualDesign.RoundRect(face.X + 0.5f, face.Y + 0.5f, face.Width - 1f, face.Height - 1f, Math.Max(0f, btnRadius - 0.5f)))
+                                using (var pen = new Pen(edge, 1f)) {
+                                    g.DrawPath(pen, p);
+                                }
+                            }
+                        } else if (!btn.Primary) {
+                            using (var p = VisualDesign.RoundRect(face.X, face.Y, face.Width, face.Height, btnRadius))
+                            using (var pen = new Pen(palette.Foreground, 1f)) {
                                 g.DrawPath(pen, p);
                             }
                         }
-                    } else if (!btn.Primary) {
-                        using (var p = VisualDesign.RoundRect(face.X, face.Y, face.Width, face.Height, btnRadius))
-                        using (var pen = new Pen(palette.Foreground, 1f)) {
-                            g.DrawPath(pen, p);
-                        }
+                        CompactRenderer.DrawLabel(g, btn.Label, face, 12f * uiScale, false, fg, StringAlignment.Center, StringTrimming.None);
+                    } finally {
+                        if (btnState != null) g.Restore(btnState);
                     }
-                    CompactRenderer.DrawLabel(g, btn.Label, face, 12f * uiScale, false, fg, StringAlignment.Center, StringTrimming.None);
-                    if (btnState != null) g.Restore(btnState);
                 }
             }
 
