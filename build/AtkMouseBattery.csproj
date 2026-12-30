@@ -17,6 +17,7 @@
     <Reference Include="System.Drawing" />
     <Reference Include="Accessibility" />
     <Reference Include="System.Runtime.Serialization" />
+    <Reference Include="System.Security" />
     <Reference Include="System.IO.Compression" />
     <Reference Include="System.IO.Compression.FileSystem" />
   </ItemGroup>
