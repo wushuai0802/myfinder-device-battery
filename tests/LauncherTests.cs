@@ -79,6 +79,102 @@ static class LauncherTests {
         Check(LauncherPolicy.BuildForwardArguments(new[] { "--show", "--takeover" }) == "--show --takeover", "does not duplicate --show --takeover");
         Check(LauncherPolicy.BuildForwardArguments(new[] { "--exit" }) == "--exit", "offline --exit subcommand forwarded verbatim");
         Check(LauncherPolicy.BuildForwardArguments(new[] { "--preview", @"D:\a b\out" }) == "--preview \"D:\\a b\\out\"", "offline --preview preserves quoting without adding --show");
+        Check(LauncherPolicy.BuildForwardArguments(new[] { "--silent" }) == "", "--silent strips flag and launches quietly without --show --takeover");
+        Check(LauncherPolicy.BuildForwardArguments(new[] { "--quiet" }) == "", "--quiet strips flag and launches quietly without --show --takeover");
+    }
+
+    static void TestSlotPointerAndRecovery(string root) {
+        string tempDir = Path.Combine(root, "slot-temp");
+        string dataDir = Path.Combine(root, "slot-data");
+        string localAppData = Path.Combine(root, "slot-localappdata");
+        string installRoot = Path.Combine(root, "slot-install");
+        Directory.CreateDirectory(tempDir);
+        Directory.CreateDirectory(dataDir);
+        Directory.CreateDirectory(localAppData);
+        Directory.CreateDirectory(installRoot);
+
+        Check(LauncherPolicy.IsValidSlotName("app-2.5.0"), "accepts stable slot name");
+        Check(LauncherPolicy.IsValidSlotName("app-2.5.0-beta.3"), "accepts beta slot name");
+        Check(!LauncherPolicy.IsValidSlotName("app-..\\evil"), "rejects traversal slot name");
+        Check(!LauncherPolicy.IsValidSlotName("app-2.5"), "rejects incomplete semver slot name");
+        Check(!LauncherPolicy.IsValidSlotName("other-2.5.0"), "rejects non-app prefix slot name");
+
+        CreateCompleteRoot(Path.Combine(installRoot, "app-2.4.4"));
+        CreateCompleteRoot(Path.Combine(installRoot, "app-2.5.0"));
+        File.WriteAllText(Path.Combine(installRoot, "current.json"),
+            "{\"schema\":1,\"appId\":\"myfinder-device-battery\",\"activeVersion\":\"2.5.0\",\"activeSlot\":\"app-2.5.0\",\"previousVersion\":\"2.4.4\",\"previousSlot\":\"app-2.4.4\"}",
+            new UTF8Encoding(false));
+
+        // 1) Normal slot routing
+        var d1 = LauncherPolicy.Decide(Path.Combine(installRoot, "MyFinder Device Battery.exe"), new[] { "--silent" }, tempDir, dataDir, localAppData);
+        Check(d1.Kind == LauncherDecisionKind.LaunchLocal && d1.TargetExecutable.Equals(Path.Combine(installRoot, "app-2.5.0", "outputs", "AtkMouseBattery.exe"), StringComparison.OrdinalIgnoreCase), "current.json routes launcher to activeSlot executable");
+        Check(d1.ForwardArguments == "", "--silent forwards empty quiet args to slot executable");
+
+        // 2) Active slot missing/corrupt falls back to previousSlot
+        File.Delete(Path.Combine(installRoot, "app-2.5.0", "engine", "server.py"));
+        var d2 = LauncherPolicy.Decide(Path.Combine(installRoot, "MyFinder Device Battery.exe"), new string[0], tempDir, dataDir, localAppData);
+        Check(d2.Kind == LauncherDecisionKind.LaunchLocal && d2.TargetExecutable.Equals(Path.Combine(installRoot, "app-2.4.4", "outputs", "AtkMouseBattery.exe"), StringComparison.OrdinalIgnoreCase), "broken activeSlot falls back to previousSlot");
+        Check(d2.ForwardArguments == "--show --takeover", "double click still forwards --show --takeover in slot mode");
+
+        // 3) Switching journal + incomplete target prefers journal previousSlot
+        CreateCompleteRoot(Path.Combine(installRoot, "app-2.5.1"));
+        File.Delete(Path.Combine(installRoot, "app-2.5.1", "engine", "server.py"));
+        File.WriteAllText(Path.Combine(installRoot, "current.json"),
+            "{\"schema\":1,\"appId\":\"myfinder-device-battery\",\"activeVersion\":\"2.5.1\",\"activeSlot\":\"app-2.5.1\",\"previousVersion\":\"2.4.4\",\"previousSlot\":\"app-2.4.4\"}",
+            new UTF8Encoding(false));
+        File.WriteAllText(Path.Combine(installRoot, "slot-journal.json"),
+            "{\"schema\":1,\"appId\":\"myfinder-device-battery\",\"state\":\"switching\",\"targetSlot\":\"app-2.5.1\",\"previousSlot\":\"app-2.4.4\"}",
+            new UTF8Encoding(false));
+        var d3 = LauncherPolicy.Decide(Path.Combine(installRoot, "MyFinder Device Battery.exe"), new string[0], tempDir, dataDir, localAppData);
+        Check(d3.Kind == LauncherDecisionKind.LaunchLocal && d3.TargetExecutable.Equals(Path.Combine(installRoot, "app-2.4.4", "outputs", "AtkMouseBattery.exe"), StringComparison.OrdinalIgnoreCase), "switching journal with half-written targetSlot falls back to previousSlot");
+
+        // 4) FindInstalledCopy discovers parallel-slot installation from receipt
+        File.WriteAllText(Path.Combine(dataDir, "install.json"),
+            "{\"AppId\":\"myfinder-device-battery\",\"Schema\":2,\"InstallDirectory\":\"" + installRoot.Replace("\\", "\\\\") + "\"}",
+            new UTF8Encoding(false));
+        string found = LauncherPolicy.FindInstalledCopy(dataDir, localAppData, tempDir);
+        Check(found != null && found.Equals(Path.Combine(installRoot, "app-2.4.4", "outputs", "AtkMouseBattery.exe"), StringComparison.OrdinalIgnoreCase), "FindInstalledCopy resolves healthy slot executable from receipt");
+
+        // 5) Malicious pointer with traversal slot rejected; falls back to safe scanned slot
+        File.WriteAllText(Path.Combine(installRoot, "current.json"),
+            "{\"schema\":1,\"appId\":\"myfinder-device-battery\",\"activeVersion\":\"9.9.9\",\"activeSlot\":\"../evil\",\"previousSlot\":\"\"}",
+            new UTF8Encoding(false));
+        var d4 = LauncherPolicy.Decide(Path.Combine(installRoot, "MyFinder Device Battery.exe"), new string[0], tempDir, dataDir, localAppData);
+        Check(d4.Kind == LauncherDecisionKind.LaunchLocal && d4.TargetExecutable.Equals(Path.Combine(installRoot, "app-2.4.4", "outputs", "AtkMouseBattery.exe"), StringComparison.OrdinalIgnoreCase), "traversal activeSlot rejected and falls back to healthy scanned slot");
+
+        // 6) Compiled launcher end-to-end slot handoff with --silent
+        string compiler = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Windows), @"Microsoft.NET\Framework64\v4.0.30319\csc.exe");
+        string slotExeRoot = Path.Combine(root, "slot-e2e");
+        string slotDir = Path.Combine(slotExeRoot, "app-2.5.0");
+        Directory.CreateDirectory(Path.Combine(slotDir, "outputs"));
+        Directory.CreateDirectory(Path.Combine(slotDir, "engine", "runtime"));
+        File.WriteAllText(Path.Combine(slotDir, "engine", "server.py"), "# stub");
+        File.WriteAllText(Path.Combine(slotDir, "engine", "runtime", "python.exe"), "stub");
+        string markerPath = Path.Combine(slotExeRoot, "slot-handoff-args.txt");
+        string stubCs = Path.Combine(slotExeRoot, "stub-slot.cs");
+        File.WriteAllText(stubCs,
+            "using System; using System.IO;\n" +
+            "static class StubSlot { static void Main(string[] args) { File.WriteAllText(@\"" + markerPath.Replace("\"", "\"\"") + "\", \"CALLED:\" + string.Join(\" \", args)); } }\n",
+            new UTF8Encoding(false));
+        RunCsc(compiler, "/nologo /target:winexe /platform:x64 \"/out:" + Path.Combine(slotDir, "outputs", "AtkMouseBattery.exe") + "\" \"" + stubCs + "\"");
+        File.WriteAllText(Path.Combine(slotExeRoot, "current.json"),
+            "{\"schema\":1,\"appId\":\"myfinder-device-battery\",\"activeVersion\":\"2.5.0\",\"activeSlot\":\"app-2.5.0\",\"previousSlot\":\"\"}",
+            new UTF8Encoding(false));
+        string launcherExe = Path.Combine(slotExeRoot, "MyFinder Device Battery.exe");
+        string launcherSrc = Path.Combine(Environment.CurrentDirectory, "scripts", "launcher", "MyFinderLauncher.cs");
+        if (File.Exists(launcherSrc)) {
+            string iconPath = Path.Combine(Environment.CurrentDirectory, "assets", "app-icon.ico");
+            string manifestPath = Path.Combine(Environment.CurrentDirectory, "scripts", "app.manifest");
+            RunCsc(compiler,
+                "/nologo /target:winexe /platform:x64 /optimize+ \"/win32icon:" + iconPath + "\" \"/win32manifest:" + manifestPath +
+                "\" /reference:System.Windows.Forms.dll /reference:System.Drawing.dll \"/out:" + launcherExe + "\" \"" + launcherSrc + "\"");
+            using (var proc = Process.Start(new ProcessStartInfo(launcherExe, "--silent") { WorkingDirectory = slotExeRoot, UseShellExecute = false })) {
+                Check(proc != null && proc.WaitForExit(10000) && proc.ExitCode == 0, "compiled slot launcher exits immediately with code 0");
+            }
+            var wait = Stopwatch.StartNew();
+            while (!File.Exists(markerPath) && wait.ElapsedMilliseconds < 5000) System.Threading.Thread.Sleep(25);
+            Check(File.Exists(markerPath) && File.ReadAllText(markerPath) == "CALLED:", "compiled slot launcher invoked app-2.5.0 quietly with no --show --takeover");
+        }
     }
 
     static void TestDecisions(string root) {
@@ -219,6 +315,7 @@ static class LauncherTests {
             TestTransientDetection(root);
             TestForwardArguments();
             TestDecisions(root);
+            TestSlotPointerAndRecovery(root);
             TestCompiledWinExeHandoff(outputDir, repoRoot);
             Console.WriteLine("PASS " + passed + " launcher checks; WinExe handoff & zero-MOTW-strip verified");
             return 0;

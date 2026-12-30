@@ -31,6 +31,9 @@ namespace MyFinderLauncher {
         internal const string DefaultInstalledRelative = @"Programs\MyFinderDeviceBattery\outputs\AtkMouseBattery.exe";
         internal const string DataFolderName = "MyFinderDeviceBattery";
         internal const string InstallReceiptName = "install.json";
+        internal const string CurrentPointerName = "current.json";
+        internal const string SlotJournalName = "slot-journal.json";
+        internal const string AppIdValue = "myfinder-device-battery";
 
         // 与 scripts/Diagnostics.cs 中 TransientLocation 规则完全一致，严禁删除 MOTW (Zone.Identifier)。
         static readonly string[] TransientMarkers = {
@@ -48,6 +51,132 @@ namespace MyFinderLauncher {
         static readonly Regex InstallDirectoryJsonRegex = new Regex(
             "\"InstallDirectory\"\\s*:\\s*\"((?:[^\"\\\\]|\\\\.)+)\"",
             RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+
+        static readonly Regex SlotNameRegex = new Regex(
+            @"\Aapp-(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(?:-beta\.(0|[1-9][0-9]*))?\z",
+            RegexOptions.CultureInvariant);
+
+        internal static bool IsValidSlotName(string slotName) {
+            return !String.IsNullOrEmpty(slotName) && SlotNameRegex.IsMatch(slotName);
+        }
+
+        internal static string TryReadJsonStringField(string raw, string fieldName) {
+            if (String.IsNullOrEmpty(raw) || String.IsNullOrEmpty(fieldName)) return null;
+            string pattern = "\"" + Regex.Escape(fieldName) + "\"\\s*:\\s*\"((?:[^\"\\\\]|\\\\.)*)\"";
+            var match = Regex.Match(raw, pattern, RegexOptions.CultureInvariant);
+            if (!match.Success) return null;
+            return UnescapeJsonString(match.Groups[1].Value);
+        }
+
+        static string TryReadSmallJsonFile(string path) {
+            if (String.IsNullOrWhiteSpace(path) || !File.Exists(path) || HasReparsePoint(path)) return null;
+            try {
+                var info = new FileInfo(path);
+                if (info.Length <= 0 || info.Length > 65536) return null;
+                return File.ReadAllText(path, Encoding.UTF8);
+            } catch (Exception ex) {
+                Debug.WriteLine("LauncherPolicy.TryReadSmallJsonFile: " + ex.GetType().Name);
+                return null;
+            }
+        }
+
+        static int CompareSlotVersionDesc(string a, string b) {
+            Match ma = SlotNameRegex.Match(a ?? "");
+            Match mb = SlotNameRegex.Match(b ?? "");
+            if (!ma.Success || !mb.Success) return String.CompareOrdinal(b ?? "", a ?? "");
+            int majA = Int32.Parse(ma.Groups[1].Value, System.Globalization.CultureInfo.InvariantCulture);
+            int majB = Int32.Parse(mb.Groups[1].Value, System.Globalization.CultureInfo.InvariantCulture);
+            int cmp = majB.CompareTo(majA);
+            if (cmp != 0) return cmp;
+            int minA = Int32.Parse(ma.Groups[2].Value, System.Globalization.CultureInfo.InvariantCulture);
+            int minB = Int32.Parse(mb.Groups[2].Value, System.Globalization.CultureInfo.InvariantCulture);
+            cmp = minB.CompareTo(minA);
+            if (cmp != 0) return cmp;
+            int patA = Int32.Parse(ma.Groups[3].Value, System.Globalization.CultureInfo.InvariantCulture);
+            int patB = Int32.Parse(mb.Groups[3].Value, System.Globalization.CultureInfo.InvariantCulture);
+            cmp = patB.CompareTo(patA);
+            if (cmp != 0) return cmp;
+            bool betaA = ma.Groups[4].Success;
+            bool betaB = mb.Groups[4].Success;
+            if (!betaA && !betaB) return 0;
+            if (!betaA) return -1;
+            if (!betaB) return 1;
+            int bA = Int32.Parse(ma.Groups[4].Value, System.Globalization.CultureInfo.InvariantCulture);
+            int bB = Int32.Parse(mb.Groups[4].Value, System.Globalization.CultureInfo.InvariantCulture);
+            return bB.CompareTo(bA);
+        }
+
+        static void AddSlotCandidate(List<string> ordered, HashSet<string> seen, string slotName) {
+            if (!IsValidSlotName(slotName)) return;
+            if (seen.Add(slotName)) ordered.Add(slotName);
+        }
+
+        static bool IsSlotComplete(string rootDirectory, string slotName) {
+            if (!IsValidSlotName(slotName)) return false;
+            string slotDir = Path.Combine(rootDirectory, slotName);
+            if (!Directory.Exists(slotDir) || HasReparsePoint(slotDir)) return false;
+            return FindMissingPayloadItems(slotDir).Length == 0;
+        }
+
+        internal static string TryResolveSlotExecutable(string rootDirectory) {
+            if (String.IsNullOrWhiteSpace(rootDirectory) || !Directory.Exists(rootDirectory)) return null;
+            string pointerPath = Path.Combine(rootDirectory, CurrentPointerName);
+            if (!File.Exists(pointerPath) || HasReparsePoint(pointerPath)) return null;
+
+            string pointerRaw = TryReadSmallJsonFile(pointerPath);
+            string appId = TryReadJsonStringField(pointerRaw, "appId");
+            bool pointerValid = !String.IsNullOrEmpty(pointerRaw) && String.Equals(appId, AppIdValue, StringComparison.Ordinal);
+            string activeSlot = pointerValid ? TryReadJsonStringField(pointerRaw, "activeSlot") : null;
+            string pointerPrev = pointerValid ? TryReadJsonStringField(pointerRaw, "previousSlot") : null;
+
+            string journalRaw = TryReadSmallJsonFile(Path.Combine(rootDirectory, SlotJournalName));
+            string journalState = TryReadJsonStringField(journalRaw, "state");
+            string journalTarget = TryReadJsonStringField(journalRaw, "targetSlot");
+            string journalPrev = TryReadJsonStringField(journalRaw, "previousSlot");
+
+            var ordered = new List<string>();
+            var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+            bool preferJournalPrev = String.Equals(journalState, "switching", StringComparison.Ordinal)
+                && IsValidSlotName(journalTarget)
+                && String.Equals(activeSlot, journalTarget, StringComparison.Ordinal)
+                && !IsSlotComplete(rootDirectory, journalTarget);
+
+            if (preferJournalPrev) {
+                AddSlotCandidate(ordered, seen, journalPrev);
+                AddSlotCandidate(ordered, seen, pointerPrev);
+                AddSlotCandidate(ordered, seen, activeSlot);
+            } else {
+                AddSlotCandidate(ordered, seen, activeSlot);
+                AddSlotCandidate(ordered, seen, pointerPrev);
+                AddSlotCandidate(ordered, seen, journalPrev);
+            }
+
+            try {
+                var discovered = new List<string>();
+                foreach (string dir in Directory.GetDirectories(rootDirectory, "app-*")) {
+                    string name = Path.GetFileName(dir);
+                    if (IsValidSlotName(name) && !HasReparsePoint(dir)) discovered.Add(name);
+                }
+                discovered.Sort(CompareSlotVersionDesc);
+                for (int i = 0; i < discovered.Count; i++) {
+                    AddSlotCandidate(ordered, seen, discovered[i]);
+                }
+            } catch (Exception ex) {
+                Debug.WriteLine("LauncherPolicy.TryResolveSlotExecutable(scan): " + ex.GetType().Name);
+            }
+
+            for (int i = 0; i < ordered.Count; i++) {
+                if (IsSlotComplete(rootDirectory, ordered[i])) {
+                    return Path.GetFullPath(Path.Combine(rootDirectory, ordered[i], AppExecutableRelative));
+                }
+            }
+
+            if (FindMissingPayloadItems(rootDirectory).Length == 0) {
+                return Path.GetFullPath(Path.Combine(rootDirectory, AppExecutableRelative));
+            }
+            return null;
+        }
 
         static readonly string[] OfflineSubcommands = {
             "--audio-broker",
@@ -181,6 +310,10 @@ namespace MyFinderLauncher {
             for (int i = 0; i < candidates.Count; i++) {
                 string root = candidates[i];
                 if (String.IsNullOrWhiteSpace(root)) continue;
+                string slotExe = TryResolveSlotExecutable(root);
+                if (!String.IsNullOrEmpty(slotExe) && !IsTransientPath(slotExe, tempDirectory)) {
+                    return Path.GetFullPath(slotExe);
+                }
                 string exe = Path.Combine(root, AppExecutableRelative);
                 if (IsTransientPath(exe, tempDirectory)) continue;
                 if (FindMissingPayloadItems(root).Length == 0) {
@@ -227,17 +360,22 @@ namespace MyFinderLauncher {
             var list = new List<string>();
             bool hasShow = false;
             bool hasTakeover = false;
+            bool silent = false;
             bool offline = IsOfflineSubcommand(incomingArgs);
             if (incomingArgs != null) {
                 for (int i = 0; i < incomingArgs.Length; i++) {
                     string arg = incomingArgs[i];
                     if (String.IsNullOrEmpty(arg)) continue;
+                    if (String.Equals(arg, "--silent", StringComparison.Ordinal) || String.Equals(arg, "--quiet", StringComparison.Ordinal)) {
+                        silent = true;
+                        continue;
+                    }
                     if (String.Equals(arg, "--show", StringComparison.Ordinal) || String.Equals(arg, "--show-updated", StringComparison.Ordinal)) hasShow = true;
                     if (String.Equals(arg, "--takeover", StringComparison.Ordinal)) hasTakeover = true;
                     list.Add(arg);
                 }
             }
-            if (!offline) {
+            if (!offline && !silent) {
                 if (!hasShow) list.Add("--show");
                 if (!hasTakeover) list.Add("--takeover");
             }
@@ -264,6 +402,22 @@ namespace MyFinderLauncher {
                 return new LauncherDecision {
                     Kind = LauncherDecisionKind.BlockedTransient,
                     ForwardArguments = forwardArgs
+                };
+            }
+
+            if (!String.IsNullOrWhiteSpace(rootDirectory) && File.Exists(Path.Combine(rootDirectory, CurrentPointerName))) {
+                string slotExe = TryResolveSlotExecutable(rootDirectory);
+                if (!String.IsNullOrEmpty(slotExe)) {
+                    return new LauncherDecision {
+                        Kind = LauncherDecisionKind.LaunchLocal,
+                        TargetExecutable = slotExe,
+                        WorkingDirectory = Path.GetDirectoryName(slotExe),
+                        ForwardArguments = forwardArgs
+                    };
+                }
+                return new LauncherDecision {
+                    Kind = LauncherDecisionKind.IncompletePayload,
+                    MissingSummary = CurrentPointerName + " / " + AppExecutableRelative
                 };
             }
 

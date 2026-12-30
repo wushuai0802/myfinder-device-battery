@@ -5,12 +5,16 @@ function Test-DeviceBatteryUpdateInstallation([string]$Executable,[string]$DataD
     try {
         $exe=[IO.Path]::GetFullPath($Executable)
         if([IO.Path]::GetFileName($exe) -cne 'AtkMouseBattery.exe' -or -not (Test-Path -LiteralPath $exe -PathType Leaf)){return $false}
-        $outputs=Split-Path -Parent $exe
-        if((Split-Path -Leaf $outputs) -ine 'outputs'){return $false}
-        $root=Split-Path -Parent $outputs
+        $layout=Resolve-DeviceBatteryInstallLayout $exe
+        if($null -eq $layout){return $false}
+        $root=$layout.InstallRoot
         $receipt=Read-DeviceBatteryReceipt $DataDirectory
         if(-not $receipt -or [IO.Path]::GetFullPath($receipt.InstallDirectory).TrimEnd([char]92) -ine $root.TrimEnd([char]92)){return $false}
         if(-not (Test-Path -LiteralPath (Join-Path $root '.myfinder-device-battery-install.json') -PathType Leaf)){return $false}
+        if($layout.Layout -ceq 'slots'){
+            $ptr=Read-DeviceBatteryCurrentPointer $root
+            if($null -eq $ptr){return $false}
+        }
         $null=Assert-DeviceBatteryInstallDirectory $root $root $DataDirectory
         return $true
     }catch{return $false}
@@ -77,9 +81,12 @@ function Confirm-DeviceBatteryUpdatePackage([string]$Executable,[string]$WorkDir
     return $package
 }
 
-function Invoke-DeviceBatteryUpdateInstaller([string]$Package,[string]$InstallDirectory,[string]$DataDirectory) {
+function Invoke-DeviceBatteryUpdateInstaller([string]$Package,[string]$InstallDirectory,[string]$DataDirectory,[switch]$UseSlots,[switch]$DeferSlotCommit) {
     # Only this verified package's normal entry point may mutate the installation.
-    & (Join-Path $Package 'scripts\Install-Startup.ps1') -InstallDirectory $InstallDirectory -DataDirectory $DataDirectory -PreserveStartup
+    $argsMap=@{InstallDirectory=$InstallDirectory;DataDirectory=$DataDirectory;PreserveStartup=$true}
+    if($UseSlots){$argsMap.UseSlots=$true}
+    if($DeferSlotCommit){$argsMap.DeferSlotCommit=$true}
+    & (Join-Path $Package 'scripts\Install-Startup.ps1') @argsMap
 }
 
 function Test-DeviceBatteryHealthSignal([string]$HealthPath,[string]$Executable,[string]$ExpectedVersion,[int]$ProcessId,[string]$ExpectedBootToken='',[Nullable[DateTime]]$ExpectedStartUtc=$null) {
@@ -356,49 +363,6 @@ function Start-DeviceBatteryUpdatedApp([string]$Executable,[int]$ObserveMillisec
     } finally { if($proc){ $proc.Dispose() } }
 }
 
-function Move-DeviceBatteryFileAtomic([string]$SourcePath,[string]$DestinationPath) {
-    if(-not ('DeviceBatteryUpdate.AtomicFile' -as [type])) {
-        Add-Type -TypeDefinition @'
-using System;
-using System.IO;
-using System.Runtime.InteropServices;
-namespace DeviceBatteryUpdate {
-    public static class AtomicFile {
-        const uint MoveFileReplaceExisting = 0x1u;
-        [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
-        [DllImport("kernel32.dll", SetLastError = true, CharSet = CharSet.Unicode, ExactSpelling = true)]
-        static extern bool MoveFileExW(string existingFileName, string newFileName, uint flags);
-        public static void Replace(string sourcePath, string destinationPath) {
-            if (String.IsNullOrEmpty(sourcePath)) throw new ArgumentNullException("sourcePath");
-            if (String.IsNullOrEmpty(destinationPath)) throw new ArgumentNullException("destinationPath");
-            string fullSource = Path.GetFullPath(sourcePath);
-            string fullDestination = Path.GetFullPath(destinationPath);
-            if (MoveFileExW(fullSource, fullDestination, MoveFileReplaceExisting)) return;
-            int error = Marshal.GetLastWin32Error();
-            if (error == 5) throw new UnauthorizedAccessException("Access to the path is denied.");
-            if (error == 2) throw new FileNotFoundException("Could not find file.", fullSource);
-            if (error == 3) throw new DirectoryNotFoundException("Could not find part of the path.");
-            if (error == 123 || error == 161) throw new ArgumentException("Invalid file path.");
-            throw new IOException("Atomic file replace failed (Win32 error " + error + ").", unchecked((int)(0x80070000u | (uint)error)));
-        }
-    }
-}
-'@
-    }
-    [DeviceBatteryUpdate.AtomicFile]::Replace($SourcePath,$DestinationPath)
-}
-
-function Write-DeviceBatteryTextAtomic([string]$Path,[string]$Content) {
-    $full=[IO.Path]::GetFullPath($Path)
-    $parent=Split-Path -Parent $full
-    if(-not [string]::IsNullOrEmpty($parent)){New-Item -ItemType Directory -Path $parent -Force|Out-Null}
-    $temporary=$full+'.'+[Guid]::NewGuid().ToString('N').Substring(0,8)+'.tmp'
-    try {
-        [IO.File]::WriteAllText($temporary,$Content,(New-Object Text.UTF8Encoding($false)))
-        Move-DeviceBatteryFileAtomic $temporary $full
-    }finally{if(Test-Path -LiteralPath $temporary){Remove-Item -LiteralPath $temporary -Force -ErrorAction SilentlyContinue}}
-}
-
 function Write-DeviceBatteryUpdateLogLine([string]$DataDirectory,[string]$Kind,[string]$Version,[string]$Detail) {
     $utf8=New-Object Text.UTF8Encoding($false)
     $log=Join-Path $DataDirectory 'update.log'
@@ -447,17 +411,70 @@ function Remove-DeviceBatteryUpdateWork([string]$WorkDirectory) {
     if((Test-Path -LiteralPath $versionDirectory) -and @(Get-ChildItem -LiteralPath $versionDirectory -Force).Count -eq 0){Remove-Item -LiteralPath $versionDirectory -Force}
 }
 
+function Remove-DeviceBatteryOldFlatFilesAfterSlotMigration([string]$InstallRoot,$OldReceipt) {
+    $removed=0;$warnings=New-Object 'System.Collections.Generic.List[string]'
+    if([string]::IsNullOrWhiteSpace($InstallRoot) -or $null -eq $OldReceipt){return [pscustomobject]@{RemovedCount=0;Warnings=@()}}
+    $rootFull=[IO.Path]::GetFullPath($InstallRoot).TrimEnd([char]92)
+    $launcherName=Get-DeviceBatteryLauncherName
+    $protected=@($launcherName,'current.json','slot-journal.json','.myfinder-device-battery-install.json','unins000.exe','unins000.dat')
+    $entries=if($OldReceipt.Schema -eq 2){@($OldReceipt.Files)}else{
+        try{$m=Read-DeviceBatteryPackageManifest $rootFull;@($m.files)}catch{@()}
+    }
+    $touchedDirs=New-Object 'System.Collections.Generic.HashSet[string]' ([StringComparer]::OrdinalIgnoreCase)
+    foreach($entry in $entries){
+        try {
+            $rel=([string]$entry.path).Replace('\','/')
+            if($rel -in $protected -or $rel.StartsWith('app-',[StringComparison]::OrdinalIgnoreCase)){continue}
+            $path=Resolve-DeviceBatteryPayloadPath $rootFull $rel
+            if(-not (Test-Path -LiteralPath $path -PathType Leaf)){continue}
+            $item=Get-Item -LiteralPath $path -Force
+            if(($item.Attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0){continue}
+            if($entry.sha256 -and ((Get-DeviceBatteryFileHash $path) -ine [string]$entry.sha256)){continue}
+            Remove-Item -LiteralPath $path -Force -ErrorAction Stop
+            $removed++
+            $dir=Split-Path -Parent $path
+            while(-not [string]::IsNullOrWhiteSpace($dir) -and $dir.Length -gt $rootFull.Length){
+                $null=$touchedDirs.Add($dir)
+                $dir=Split-Path -Parent $dir
+            }
+        } catch {
+            $warnings.Add($entry.path+': '+$_.Exception.Message)
+        }
+    }
+    foreach($dir in (@($touchedDirs) | Sort-Object { $_.Length } -Descending)){
+        try {
+            if((Test-Path -LiteralPath $dir -PathType Container) -and (((Get-Item -LiteralPath $dir -Force).Attributes -band [IO.FileAttributes]::ReparsePoint) -eq 0)){
+                if(@(Get-ChildItem -LiteralPath $dir -Force).Count -eq 0){Remove-Item -LiteralPath $dir -Force -ErrorAction Stop}
+            }
+        } catch {}
+    }
+    return [pscustomobject]@{RemovedCount=$removed;Warnings=$warnings.ToArray()}
+}
+
 function Invoke-DeviceBatteryUpdate {
-    param([string]$Executable,[string]$DataDirectory,[string]$Version,[string]$WorkDirectory,[int]$ParentId,[string]$ParentStartUtc,[string]$TargetInstallDirectory='',[switch]$PortableInstall,[int]$HealthTimeoutMilliseconds=25000)
+    param([string]$Executable,[string]$DataDirectory,[string]$Version,[string]$WorkDirectory,[int]$ParentId,[string]$ParentStartUtc,[string]$TargetInstallDirectory='',[switch]$PortableInstall,[switch]$UseSlots,[int]$HealthTimeoutMilliseconds=25000)
     $work=Assert-DeviceBatteryUpdateWork $DataDirectory $WorkDirectory $Version
-    $installDirectory=(Split-Path -Parent (Split-Path -Parent ([IO.Path]::GetFullPath($Executable)))).TrimEnd([char]92)
+    $layout=Resolve-DeviceBatteryInstallLayout $Executable
+    $installDirectory=if($null -ne $layout){$layout.InstallRoot}else{(Split-Path -Parent (Split-Path -Parent ([IO.Path]::GetFullPath($Executable)))).TrimEnd([char]92)}
+    $previousLayout=if($null -ne $layout){$layout.Layout}else{'flat'}
+    $previousSlot=if($null -ne $layout){$layout.SlotName}else{''}
     $targetDirectory=$installDirectory
     $migrating=$false
     $stopped=$false
     $installerApplied=$false
+    $effectiveSlots=$false
+    $oldReceipt=$null
     $oldReceiptPath=Join-Path $DataDirectory 'install.json'
+    $oldMarkerPath=Join-Path $installDirectory '.myfinder-device-battery-install.json'
+    $oldCurrentPath=Join-Path $installDirectory 'current.json'
     $oldReceiptRaw=$null
+    $oldMarkerRaw=$null
+    $oldCurrentRaw=$null
+    $previousVersion=''
+    $newSlotName='app-'+$Version
     $stableSnapshot=$null
+    $retainWork=$false
+    $oldShortcuts=@()
     try {
         if($PortableInstall) {
             if([string]::IsNullOrWhiteSpace($TargetInstallDirectory)){throw 'Portable update installation requires an explicit target installation directory.'}
@@ -484,10 +501,23 @@ function Invoke-DeviceBatteryUpdate {
             $stopped=$true
             if(-not (Test-DeviceBatteryUpdateInstallation $Executable $DataDirectory)){throw 'The stable installation changed while waiting.'}
             $oldReceipt=Read-DeviceBatteryReceipt $DataDirectory
+            $previousVersion=if($oldReceipt){[string]$oldReceipt.Version}else{''}
             if(Test-Path -LiteralPath $oldReceiptPath -PathType Leaf){
                 $oldReceiptItem=Get-Item -LiteralPath $oldReceiptPath -Force
                 if(($oldReceiptItem.Attributes -band [IO.FileAttributes]::ReparsePoint) -eq 0 -and $oldReceiptItem.Length -le 2097152){
                     $oldReceiptRaw=[IO.File]::ReadAllText($oldReceiptPath,(New-Object Text.UTF8Encoding($false)))
+                }
+            }
+            if(Test-Path -LiteralPath $oldMarkerPath -PathType Leaf){
+                $oldMarkerItem=Get-Item -LiteralPath $oldMarkerPath -Force
+                if(($oldMarkerItem.Attributes -band [IO.FileAttributes]::ReparsePoint) -eq 0 -and $oldMarkerItem.Length -le 2097152){
+                    $oldMarkerRaw=[IO.File]::ReadAllText($oldMarkerPath,(New-Object Text.UTF8Encoding($false)))
+                }
+            }
+            if(Test-Path -LiteralPath $oldCurrentPath -PathType Leaf){
+                $oldCurrentItem=Get-Item -LiteralPath $oldCurrentPath -Force
+                if(($oldCurrentItem.Attributes -band [IO.FileAttributes]::ReparsePoint) -eq 0 -and $oldCurrentItem.Length -le 65536){
+                    $oldCurrentRaw=[IO.File]::ReadAllText($oldCurrentPath,(New-Object Text.UTF8Encoding($false)))
                 }
             }
             if(-not [string]::IsNullOrWhiteSpace($TargetInstallDirectory)) {
@@ -501,18 +531,19 @@ function Invoke-DeviceBatteryUpdate {
                 $targetDirectory=Assert-DeviceBatteryInstallDirectory $targetDirectory $installDirectory $DataDirectory -CurrentInstallDirectory $installDirectory
                 Test-DeviceBatteryDirectoryWritable $targetDirectory
             }
+            $effectiveSlots=(-not $migrating) -and ($UseSlots.IsPresent -or $previousLayout -ceq 'slots')
         }
         $package=Confirm-DeviceBatteryUpdatePackage $Executable $work $Version
-        $retainWork=$false
-        $oldShortcuts=@()
-        if(-not $PortableInstall -and -not $migrating) {
-            # Fail closed: never overwrite an in-place stable install without a complete rollback snapshot.
+        if($effectiveSlots){
+            $null=Repair-DeviceBatterySlotJournal $installDirectory $DataDirectory
+        } elseif(-not $PortableInstall -and -not $migrating) {
+            # Fail closed: never overwrite an in-place flat stable install without a complete rollback snapshot.
             $stableSnapshot=Backup-DeviceBatteryStableInstallation $installDirectory $DataDirectory (Join-Path $work 'rollback-snapshot')
             if($null -eq $stableSnapshot){
                 throw 'Unable to create rollback snapshot before in-place update; aborting to keep the current stable installation intact.'
             }
         }
-        if(-not $PortableInstall -and ($migrating -or $null -ne $stableSnapshot)) {
+        if(-not $PortableInstall -and ($migrating -or $effectiveSlots -or $null -ne $stableSnapshot)) {
             try {
                 $ws=New-Object -ComObject WScript.Shell
                 foreach($dir in @([Environment]::GetFolderPath('Startup'),[Environment]::GetFolderPath('Programs'),[Environment]::GetFolderPath('DesktopDirectory'))){
@@ -528,15 +559,37 @@ function Invoke-DeviceBatteryUpdate {
                 }
             }catch{}
         }
-        $null=Invoke-DeviceBatteryUpdateInstaller $package $targetDirectory $DataDirectory
+        if($effectiveSlots){
+            $null=Invoke-DeviceBatteryUpdateInstaller $package $targetDirectory $DataDirectory -UseSlots -DeferSlotCommit
+        } else {
+            $null=Invoke-DeviceBatteryUpdateInstaller $package $targetDirectory $DataDirectory
+        }
         $installerApplied=$true
         $newReceipt=Read-DeviceBatteryReceipt $DataDirectory
         if(-not $newReceipt -or $newReceipt.Version -cne $Version -or [IO.Path]::GetFullPath([string]$newReceipt.InstallDirectory).TrimEnd([char]92) -ine $targetDirectory){
             throw 'The installer did not record the expected version or installation directory.'
         }
-        $targetExecutable=Join-Path $targetDirectory 'outputs\AtkMouseBattery.exe'
+        $targetExecutable=if($effectiveSlots){Join-Path (Join-Path $targetDirectory $newSlotName) 'outputs\AtkMouseBattery.exe'}else{Join-Path $targetDirectory 'outputs\AtkMouseBattery.exe'}
         if(-not (Test-Path -LiteralPath $targetExecutable -PathType Leaf)){throw 'The updated application executable is missing.'}
         Start-DeviceBatteryUpdatedApp $targetExecutable 1500 $DataDirectory $Version $HealthTimeoutMilliseconds
+        if($effectiveSlots){
+            $journalNow=Read-DeviceBatterySlotJournal $targetDirectory
+            $txCommit=if($journalNow -and $journalNow.transactionId){[string]$journalNow.transactionId}else{[Guid]::NewGuid().ToString('N')}
+            Write-DeviceBatterySlotJournal $targetDirectory $txCommit 'committed' $Version $newSlotName $previousVersion $previousSlot $previousLayout
+            if($previousLayout -ceq 'flat'){
+                $migCleanup=Remove-DeviceBatteryOldFlatFilesAfterSlotMigration $targetDirectory $oldReceipt
+                if($migCleanup -and @($migCleanup.Warnings).Count -gt 0){
+                    Write-DeviceBatteryUpdateLogLine $DataDirectory 'slot-migrate-cleanup' $Version (@($migCleanup.Warnings) -join '; ')
+                }
+            } else {
+                $keep=@($newSlotName)
+                if(-not [string]::IsNullOrEmpty($previousSlot)){$keep+=$previousSlot}
+                $gc=Invoke-DeviceBatterySlotGc $targetDirectory $keep
+                if($gc -and @($gc.Warnings).Count -gt 0){
+                    Write-DeviceBatteryUpdateLogLine $DataDirectory 'slot-gc' $Version (@($gc.Warnings) -join '; ')
+                }
+            }
+        }
         Write-DeviceBatteryUpdateResult $DataDirectory 'success' $Version ''
         if($migrating -and -not $PortableInstall) {
             try {
@@ -552,7 +605,36 @@ function Invoke-DeviceBatteryUpdate {
         $reason=$_.Exception.Message
         if($installerApplied) {
             $failCount=Register-DeviceBatteryBootFailure $DataDirectory $Version $reason
-            if($null -ne $stableSnapshot) {
+            if($effectiveSlots){
+                try {
+                    if($previousLayout -ceq 'flat'){
+                        if(Test-Path -LiteralPath $oldCurrentPath -PathType Leaf){
+                            Remove-Item -LiteralPath $oldCurrentPath -Force -ErrorAction Stop
+                        }
+                    } elseif($null -ne $oldCurrentRaw){
+                        Write-DeviceBatteryTextAtomic $oldCurrentPath $oldCurrentRaw
+                    }
+                    if($null -ne $oldMarkerRaw){Write-DeviceBatteryTextAtomic $oldMarkerPath $oldMarkerRaw}
+                    if($null -ne $oldReceiptRaw){Write-DeviceBatteryTextAtomic $oldReceiptPath $oldReceiptRaw}
+                    $journalRollback=Read-DeviceBatterySlotJournal $installDirectory
+                    $txRollback=if($journalRollback -and $journalRollback.transactionId){[string]$journalRollback.transactionId}else{[Guid]::NewGuid().ToString('N')}
+                    Write-DeviceBatterySlotJournal $installDirectory $txRollback 'rolled_back' $Version $newSlotName $previousVersion $previousSlot $previousLayout
+                    if($newSlotName -ine $previousSlot){
+                        $badSlotPath=Join-Path $installDirectory $newSlotName
+                        if(Test-Path -LiteralPath $badSlotPath -PathType Container){
+                            $delRes=Remove-DeviceBatteryTreeSafe $badSlotPath -BestEffort
+                            if(@($delRes.Warnings).Count -gt 0){
+                                Write-DeviceBatteryUpdateLogLine $DataDirectory 'slot-rollback-cleanup' $Version (@($delRes.Warnings) -join '; ')
+                            }
+                        }
+                    }
+                    $reason=$reason+' Automatic rollback restored previous stable version '+$previousVersion+' (boot failure #'+$failCount+').'
+                    Write-DeviceBatteryUpdateLogLine $DataDirectory 'slot-rollback' $Version ('Restored '+$previousVersion+' after failure #'+$failCount)
+                } catch {
+                    $reason=$reason+' Automatic slot rollback failed: '+$_.Exception.Message
+                    try { Write-DeviceBatteryUpdateLogLine $DataDirectory 'slot-rollback-error' $Version $_.Exception.Message } catch {}
+                }
+            } elseif($null -ne $stableSnapshot) {
                 try {
                     if(Restore-DeviceBatteryStableInstallation $stableSnapshot $DataDirectory) {
                         $reason=$reason+' Automatic rollback restored previous stable version '+$stableSnapshot.Version+' (boot failure #'+$failCount+').'

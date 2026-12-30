@@ -1667,7 +1667,10 @@ namespace AtkBattery {
         [DataMember(EmitDefaultValue=false)] public CloudMirrorLink[] CloudMirrors;
         [DataMember(EmitDefaultValue=false)] public string CloudNotice;
         [DataMember(EmitDefaultValue=false)] public string[] GhProxies;
-        [OnDeserializing] void Defaults(StreamingContext context){LastCheckUtc=NotBeforeUtc=CatalogNotBeforeUtc=AssetNotBeforeUtc=ApiNotBeforeUtc=DateTime.SpecifyKind(DateTime.MinValue,DateTimeKind.Utc);CatalogFailureCount=AssetFailureCount=0;ManifestSeq=0;CatalogBackoffSource=AssetBackoffSource=CatalogETag=CatalogEndpoint=WebCatalogETag=WebCatalogEndpoint=ManifestETag=CloudNotice=null;CloudMirrors=null;GhProxies=null;ManifestExpiresUtc=DateTime.SpecifyKind(DateTime.MinValue,DateTimeKind.Utc);}
+        [DataMember(EmitDefaultValue=false)] public string RolloutSalt;
+        [DataMember(EmitDefaultValue=false)] public string MinSafeVersion;
+        [DataMember(EmitDefaultValue=false)] public string[] RevokedVersions;
+        [OnDeserializing] void Defaults(StreamingContext context){LastCheckUtc=NotBeforeUtc=CatalogNotBeforeUtc=AssetNotBeforeUtc=ApiNotBeforeUtc=DateTime.SpecifyKind(DateTime.MinValue,DateTimeKind.Utc);CatalogFailureCount=AssetFailureCount=0;ManifestSeq=0;CatalogBackoffSource=AssetBackoffSource=CatalogETag=CatalogEndpoint=WebCatalogETag=WebCatalogEndpoint=ManifestETag=CloudNotice=RolloutSalt=MinSafeVersion=null;CloudMirrors=null;GhProxies=null;RevokedVersions=null;ManifestExpiresUtc=DateTime.SpecifyKind(DateTime.MinValue,DateTimeKind.Utc);}
     }
     internal static class UpdateSchedule {
         internal static readonly TimeSpan NormalInterval=TimeSpan.FromHours(6);
@@ -1693,6 +1696,15 @@ namespace AtkBattery {
         internal bool PreferCloudManifest {get;set;}
         internal string ManifestPublicKeyOverride {get;set;}
         internal DateTime? UtcNowOverride {get;set;}
+        internal string RolloutSaltOverride {get;set;}
+        internal string LastRolloutHeldVersion {get;private set;}
+        internal int? LastRolloutHeldPercent {get;private set;}
+        internal string[] ActiveRevokedVersions {get{lock(gate){return state.RevokedVersions==null?new string[0]:(string[])state.RevokedVersions.Clone();}}}
+        string ResolveRolloutSaltLocked(){
+            if(UpdateRolloutPolicy.IsValidSalt(RolloutSaltOverride))return RolloutSaltOverride.Trim().ToLowerInvariant();
+            if(!UpdateRolloutPolicy.IsValidSalt(state.RolloutSalt))state.RolloutSalt=UpdateRolloutPolicy.GenerateSalt();
+            return state.RolloutSalt;
+        }
         bool? Betas {get{var include=IncludeBeta;return include==null?(bool?)null:include();}}
         internal CloudMirrorLink[] ActiveMirrors {get{lock(gate){
             try{
@@ -1795,7 +1807,8 @@ namespace AtkBattery {
         }}
         internal UpdateRelease CachedRelease {get{lock(gate){
             try{
-                var release=UpdateCatalog.Select(new[]{state.AvailableRelease},current,state.SkippedVersion,Betas);
+                string unusedHeld;int? unusedPct;
+                var release=UpdateCatalog.Select(new[]{state.AvailableRelease},current,state.SkippedVersion,Betas,ResolveRolloutSaltLocked(),state.MinSafeVersion,state.RevokedVersions,out unusedHeld,out unusedPct);
                 if(release!=null){
                     if(release.CloudMirrorOnly||(release.CloudMirrors!=null&&release.CloudMirrors.Length>0)){
                         UpdateManifestV2Validator.ValidateCloudMirrors(release.CloudMirrors);
@@ -1903,7 +1916,7 @@ namespace AtkBattery {
                 if(!apiBackedOff&&(error.Status==403||error.Status==429)){
                     // Shared proxy/VPN IPs frequently exhaust api.github.com's 60 req/hr anonymous quota.
                     // Respect the API backoff strictly, then immediately fall back to github.com's non-API
-                    // release feed (still verified by offline RSA-2048 signatures before any install).
+                    // release feed (still verified by offline RSA-3072 signatures before any install).
                     lock(gate){RecordApiBackoff(error,now);}
                     bool? betas=Betas;
                     UpdateVersion installedVersion;
@@ -2027,8 +2040,21 @@ namespace AtkBattery {
                     ErrorCode=null;return CachedRelease;
                 }
                 var releases=UpdateManifestV2Validator.ToReleases(manifest);
+                string minSafe=String.IsNullOrWhiteSpace(manifest.MinSafeVersion)?null:UpdateVersion.Parse(manifest.MinSafeVersion).ToString();
+                string[] revoked=UpdateManifestV2Validator.ValidateRevokedVersions(manifest.Revoked);
                 UpdateRelease candidate;
-                lock(gate)candidate=UpdateCatalog.Select(releases,current,state.SkippedVersion,betas);
+                string heldVer;int? heldPct;
+                string prevSalt;
+                lock(gate){
+                    prevSalt=state.RolloutSalt;
+                    string salt=ResolveRolloutSaltLocked();
+                    candidate=UpdateCatalog.Select(releases,current,state.SkippedVersion,betas,salt,minSafe,revoked,out heldVer,out heldPct);
+                }
+                LastRolloutHeldVersion=heldVer;
+                LastRolloutHeldPercent=heldPct;
+                if(candidate==null&&!String.IsNullOrEmpty(heldVer)){
+                    SafeDiagnostic.Transition("updates","rollout_held:v"+heldVer+":"+(heldPct??0)+"%");
+                }
                 CloudMirrorLink[] globalMirrors=UpdateManifestV2Validator.ToEffectiveGlobalMirrors(manifest);
                 if(globalMirrors.Length==0&&releases.Length>0){
                     globalMirrors=(candidate!=null&&candidate.CloudMirrors!=null&&candidate.CloudMirrors.Length>0)?candidate.CloudMirrors:releases[0].CloudMirrors;
@@ -2037,11 +2063,9 @@ namespace AtkBattery {
                 string[] validGhProxies=UpdateManifestV2Validator.ValidateGhProxies(manifest.GhProxies);
                 DateTime manifestExpiresUtc=ParseManifestExpiry(manifest.ExpiresAtUtc);
                 lock(gate){
-                    if(candidate!=null&&String.Equals(candidate.Version,state.SkippedVersion,StringComparison.Ordinal)){
-                        candidate=UpdateCatalog.Select(releases,current,state.SkippedVersion,betas);
-                    }
                     var prevRelease=state.AvailableRelease;long prevSeq=state.ManifestSeq;string prevETag=state.ManifestETag;
                     var prevMirrors=state.CloudMirrors;string prevNotice=state.CloudNotice;var prevGhProxies=state.GhProxies;var prevExpires=state.ManifestExpiresUtc;
+                    string prevMinSafe=state.MinSafeVersion;var prevRevoked=state.RevokedVersions;
                     state.AvailableRelease=candidate;
                     state.ManifestSeq=Math.Max(state.ManifestSeq,manifest.Seq);
                     state.ManifestETag=UpdateHttp.IsSafeETag(nextETag)?nextETag.Trim():null;
@@ -2049,10 +2073,13 @@ namespace AtkBattery {
                     if(globalMirrors!=null&&globalMirrors.Length>0)state.CloudMirrors=globalMirrors;
                     state.CloudNotice=cleanNotice;
                     state.GhProxies=validGhProxies.Length>0?validGhProxies:null;
+                    state.MinSafeVersion=minSafe;
+                    state.RevokedVersions=revoked.Length>0?revoked:null;
                     Clear(UpdateBackoffScope.Catalog);
                     try{Save();}catch{
                         state.AvailableRelease=prevRelease;state.ManifestSeq=prevSeq;state.ManifestETag=prevETag;
                         state.CloudMirrors=prevMirrors;state.CloudNotice=prevNotice;state.GhProxies=prevGhProxies;state.ManifestExpiresUtc=prevExpires;
+                        state.MinSafeVersion=prevMinSafe;state.RevokedVersions=prevRevoked;state.RolloutSalt=prevSalt;
                         throw;
                     }
                 }
@@ -2609,6 +2636,7 @@ namespace AtkBattery {
         internal bool? AllowBeta;
         internal bool AllowPortableInstall;
         internal string SupporterToken;
+        internal string[] RevokedVersions;
         internal int TransientRetryCount = 5;
         internal int TransientRetryDelayMs = 1200;
         internal UpdateWatchdogPolicy WatchdogPolicy;
@@ -2803,6 +2831,7 @@ namespace AtkBattery {
                 portableInstall=true;
             }
             string version=release.Version;var targetVersion=UpdateVersion.Parse(version);var installedVersion=UpdateVersion.Parse(current);
+            if(UpdateRolloutPolicy.IsVersionRevoked(version,RevokedVersions))throw new InvalidDataException("Refused to install a revoked release version: "+version);
             if(targetVersion.CompareTo(installedVersion)<=0||!(AllowBeta??installedVersion.IsBeta)&&(release.Prerelease||targetVersion.IsBeta))throw new InvalidDataException("Update downgrade or channel mismatch refused.");
             var assets=UpdateCatalog.ValidateAssets(release,version);
             string activeSupporterToken=null;
@@ -2907,6 +2936,9 @@ namespace AtkBattery {
                 string version=verified.Version;
                 var targetVersion=UpdateVersion.Parse(version);
                 var installedVersion=UpdateVersion.Parse(current);
+                if(UpdateRolloutPolicy.IsVersionRevoked(version,RevokedVersions)){
+                    throw new InvalidDataException("Refused to install a revoked release version: "+version);
+                }
                 if(targetVersion.CompareTo(installedVersion)<=0){
                     throw new InvalidDataException("Local update downgrade refused: "+version+" <= "+current);
                 }

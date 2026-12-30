@@ -91,7 +91,7 @@ namespace AtkBatteryTray {
         readonly ThemedSection versionCard,locationCard,localZipCard;readonly Label title,current,next,sponsorBanner,summaryTitle,summaryText,locationTitle,locationPath,localZipTitle,localZipHint,preserveAssetsLabel;readonly FlowLayoutPanel versions;
         readonly ToolTip tips=new ToolTip();
         readonly string currentInstallDirectory,defaultStatusText,supporterFinishPrefix;
-        readonly bool isStableInstall,portableInstallMode,isCloudMirrorMode,isSponsorDirectMode,showCoffeeHook;
+        readonly bool isStableInstall,portableInstallMode,isCloudMirrorMode,isSponsorDirectMode,showCoffeeHook,isUrgentRelease;
         readonly SupporterBadgeInfo activeSponsorBadge;
         readonly Func<string,string> pickDirectory;
         readonly Func<string,string> validateDirectory;
@@ -105,6 +105,7 @@ namespace AtkBatteryTray {
         internal bool IsCloudMirrorMode {get{return isCloudMirrorMode;}}
         internal bool IsSponsorDirectMode {get{return isSponsorDirectMode;}}
         internal bool HasCoffeeUpgradeHook {get{return showCoffeeHook&&coffeeUpgradeHook!=null;}}
+        internal bool IsUrgentRelease {get{return isUrgentRelease;}}
         internal event Action InstallRequested,SkipRequested,CancelRequested,SupportRequested;
         internal event Action<string> InstallDirectoryChanged,LocalZipRequested;
         internal UpdateDialog(UpdateRelease release,bool stable):this(release,stable,false,null,null,null,null,false,null,false,null,null){}
@@ -112,6 +113,7 @@ namespace AtkBatteryTray {
         internal UpdateDialog(UpdateRelease release,bool stable,bool cached,string currentInstallDir,string targetInstallDir,Func<string,string> directoryPicker,Func<string,string> directoryValidator,bool allowPortableInstall=false,Action<string> linkOpener=null,bool cloudMirrorMode=false,Action<string> clipboardWriter=null,SupporterBadgeInfo sponsorDirectBadge=null){
             if(release==null)throw new ArgumentNullException("release");
             Version=release.Version??"";
+            isUrgentRelease=release.Urgent;
             activeSponsorBadge=sponsorDirectBadge;
             isSponsorDirectMode=sponsorDirectBadge!=null&&sponsorDirectBadge.CanDirectUpdate&&!cloudMirrorMode&&release.SponsorDirectAvailable;
             isCloudMirrorMode=cloudMirrorMode||(release.CloudMirrorOnly&&!isSponsorDirectMode);
@@ -154,7 +156,7 @@ namespace AtkBatteryTray {
             versionLayout.ColumnStyles.Add(new ColumnStyle(SizeType.Percent,100));
             for(int r=0;r<versionRowCount;r++)versionLayout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
             bool beta=release.Prerelease||UpdateVersion.Parse(release.Version).IsBeta;
-            title=Caption(cached?(beta?Localization.T("update.cached_beta"):Localization.T("update.cached")):(beta?Localization.T("update.found_beta"):Localization.T("update.found")),true);title.Name="UpdateTitle";title.Margin=Padding.Empty;versionLayout.Controls.Add(title,0,0);
+            title=Caption(isUrgentRelease?Localization.T("update.urgent_found"):cached?(beta?Localization.T("update.cached_beta"):Localization.T("update.cached")):(beta?Localization.T("update.found_beta"):Localization.T("update.found")),true);title.Name="UpdateTitle";title.Margin=Padding.Empty;versionLayout.Controls.Add(title,0,0);
             versions=new FlowLayoutPanel {Dock=DockStyle.Fill,AutoSize=true,WrapContents=false,Margin=new Padding(0,4,0,0)};
             current=Caption(Localization.Format("update.current",null,AppRuntime.Version)+" → ");current.Margin=Padding.Empty;
             next=Caption(release.Version);next.Name="NewVersion";next.ForeColor=Theme.Accent;next.Margin=Padding.Empty;
@@ -272,13 +274,19 @@ namespace AtkBatteryTray {
                 defaultStatusText=cached?Localization.T("update.cached_hint"):portableInstallMode?Localization.T("update.portable_hint"):stable&&beta?Localization.T("update.beta_hint"):stable?Localization.T("update.stable_hint"):Localization.T("update.portable_open");
                 supporterFinishPrefix="";
             }
+            if(isUrgentRelease){
+                string urgentPrefix=String.Equals(release.UrgentReason,"revoked",StringComparison.Ordinal)
+                    ?Localization.T("update.urgent_revoked_hint")
+                    :Localization.T("update.urgent_min_safe_hint");
+                defaultStatusText=String.IsNullOrWhiteSpace(defaultStatusText)?urgentPrefix:(urgentPrefix+" "+defaultStatusText);
+            }
             status=Caption(ReadyStatusText(),false,true);
             status.Name="UpdateStatus";status.AutoSize=false;status.Dock=DockStyle.Fill;status.Margin=Padding.Empty;
             status.TextChanged+=delegate{RefitStatus();};
             statusArea=new ThemedSection(Theme) {Name="UpdateStatusCard",Dock=DockStyle.Fill};
             progress=new ThemedProgress(Theme) {Name="UpdateProgress",Dock=DockStyle.Bottom,Visible=false};
             statusArea.Controls.Add(status);statusArea.Controls.Add(progress);layout.Controls.Add(statusArea,0,rowIndex++);
-            skip=new ThemedButton(Theme,ThemedButtonKind.Text) {Name="SkipUpdate",Text=Localization.T("update.skip"),AutoSize=true,Margin=Padding.Empty,TabIndex=4};
+            skip=new ThemedButton(Theme,ThemedButtonKind.Text) {Name="SkipUpdate",Text=Localization.T("update.skip"),AutoSize=true,Margin=Padding.Empty,TabIndex=4,Visible=!isUrgentRelease,Enabled=!isUrgentRelease};
             cancel=new ThemedButton(Theme,ThemedButtonKind.Secondary) {Name="LaterUpdate",Text=Localization.T("update.later"),AutoSize=true,TabIndex=3};
             Control buttonsContainer;
             if(isCloudMirrorMode){
@@ -607,7 +615,7 @@ namespace AtkBatteryTray {
             status.Text=text;
             progress.Indeterminate=total<=0;progress.Value=percent;
         }
-        internal void Finished(string text,bool showCloudMirrors=false,bool hasPartialResume=false){if(IsDisposed)return;text=text??"";downloading=false;handedOff=false;bool keepMirrors=isCloudMirrorMode||isSponsorDirectMode||showCloudMirrors;cloudMirrorsShown=keepMirrors;status.Text=text;tips.SetToolTip(status,text);status.ForeColor=text.StartsWith(Localization.T("update.cancelled"),StringComparison.Ordinal)||text.StartsWith(Localization.T("update.download_wait"),StringComparison.Ordinal)?Theme.Muted:Theme.Error;if(install!=null){install.Enabled=true;if(hasPartialResume)install.Text=Localization.T("update.resume");}if(pickLocalZip!=null)pickLocalZip.Enabled=true;if(coffeeUpgradeHook!=null)coffeeUpgradeHook.Enabled=true;skip.Enabled=true;cancel.Enabled=true;if(cloudMirrors!=null){cloudMirrors.Visible=keepMirrors;cloudMirrors.Enabled=keepMirrors;}if(changeLocation!=null)changeLocation.Enabled=true;progress.Indeterminate=false;progress.Value=0;ShowProgress(false);FocusAction(isCloudMirrorMode?(Control)(primaryMirrorButton??cancel):(showCloudMirrors&&!hasPartialResume?(Control)cloudMirrors:install));}
+        internal void Finished(string text,bool showCloudMirrors=false,bool hasPartialResume=false){if(IsDisposed)return;text=text??"";downloading=false;handedOff=false;bool keepMirrors=isCloudMirrorMode||isSponsorDirectMode||showCloudMirrors;cloudMirrorsShown=keepMirrors;status.Text=text;tips.SetToolTip(status,text);status.ForeColor=text.StartsWith(Localization.T("update.cancelled"),StringComparison.Ordinal)||text.StartsWith(Localization.T("update.download_wait"),StringComparison.Ordinal)?Theme.Muted:Theme.Error;if(install!=null){install.Enabled=true;if(hasPartialResume)install.Text=Localization.T("update.resume");}if(pickLocalZip!=null)pickLocalZip.Enabled=true;if(coffeeUpgradeHook!=null)coffeeUpgradeHook.Enabled=true;if(!isUrgentRelease)skip.Enabled=true;cancel.Enabled=true;if(cloudMirrors!=null){cloudMirrors.Visible=keepMirrors;cloudMirrors.Enabled=keepMirrors;}if(changeLocation!=null)changeLocation.Enabled=true;progress.Indeterminate=false;progress.Value=0;ShowProgress(false);FocusAction(isCloudMirrorMode?(Control)(primaryMirrorButton??cancel):(showCloudMirrors&&!hasPartialResume?(Control)cloudMirrors:install));}
         internal void Handoff(){if(IsDisposed)return;handedOff=true;cloudMirrorsShown=false;FocusAction(null);cancel.Enabled=false;if(pickLocalZip!=null)pickLocalZip.Enabled=false;if(coffeeUpgradeHook!=null)coffeeUpgradeHook.Enabled=false;if(cloudMirrors!=null){cloudMirrors.Visible=false;cloudMirrors.Enabled=false;}if(changeLocation!=null)changeLocation.Enabled=false;ShowProgress(true);progress.Indeterminate=false;progress.Value=100;status.ForeColor=Theme.Muted;status.Text=portableInstallMode?Localization.T("update.handoff_folder"):IsMigratingLocation()?Localization.T("update.handoff_move"):Localization.T("update.handoff");}
         internal void Shutdown(){if(IsDisposed)return;handedOff=true;downloading=false;Close();}
         protected override void Dispose(bool disposing){if(disposing)tips.Dispose();base.Dispose(disposing);}
@@ -751,7 +759,7 @@ namespace AtkBatteryTray {
             return badge;
         }
         void HandleSkipRequested(UpdateRelease release,UpdateDialog form){
-            if(disposed||release==null||form==null||form.IsDisposed)return;
+            if(disposed||release==null||release.Urgent||form==null||form.IsDisposed)return;
             if(Interlocked.CompareExchange(ref skipping,1,0)!=0)return;
             form.BeginSkip();
             ThreadPool.QueueUserWorkItem(delegate{
@@ -960,7 +968,8 @@ namespace AtkBatteryTray {
                     if(!TryValidateInstallDirectory(requestedTarget,out targetDirectory,out targetErr,portableInstall))throw new InvalidDataException(targetErr);
                     var download=new UpdateDownload(http,installer,AppRuntime.Version,targetDirectory,Path.Combine(data,"updates")) {
                         AllowBeta=true,
-                        AllowPortableInstall=portableInstall
+                        AllowPortableInstall=portableInstall,
+                        RevokedVersions=checker==null?null:checker.ActiveRevokedVersions
                     };
                     download.InstallLocalZip(zipPath,cancellation.Token,null,delegate{
                         if(disposed||dispatch==null||dispatch.IsDisposed||!dispatch.IsHandleCreated)throw new OperationCanceledException();
@@ -1024,7 +1033,7 @@ namespace AtkBatteryTray {
                     cancellation.Token.ThrowIfCancellationRequested();DateTime checkTime=DateTime.UtcNow;var wait=checker.Backoff(UpdateBackoffScope.Asset,checkTime);if(wait.Waiting(checkTime)){finishedMessage=DownloadWait(wait,DateTime.UtcNow)+" "+Localization.T("update.mirror_alt");finishedOfferMirrors=true;shouldFinish=true;return;}
                     string targetDirectory,targetErr;
                     if(!TryValidateInstallDirectory(requestedTarget,out targetDirectory,out targetErr,portableInstall))throw new InvalidDataException(targetErr);
-                    var download=new UpdateDownload(http,installer,AppRuntime.Version,targetDirectory,Path.Combine(data,"updates")) {AllowBeta=IncludeBetaPreference(),AllowPortableInstall=portableInstall,SupporterToken=release.SponsorDirectAvailable?supporterToken:null,GhProxies=release.GhProxies!=null&&release.GhProxies.Length>0?release.GhProxies:checker.ActiveGhProxies};
+                    var download=new UpdateDownload(http,installer,AppRuntime.Version,targetDirectory,Path.Combine(data,"updates")) {AllowBeta=IncludeBetaPreference(),AllowPortableInstall=portableInstall,SupporterToken=release.SponsorDirectAvailable?supporterToken:null,GhProxies=release.GhProxies!=null&&release.GhProxies.Length>0?release.GhProxies:checker.ActiveGhProxies,RevokedVersions=checker==null?null:checker.ActiveRevokedVersions};
                     download.StatusNotice=delegate(string notice){Post(delegate{if(!form.IsDisposed)form.StatusNotice(notice);});};
                     long lastProgress=0;
                     download.TelemetryProgress=delegate(UpdateTransferTelemetry tel){long now=Stopwatch.GetTimestamp();if(now-lastProgress<Stopwatch.Frequency*15/100&&(tel.Total<=0||tel.Bytes<tel.Total))return;lastProgress=now;Post(delegate{if(!form.IsDisposed)form.Progress(tel.Bytes,tel.Total,tel.BytesPerSecond,tel.ActiveStreams);});};

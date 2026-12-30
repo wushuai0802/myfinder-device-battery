@@ -1138,6 +1138,196 @@ function Install-DeviceBattery {
             elseif(Test-Path Function:\Start-Process){Remove-Item Function:\Start-Process}
         }
     }
+    function Test-SignUpdateManifestRolloutAndRevoked {
+        $smRoot=Join-Path $fixture ('sign-manifest-rollout-'+[Guid]::NewGuid().ToString('N').Substring(0,8))
+        $smOut=Join-Path $smRoot 'out'
+        New-Item -ItemType Directory -Path $smRoot,$smOut -Force | Out-Null
+        $key=New-Object Security.Cryptography.RSACryptoServiceProvider -ArgumentList 2048
+        $key.PersistKeyInCsp=$false
+        $keyPath=Join-Path $smRoot 'ephemeral.xml'
+        $signScript=Join-Path $project 'scripts\Sign-UpdateManifest.ps1'
+        try {
+            $pubXml=$key.ToXmlString($false)
+            [IO.File]::WriteAllText($keyPath,$key.ToXmlString($true),(New-Object Text.UTF8Encoding($false)))
+            $oid=[Security.Cryptography.CryptoConfig]::MapNameToOID('SHA256')
+
+            # 1) Valid canary rollout + min_safe_version + single-element revoked array
+            & $signScript -Version '2.5.0' -Seq 42 -RolloutPercent 5 -MinSafeVersion '2.4.4' -RevokedVersions @('2.4.2') -PrivateKeyPath $keyPath -ExpectedPublicKeyXml $pubXml -OutputDirectory $smOut | Out-Null
+            $manBytes=[IO.File]::ReadAllBytes((Join-Path $smOut 'latest.json'))
+            $sigBytes=[IO.File]::ReadAllBytes((Join-Path $smOut 'latest.json.sig'))
+            $manRaw=[Text.Encoding]::UTF8.GetString($manBytes)
+            $manObj=$manRaw | ConvertFrom-Json
+            Assert ($key.VerifyData($manBytes,$oid,$sigBytes)) 'Sign-UpdateManifest rollout manifest signature verifies'
+            Assert ($manObj.channels.stable.rollout_percent -eq 5 -and $manObj.min_safe_version -ceq '2.4.4') 'Sign-UpdateManifest emits rollout_percent=5 and min_safe_version'
+            Assert ($manRaw -match '"revoked"\s*:\s*\[\s*"2\.4\.2"\s*\]') 'single-element revoked serializes as JSON array on current PowerShell host'
+
+            # 2) Deduplication + 100% rollout omits rollout_percent
+            & $signScript -Version '2.5.0' -Seq 43 -RolloutPercent 100 -RevokedVersions @('2.4.1','2.4.2','2.4.2') -PrivateKeyPath $keyPath -ExpectedPublicKeyXml $pubXml -OutputDirectory $smOut | Out-Null
+            $manObj2=(Get-Content -LiteralPath (Join-Path $smOut 'latest.json') -Raw -Encoding UTF8) | ConvertFrom-Json
+            Assert ($null -eq $manObj2.channels.stable.rollout_percent) 'rollout_percent=100 omits field for backward compatibility'
+            Assert (@($manObj2.revoked).Count -eq 2 -and $manObj2.revoked[0] -ceq '2.4.1' -and $manObj2.revoked[1] -ceq '2.4.2') 'Sign-UpdateManifest deduplicates revoked entries'
+
+            # 3) Negative guardrails
+            foreach($bad in @(
+                { & $signScript -Version '2.5.0' -Seq 44 -RolloutPercent -1 -PrivateKeyPath $keyPath -ExpectedPublicKeyXml $pubXml -OutputDirectory $smOut },
+                { & $signScript -Version '2.5.0' -Seq 44 -RolloutPercent 101 -PrivateKeyPath $keyPath -ExpectedPublicKeyXml $pubXml -OutputDirectory $smOut },
+                { & $signScript -Version '2.5.0' -Seq 44 -MinSafeVersion 'bad' -PrivateKeyPath $keyPath -ExpectedPublicKeyXml $pubXml -OutputDirectory $smOut },
+                { & $signScript -Version '2.5.0' -Seq 44 -RevokedVersions @('2.5.0') -PrivateKeyPath $keyPath -ExpectedPublicKeyXml $pubXml -OutputDirectory $smOut },
+                { & $signScript -Version '2.5.0' -BetaVersion '2.5.1-beta.1' -Seq 44 -RevokedVersions @('2.5.1-beta.1') -PrivateKeyPath $keyPath -ExpectedPublicKeyXml $pubXml -OutputDirectory $smOut }
+            )) {
+                $threw=$false;try{& $bad | Out-Null}catch{$threw=$true}
+                Assert $threw 'Sign-UpdateManifest rejects invalid rollout/min_safe/self-revoke parameters'
+            }
+        } finally {
+            $key.Dispose()
+            if(Test-Path -LiteralPath $keyPath){Remove-Item -LiteralPath $keyPath -Force -ErrorAction SilentlyContinue}
+        }
+    }
+    function Test-ParallelSlotLifecycleAndDrills {
+        $sRoot=Join-Path $fixture ('slots-'+[Guid]::NewGuid().ToString('N').Substring(0,8))
+        $sTarget=Join-Path $sRoot 'installed slots'
+        $sData=Join-Path $sRoot 'data'
+        $sStartup=Join-Path $sRoot 'startup'
+        $sPrograms=Join-Path $sRoot 'programs'
+        New-Item -ItemType Directory -Path $sData,$sStartup,$sPrograms -Force | Out-Null
+        $launcherName=Get-DeviceBatteryLauncherName
+
+        # Create clean versioned packages 1.3.6, 1.3.7, 1.3.8, 1.3.9 with identical launcher binary for 1.3.6/1.3.7
+        $pkg136=Join-Path $sRoot 'pkg-1.3.6'
+        $pkg137=Join-Path $sRoot 'pkg-1.3.7'
+        $pkg138=Join-Path $sRoot 'pkg-1.3.8'
+        $pkg139=Join-Path $sRoot 'pkg-1.3.9'
+        New-Package $pkg136 '1.3.6'
+        New-Package $pkg137 '1.3.7'
+        Copy-Item -LiteralPath (Join-Path $pkg136 $launcherName) -Destination (Join-Path $pkg137 $launcherName) -Force
+        $null=New-DeviceBatteryPackageManifest $pkg137
+        New-Package $pkg138 '1.3.8'
+        New-Package $pkg139 '1.3.9'
+
+        # Start from flat 1.3.4 install + user note + unins000.exe
+        $null=Install-DeviceBattery -SourceRoot $old -InstallDirectory $sTarget -DataDirectory $sData -StartupDirectory $sStartup -ProgramsDirectory $sPrograms
+        $userNote=Join-Path $sTarget 'user-note.txt'
+        [IO.File]::WriteAllText($userNote,'preserve-me',(New-Object Text.UTF8Encoding($false)))
+        [IO.File]::WriteAllText((Join-Path $sTarget 'unins000.exe'),'fake-unins',(New-Object Text.UTF8Encoding($false)))
+        $flatExe=Join-Path $sTarget 'outputs\AtkMouseBattery.exe'
+
+        $savedConfirm=(Get-Item Function:\Confirm-DeviceBatteryUpdatePackage).ScriptBlock
+        $savedInstaller=(Get-Item Function:\Invoke-DeviceBatteryUpdateInstaller).ScriptBlock
+        $savedWait=(Get-Item Function:\Wait-DeviceBatteryUpdateParent).ScriptBlock
+        $savedStart=if(Test-Path Function:\Start-DeviceBatteryUpdatedApp){(Get-Item Function:\Start-DeviceBatteryUpdatedApp).ScriptBlock}else{$null}
+        $savedStartProcess=if(Test-Path Function:\Start-Process){(Get-Item Function:\Start-Process).ScriptBlock}else{$null}
+        if($savedStartProcess){Remove-Item Function:\Start-Process}
+        $script:slotMockPkg=$pkg136
+        $prevMode=$env:MYFINDER_FIXTURE_HEALTH_MODE
+        $lockedStream=$null
+        $lockedBadStream=$null
+        function New-SWork([string]$Version) {
+            $w=Join-Path $sData ('updates\'+$Version+'\run-'+[Guid]::NewGuid().ToString('N'))
+            New-Item -ItemType Directory -Path $w -Force | Out-Null
+            return $w
+        }
+        try {
+            function Confirm-DeviceBatteryUpdatePackage([string]$Executable,[string]$WorkDirectory,[string]$Version){return $script:slotMockPkg}
+            function Invoke-DeviceBatteryUpdateInstaller([string]$Package,[string]$InstallDirectory,[string]$DataDirectory,[switch]$UseSlots,[switch]$DeferSlotCommit){
+                $null=Install-DeviceBattery -SourceRoot $Package -InstallDirectory $InstallDirectory -DataDirectory $DataDirectory -StartupDirectory $sStartup -ProgramsDirectory $sPrograms -PreserveStartup -UseSlots:$UseSlots -DeferSlotCommit:$DeferSlotCommit
+            }
+            function Wait-DeviceBatteryUpdateParent([int]$ParentId,[string]$ParentStartUtc,[string]$Executable,[int]$TimeoutMilliseconds=60000){return $true}
+
+            # 1) Flat 1.3.4 -> parallel slot 1.3.6 migration
+            $env:MYFINDER_FIXTURE_HEALTH_MODE='ok'
+            $null=Invoke-DeviceBatteryUpdate -Executable $flatExe -DataDirectory $sData -Version '1.3.6' -WorkDirectory (New-SWork '1.3.6') -ParentId 999999 -ParentStartUtc '2026-01-01T00:00:00.0000000Z' -UseSlots -HealthTimeoutMilliseconds 15000
+            $res136=Get-Content -LiteralPath (Join-Path $sData 'update-result.json') -Raw -Encoding UTF8 | ConvertFrom-Json
+            $ptr136=Read-DeviceBatteryCurrentPointer $sTarget
+            $j136=Read-DeviceBatterySlotJournal $sTarget
+            $exe136=Join-Path $sTarget 'app-1.3.6\outputs\AtkMouseBattery.exe'
+            $launcherPath=Join-Path $sTarget $launcherName
+            Assert ($res136.status -ceq 'success') ('flat->slot migration succeeds: '+$res136.reason)
+            Assert ($ptr136.activeSlot -ceq 'app-1.3.6' -and $j136.state -ceq 'committed') 'current.json and slot-journal.json committed on app-1.3.6'
+            Assert (Test-DeviceBatteryUpdateInstallation $exe136 $sData) 'slot 1.3.6 qualifies as stable installation'
+            $probeInfo=New-Object Diagnostics.ProcessStartInfo
+            $probeInfo.FileName=(Join-Path ([Environment]::GetFolderPath('System')) 'WindowsPowerShell\v1.0\powershell.exe')
+            $probeInfo.Arguments='-NoProfile -ExecutionPolicy Bypass -File "'+(Join-Path $project 'scripts\Apply-Update.ps1')+'" -Probe -ExecutablePath "'+$exe136+'" -DataDirectory "'+$sData+'"'
+            $probeInfo.UseShellExecute=$false;$probeInfo.CreateNoWindow=$true;$probeInfo.RedirectStandardOutput=$true
+            $pp=[Diagnostics.Process]::Start($probeInfo)
+            try { $probeOut=$pp.StandardOutput.ReadToEnd(); $null=$pp.WaitForExit(15000); Assert ($pp.ExitCode -eq 0 -and $probeOut -ceq 'stable') 'Apply-Update.ps1 -Probe reports stable for slot layout' } finally { $pp.Dispose() }
+            $shell=New-DeviceBatteryShortcutShell
+            $linkName=Get-DeviceBatteryShortcutName
+            $su=$shell.CreateShortcut((Join-Path $sStartup $linkName))
+            $pr=$shell.CreateShortcut((Join-Path $sPrograms $linkName))
+            Assert ($su.TargetPath -ieq $launcherPath -and $su.Arguments -ceq '--silent') 'startup shortcut targets stable launcher with --silent'
+            Assert ($pr.TargetPath -ieq $launcherPath -and $pr.Arguments -ceq '--show') 'programs shortcut targets stable launcher with --show'
+            Assert ((Get-DeviceBatteryStartupState $sStartup $exe136).Status -ceq 'enabled') 'Get-DeviceBatteryStartupState accepts stable launcher --silent shortcut'
+            Assert (-not (Test-Path -LiteralPath (Join-Path $sTarget 'engine\server.py'))) 'flat engine files cleaned after slot migration'
+            Assert ((Test-Path -LiteralPath $userNote) -and (Test-Path -LiteralPath (Join-Path $sTarget 'unins000.exe'))) 'unknown user file and unins000.exe preserved after slot migration'
+
+            # 2) Locked-file drill: lock old slot file exclusively; upgrade to 1.3.7 still succeeds and keeps identical launcher untouched
+            $launcherHashBefore=(Get-DeviceBatteryFileHash $launcherPath).ToLowerInvariant()
+            $launcherTimeBefore=(Get-Item -LiteralPath $launcherPath).LastWriteTimeUtc
+            $lockedStream=[IO.File]::Open((Join-Path $sTarget 'app-1.3.6\engine\server.py'),[IO.FileMode]::Open,[IO.FileAccess]::ReadWrite,[IO.FileShare]::None)
+            $script:slotMockPkg=$pkg137
+            $null=Invoke-DeviceBatteryUpdate -Executable $exe136 -DataDirectory $sData -Version '1.3.7' -WorkDirectory (New-SWork '1.3.7') -ParentId 999999 -ParentStartUtc '2026-01-01T00:00:00.0000000Z' -HealthTimeoutMilliseconds 15000
+            $res137=Get-Content -LiteralPath (Join-Path $sData 'update-result.json') -Raw -Encoding UTF8 | ConvertFrom-Json
+            $ptr137=Read-DeviceBatteryCurrentPointer $sTarget
+            $exe137=Join-Path $sTarget 'app-1.3.7\outputs\AtkMouseBattery.exe'
+            Assert ($res137.status -ceq 'success') ('slot upgrade with locked old slot file succeeds: '+$res137.reason)
+            Assert ($ptr137.activeSlot -ceq 'app-1.3.7' -and $ptr137.previousSlot -ceq 'app-1.3.6') 'pointer advances to app-1.3.7 keeping app-1.3.6 as previousSlot'
+            Assert (((Get-DeviceBatteryFileHash $launcherPath).ToLowerInvariant() -ceq $launcherHashBefore) -and ((Get-Item -LiteralPath $launcherPath).LastWriteTimeUtc -eq $launcherTimeBefore)) 'byte-identical root launcher is never rewritten'
+            $lockedStream.Dispose();$lockedStream=$null
+
+            # 3) Bad-package / crash drill with locked file inside failed new slot: rollback restores 1.3.7 cleanly
+            $script:slotMockPkg=$pkg138
+            function Start-DeviceBatteryUpdatedApp([string]$Executable,[int]$ObserveMilliseconds=1500,[string]$DataDirectory='',[string]$ExpectedVersion='',[int]$HealthTimeoutMilliseconds=25000){
+                $script:lockedBadStream=[IO.File]::Open((Join-Path $sTarget 'app-1.3.8\engine\server.py'),[IO.FileMode]::Open,[IO.FileAccess]::ReadWrite,[IO.FileShare]::None)
+                throw 'simulated crash in slot 1.3.8'
+            }
+            $null=Invoke-DeviceBatteryUpdate -Executable $exe137 -DataDirectory $sData -Version '1.3.8' -WorkDirectory (New-SWork '1.3.8') -ParentId 999999 -ParentStartUtc '2026-01-01T00:00:00.0000000Z' -HealthTimeoutMilliseconds 5000
+            if($script:lockedBadStream){$script:lockedBadStream.Dispose();$script:lockedBadStream=$null}
+            $res138=Get-Content -LiteralPath (Join-Path $sData 'update-result.json') -Raw -Encoding UTF8 | ConvertFrom-Json
+            $ptrAfterFail=Read-DeviceBatteryCurrentPointer $sTarget
+            $jAfterFail=Read-DeviceBatterySlotJournal $sTarget
+            Assert ($res138.status -ceq 'failed' -and $res138.reason -like '*Automatic rollback restored previous stable version 1.3.7*') 'crashing slot 1.3.8 rolls back to 1.3.7 even with locked file'
+            Assert ($ptrAfterFail.activeSlot -ceq 'app-1.3.7' -and (Read-DeviceBatteryReceipt $sData).Version -ceq '1.3.7' -and $jAfterFail.state -ceq 'rolled_back') 'slot rollback restores pointer, receipt, and rolled_back journal'
+            if(Test-Path -LiteralPath (Join-Path $sTarget 'app-1.3.8')){$null=Remove-DeviceBatteryTreeSafe (Join-Path $sTarget 'app-1.3.8') -BestEffort}
+            Set-Item Function:\Start-DeviceBatteryUpdatedApp $savedStart
+
+            # 4) Power-loss + replay drill: staging dir + half-written targetSlot + switching journal -> idempotent repair
+            $staleStaging=Join-Path $sTarget ('app-1.3.9.staging-'+('a'*32))
+            $bad139=Join-Path $sTarget 'app-1.3.9'
+            New-Item -ItemType Directory -Path $staleStaging,(Join-Path $bad139 'outputs') -Force | Out-Null
+            [IO.File]::WriteAllText((Join-Path $staleStaging 'partial.bin'),'half')
+            Write-DeviceBatteryCurrentPointer $sTarget '1.3.9' 'app-1.3.9' '1.3.7' 'app-1.3.7'
+            Write-DeviceBatterySlotJournal $sTarget ('b'*32) 'switching' '1.3.9' 'app-1.3.9' '1.3.7' 'app-1.3.7' 'slots'
+            $rep1=Repair-DeviceBatterySlotJournal $sTarget $sData
+            Assert ($rep1.Repaired -and $rep1.Action -ceq 'reverted-to-previous-slot' -and $rep1.ActiveSlot -ceq 'app-1.3.7') 'Repair-DeviceBatterySlotJournal reverts half-written switching slot to 1.3.7'
+            Assert ((-not (Test-Path -LiteralPath $staleStaging)) -and (-not (Test-Path -LiteralPath $bad139))) 'repair cleans staging dir and incomplete target slot'
+            $rep2=Repair-DeviceBatterySlotJournal $sTarget $sData
+            Assert ((-not $rep2.Repaired) -and $rep2.Action -ceq 'none' -and $rep2.ActiveSlot -ceq 'app-1.3.7') 'Repair-DeviceBatterySlotJournal is idempotent on replay'
+
+            # 5) Slot GC drill: upgrade 1.3.7 -> 1.3.9 retains only app-1.3.9 and app-1.3.7, removing app-1.3.6
+            $script:slotMockPkg=$pkg139
+            $null=Invoke-DeviceBatteryUpdate -Executable $exe137 -DataDirectory $sData -Version '1.3.9' -WorkDirectory (New-SWork '1.3.9') -ParentId 999999 -ParentStartUtc '2026-01-01T00:00:00.0000000Z' -HealthTimeoutMilliseconds 15000
+            Assert ((Test-Path -LiteralPath (Join-Path $sTarget 'app-1.3.9')) -and (Test-Path -LiteralPath (Join-Path $sTarget 'app-1.3.7')) -and (-not (Test-Path -LiteralPath (Join-Path $sTarget 'app-1.3.6')))) 'slot GC keeps latest 2 slots and removes app-1.3.6'
+
+            # 6) Slot uninstall preserves unknown user files (wait briefly for the 250ms fixture stub started in step 5 to exit)
+            $waitStop=[Diagnostics.Stopwatch]::StartNew()
+            while(@(Get-DeviceBatteryOwnedProcesses $sTarget).Count -gt 0 -and $waitStop.ElapsedMilliseconds -lt 5000){Start-Sleep -Milliseconds 50}
+            $extraInSlot=Join-Path $sTarget 'app-1.3.9\user-extra.txt'
+            [IO.File]::WriteAllText($extraInSlot,'keep-user-slot-file',(New-Object Text.UTF8Encoding($false)))
+            $null=Uninstall-DeviceBatteryStartup -SourceRoot $pkg139 -DataDirectory $sData -StartupDirectory $sStartup -ProgramsDirectory $sPrograms -RemoveProgram
+            Assert ((-not (Test-Path -LiteralPath (Join-Path $sTarget 'current.json'))) -and (-not (Test-Path -LiteralPath (Join-Path $sTarget 'slot-journal.json'))) -and (-not (Test-Path -LiteralPath $launcherPath))) 'slot uninstall removes pointer, journal, and launcher'
+            Assert ((-not (Test-Path -LiteralPath (Join-Path $sTarget 'app-1.3.9\outputs\AtkMouseBattery.exe'))) -and [IO.File]::ReadAllText($extraInSlot) -ceq 'keep-user-slot-file') 'slot uninstall removes verified payload while preserving unknown user files'
+        } finally {
+            if($lockedStream){$lockedStream.Dispose()}
+            if($script:lockedBadStream){$script:lockedBadStream.Dispose();$script:lockedBadStream=$null}
+            $env:MYFINDER_FIXTURE_HEALTH_MODE=$prevMode
+            Set-Item Function:\Confirm-DeviceBatteryUpdatePackage $savedConfirm
+            Set-Item Function:\Invoke-DeviceBatteryUpdateInstaller $savedInstaller
+            Set-Item Function:\Wait-DeviceBatteryUpdateParent $savedWait
+            Set-Item Function:\Start-DeviceBatteryUpdatedApp $savedStart
+            if($savedStartProcess){Set-Item Function:\Start-Process $savedStartProcess}
+            elseif(Test-Path Function:\Start-Process){Remove-Item Function:\Start-Process}
+        }
+    }
     $regressionFailures=@()
     foreach($regression in @(
         {Test-ModuleIndependentHashes},
@@ -1155,7 +1345,9 @@ function Install-DeviceBattery {
         {Test-PortableUpdateInstall},
         {Test-AtomicResultAndRollbackHardening},
         {Test-HealthHandshakeAndAutoRollback},
-        {Test-InnoSchema1InPlaceUpdateAndRollback}
+        {Test-InnoSchema1InPlaceUpdateAndRollback},
+        {Test-SignUpdateManifestRolloutAndRevoked},
+        {Test-ParallelSlotLifecycleAndDrills}
     )) {
         try {& $regression}catch{$regressionFailures+=,$_.Exception.Message;Write-Output $_.Exception.Message}
     }

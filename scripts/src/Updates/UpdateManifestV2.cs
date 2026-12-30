@@ -31,6 +31,7 @@ namespace AtkBattery {
         [DataMember(Name="extra_mirrors",EmitDefaultValue=false)] public UpdateMirrorEntry[] ExtraMirrors {get;set;}
         [DataMember(Name="sponsor_package",EmitDefaultValue=false)] public UpdateSponsorPackage SponsorPackage {get;set;}
         [DataMember(Name="gh_proxies",EmitDefaultValue=false)] public string[] GhProxies {get;set;}
+        [DataMember(Name="rollout_percent",EmitDefaultValue=false)] public int? RolloutPercent {get;set;}
     }
 
     [DataContract] internal sealed class UpdateMirrorChannels {
@@ -46,6 +47,8 @@ namespace AtkBattery {
         [DataMember(Name="published_at_utc")] public string PublishedAtUtc {get;set;}
         [DataMember(Name="expires_at_utc")] public string ExpiresAtUtc {get;set;}
         [DataMember(Name="min_supported_version",EmitDefaultValue=false)] public string MinSupportedVersion {get;set;}
+        [DataMember(Name="min_safe_version",EmitDefaultValue=false)] public string MinSafeVersion {get;set;}
+        [DataMember(Name="revoked",EmitDefaultValue=false)] public string[] Revoked {get;set;}
         [DataMember(Name="notice",EmitDefaultValue=false)] public string Notice {get;set;}
         [DataMember(Name="mirrors",EmitDefaultValue=false)] public UpdateMirrorEntry[] Mirrors {get;set;}
         [DataMember(Name="extra_mirrors",EmitDefaultValue=false)] public UpdateMirrorEntry[] ExtraMirrors {get;set;}
@@ -88,6 +91,7 @@ namespace AtkBattery {
         internal const int MaxHighlights=12;
         internal const int MaxHighlightLength=240;
         internal const int MaxNoticeLength=500;
+        internal const int MaxRevokedVersions=64;
         static readonly HashSet<string> AllowedMirrorHosts=new HashSet<string>(StringComparer.OrdinalIgnoreCase){
             "pan.quark.cn",
             "pan.baidu.com",
@@ -181,6 +185,10 @@ namespace AtkBattery {
             if(!String.IsNullOrWhiteSpace(manifest.MinSupportedVersion)) {
                 UpdateVersion.Parse(manifest.MinSupportedVersion);
             }
+            if(!String.IsNullOrWhiteSpace(manifest.MinSafeVersion)) {
+                UpdateVersion.Parse(manifest.MinSafeVersion);
+            }
+            ValidateRevokedVersions(manifest.Revoked);
             SanitizeText(manifest.Notice,MaxNoticeLength);
             ValidateMirrorEntries(CombineMirrors(manifest.Mirrors,manifest.ExtraMirrors),false);
             if(manifest.Channels==null||(manifest.Channels.Stable==null&&manifest.Channels.Beta==null)) {
@@ -194,6 +202,9 @@ namespace AtkBattery {
             UpdateVersion parsed=UpdateVersion.Parse(channel.Version);
             if(!isBeta&&parsed.IsBeta)throw new InvalidDataException("Stable channel cannot point to a prerelease version.");
             if(!String.IsNullOrWhiteSpace(channel.PublishedAtUtc))ParseUtcTimestamp(channel.PublishedAtUtc,"channel.published_at_utc");
+            if(channel.RolloutPercent.HasValue&&(channel.RolloutPercent.Value<0||channel.RolloutPercent.Value>100)) {
+                throw new InvalidDataException("Channel rollout_percent must be between 0 and 100.");
+            }
             SanitizeText(channel.Notice,MaxNoticeLength);
             SanitizeHighlights(channel.Highlights);
             UpdateText.Notes(channel.Notes);
@@ -273,6 +284,22 @@ namespace AtkBattery {
             return list.ToArray();
         }
 
+        internal static string[] ValidateRevokedVersions(string[] versions) {
+            if(versions==null||versions.Length==0)return new string[0];
+            if(versions.Length>MaxRevokedVersions)throw new InvalidDataException("Too many revoked versions in update manifest.");
+            var seen=new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            var normalized=new string[versions.Length];
+            for(int i=0;i<versions.Length;i++) {
+                string raw=versions[i];
+                if(String.IsNullOrWhiteSpace(raw))throw new InvalidDataException("Revoked version entry is empty.");
+                UpdateVersion parsed=UpdateVersion.Parse(raw);
+                string canonical=parsed.ToString();
+                if(!seen.Add(canonical))throw new InvalidDataException("Duplicate revoked version in update manifest.");
+                normalized[i]=canonical;
+            }
+            return normalized;
+        }
+
         internal static string[] ValidateGhProxies(string[] proxies) {
             if(proxies==null||proxies.Length==0)return new string[0];
             if(proxies.Length>UpdateTrust.MaxGhProxies)throw new InvalidDataException("Too many GitHub proxy prefixes.");
@@ -311,7 +338,8 @@ namespace AtkBattery {
                 CloudNotice=notice,
                 CloudMirrorOnly=true,
                 SponsorDirectAvailable=hasSponsorPkg,
-                GhProxies=ghProxies.Length>0?ghProxies:null
+                GhProxies=ghProxies.Length>0?ghProxies:null,
+                RolloutPercent=channel.RolloutPercent
             };
         }
 

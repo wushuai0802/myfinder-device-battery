@@ -14,6 +14,10 @@ param(
     [string]$XunleiExtractCode='uigr',
     [string]$Notice='已启用国内四网盘直连分发，支持单文件 .exe 一键安装版或免解压完整文件夹版（绿色版勿只下载单个 .bat/.exe）。',
     [string]$MinSupportedVersion='',
+    [int]$RolloutPercent=100,
+    [int]$BetaRolloutPercent=100,
+    [string]$MinSafeVersion='',
+    [string[]]$RevokedVersions=@(),
     [Parameter(Mandatory=$true)][long]$Seq,
     [int]$ValidDays=90,
     [string]$KeyId='primary',
@@ -56,6 +60,25 @@ if(-not [string]::IsNullOrWhiteSpace($BetaVersion) -and $BetaVersion -notmatch '
 }
 if(-not [string]::IsNullOrWhiteSpace($MinSupportedVersion) -and $MinSupportedVersion -notmatch '^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$') {
     throw 'Invalid -MinSupportedVersion.'
+}
+if($RolloutPercent -lt 0 -or $RolloutPercent -gt 100) { throw 'RolloutPercent must be between 0 and 100.' }
+if($BetaRolloutPercent -lt 0 -or $BetaRolloutPercent -gt 100) { throw 'BetaRolloutPercent must be between 0 and 100.' }
+$semverStrict='^(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)(?:-beta\.(?:0|[1-9][0-9]*))?$'
+if(-not [string]::IsNullOrWhiteSpace($MinSafeVersion) -and $MinSafeVersion -cnotmatch $semverStrict) {
+    throw 'Invalid -MinSafeVersion.'
+}
+$normalizedRevoked=New-Object 'System.Collections.Generic.List[string]'
+$revokedSeen=New-Object 'System.Collections.Generic.HashSet[string]' ([StringComparer]::OrdinalIgnoreCase)
+foreach($rawRev in @($RevokedVersions)) {
+    if([string]::IsNullOrWhiteSpace($rawRev)) { continue }
+    $cleanRev=$rawRev.Trim()
+    if($cleanRev -cnotmatch $semverStrict) { throw "Invalid version in -RevokedVersions: $cleanRev" }
+    if($revokedSeen.Add($cleanRev)) { $normalizedRevoked.Add($cleanRev) }
+}
+if($normalizedRevoked.Count -gt 64) { throw 'Too many entries in -RevokedVersions (maximum 64).' }
+if($revokedSeen.Contains($Version)) { throw "Refusing to revoke the active stable version: $Version" }
+if(-not [string]::IsNullOrWhiteSpace($BetaVersion) -and $revokedSeen.Contains($BetaVersion)) {
+    throw "Refusing to revoke the active beta version: $BetaVersion"
 }
 if(-not (Test-Path -LiteralPath $PrivateKeyPath -PathType Leaf) -or (Get-Item -LiteralPath $PrivateKeyPath).Length -gt 65536) {
     throw 'A private key XML file is required.'
@@ -181,6 +204,9 @@ $channels=[ordered]@{
         notes=$notes
     }
 }
+if($RolloutPercent -lt 100) {
+    $channels.stable.rollout_percent = $RolloutPercent
+}
 if(-not [string]::IsNullOrWhiteSpace($PackageDirectory)) {
     $channels.stable.sponsor_package = Build-SponsorPackageMetadata $PackageDirectory $Version $publicKey
 }
@@ -190,6 +216,9 @@ if(-not [string]::IsNullOrWhiteSpace($BetaVersion)) {
         published_at_utc=$publishedAt
         highlights=@(Normalize-Highlights $BetaHighlights)
         notes=$betaNotes
+    }
+    if($BetaRolloutPercent -lt 100) {
+        $channels.beta.rollout_percent = $BetaRolloutPercent
     }
     if(-not [string]::IsNullOrWhiteSpace($BetaPackageDirectory)) {
         $channels.beta.sponsor_package = Build-SponsorPackageMetadata $BetaPackageDirectory $BetaVersion $publicKey
@@ -206,6 +235,12 @@ $manifest=[ordered]@{
 }
 if(-not [string]::IsNullOrWhiteSpace($MinSupportedVersion)) {
     $manifest.min_supported_version=$MinSupportedVersion
+}
+if(-not [string]::IsNullOrWhiteSpace($MinSafeVersion)) {
+    $manifest.min_safe_version=$MinSafeVersion
+}
+if($normalizedRevoked.Count -gt 0) {
+    $manifest.revoked=[System.Collections.ArrayList]@($normalizedRevoked.ToArray())
 }
 if(-not [string]::IsNullOrWhiteSpace($Notice)) {
     $manifest.notice=$Notice

@@ -110,6 +110,304 @@ function Get-DeviceBatteryShortcutNames {
     @($names | Select-Object -Unique)
 }
 
+function Move-DeviceBatteryFileAtomic([string]$SourcePath,[string]$DestinationPath) {
+    if(-not ('DeviceBatteryUpdate.AtomicFile' -as [type])) {
+        Add-Type -TypeDefinition @'
+using System;
+using System.IO;
+using System.Runtime.InteropServices;
+namespace DeviceBatteryUpdate {
+    public static class AtomicFile {
+        const uint MoveFileReplaceExisting = 0x1u;
+        [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+        [DllImport("kernel32.dll", SetLastError = true, CharSet = CharSet.Unicode, ExactSpelling = true)]
+        static extern bool MoveFileExW(string existingFileName, string newFileName, uint flags);
+        public static void Replace(string sourcePath, string destinationPath) {
+            if (String.IsNullOrEmpty(sourcePath)) throw new ArgumentNullException("sourcePath");
+            if (String.IsNullOrEmpty(destinationPath)) throw new ArgumentNullException("destinationPath");
+            string fullSource = Path.GetFullPath(sourcePath);
+            string fullDestination = Path.GetFullPath(destinationPath);
+            if (MoveFileExW(fullSource, fullDestination, MoveFileReplaceExisting)) return;
+            int error = Marshal.GetLastWin32Error();
+            if (error == 5) throw new UnauthorizedAccessException("Access to the path is denied.");
+            if (error == 2) throw new FileNotFoundException("Could not find file.", fullSource);
+            if (error == 3) throw new DirectoryNotFoundException("Could not find part of the path.");
+            if (error == 123 || error == 161) throw new ArgumentException("Invalid file path.");
+            throw new IOException("Atomic file replace failed (Win32 error " + error + ").", unchecked((int)(0x80070000u | (uint)error)));
+        }
+    }
+}
+'@
+    }
+    [DeviceBatteryUpdate.AtomicFile]::Replace($SourcePath,$DestinationPath)
+}
+
+function Write-DeviceBatteryTextAtomic([string]$Path,[string]$Content) {
+    $full=[IO.Path]::GetFullPath($Path)
+    $parent=Split-Path -Parent $full
+    if(-not [string]::IsNullOrEmpty($parent)){New-Item -ItemType Directory -Path $parent -Force|Out-Null}
+    $temporary=$full+'.'+[Guid]::NewGuid().ToString('N').Substring(0,8)+'.tmp'
+    try {
+        [IO.File]::WriteAllText($temporary,$Content,(New-Object Text.UTF8Encoding($false)))
+        Move-DeviceBatteryFileAtomic $temporary $full
+    }finally{if(Test-Path -LiteralPath $temporary){Remove-Item -LiteralPath $temporary -Force -ErrorAction SilentlyContinue}}
+}
+
+function Test-DeviceBatterySlotName([string]$SlotName) {
+    if([string]::IsNullOrEmpty($SlotName)){return $false}
+    return $SlotName -cmatch '\Aapp-(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(?:-beta\.(0|[1-9][0-9]*))?\z'
+}
+
+function Remove-DeviceBatteryTreeSafe([string]$DirectoryPath,[switch]$BestEffort) {
+    $warnings=New-Object 'System.Collections.Generic.List[string]'
+    if([string]::IsNullOrWhiteSpace($DirectoryPath) -or -not (Test-Path -LiteralPath $DirectoryPath)){
+        return [pscustomobject]@{Removed=$true;Warnings=@()}
+    }
+    $full=[IO.Path]::GetFullPath($DirectoryPath).TrimEnd([char]92)
+    $rootItem=Get-Item -LiteralPath $full -Force -ErrorAction Stop
+    if(($rootItem.Attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0){
+        $msg='Refused to delete reparse-point directory: '+$full
+        if($BestEffort){$warnings.Add($msg);return [pscustomobject]@{Removed=$false;Warnings=$warnings.ToArray()}}
+        throw $msg
+    }
+    $dirs=New-Object 'System.Collections.Generic.List[string]'
+    $stack=New-Object 'System.Collections.Generic.Stack[string]'
+    $stack.Push($full)
+    while($stack.Count -gt 0){
+        $dir=$stack.Pop()
+        $dirItem=Get-Item -LiteralPath $dir -Force -ErrorAction Stop
+        if(($dirItem.Attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0){
+            $msg='Refused to traverse reparse point: '+$dir
+            if($BestEffort){$warnings.Add($msg);return [pscustomobject]@{Removed=$false;Warnings=$warnings.ToArray()}}
+            throw $msg
+        }
+        $dirs.Add($dir)
+        foreach($item in @(Get-ChildItem -LiteralPath $dir -Force -ErrorAction Stop)){
+            if(($item.Attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0){
+                $msg='Refused to delete reparse point entry: '+$item.FullName
+                if($BestEffort){$warnings.Add($msg);continue}
+                throw $msg
+            }
+            if($item.PSIsContainer){
+                $stack.Push($item.FullName)
+            } else {
+                try { Remove-Item -LiteralPath $item.FullName -Force -ErrorAction Stop }
+                catch {
+                    if(-not $BestEffort){throw}
+                    $warnings.Add($item.FullName+': '+$_.Exception.Message)
+                }
+            }
+        }
+    }
+    $orderedDirs=@($dirs) | Sort-Object { $_.Length } -Descending
+    foreach($dir in $orderedDirs){
+        try {
+            if((Test-Path -LiteralPath $dir -PathType Container) -and @(Get-ChildItem -LiteralPath $dir -Force -ErrorAction SilentlyContinue).Count -eq 0){
+                Remove-Item -LiteralPath $dir -Force -ErrorAction Stop
+            }
+        } catch {
+            if(-not $BestEffort){throw}
+            $warnings.Add($dir+': '+$_.Exception.Message)
+        }
+    }
+    $removed=-not (Test-Path -LiteralPath $full)
+    return [pscustomobject]@{Removed=$removed;Warnings=$warnings.ToArray()}
+}
+
+function Resolve-DeviceBatteryInstallLayout([string]$Executable) {
+    if([string]::IsNullOrWhiteSpace($Executable)){return $null}
+    $exeFull=[IO.Path]::GetFullPath($Executable)
+    $outputs=Split-Path -Parent $exeFull
+    if([string]::IsNullOrWhiteSpace($outputs) -or (Split-Path -Leaf $outputs) -ine 'outputs'){return $null}
+    $payloadRoot=(Split-Path -Parent $outputs).TrimEnd([char]92)
+    $leaf=Split-Path -Leaf $payloadRoot
+    if(Test-DeviceBatterySlotName $leaf){
+        $parent=Split-Path -Parent $payloadRoot
+        if(-not [string]::IsNullOrWhiteSpace($parent)){
+            $parentTrim=$parent.TrimEnd([char]92)
+            if((Test-Path -LiteralPath (Join-Path $parentTrim 'current.json') -PathType Leaf) -or (Test-Path -LiteralPath (Join-Path $parentTrim '.myfinder-device-battery-install.json') -PathType Leaf)){
+                return [pscustomobject]@{Layout='slots';InstallRoot=$parentTrim;PayloadRoot=$payloadRoot;SlotName=$leaf}
+            }
+        }
+    }
+    return [pscustomobject]@{Layout='flat';InstallRoot=$payloadRoot;PayloadRoot=$payloadRoot;SlotName=''}
+}
+
+function Read-DeviceBatteryCurrentPointer([string]$InstallRoot) {
+    $path=Join-Path $InstallRoot 'current.json'
+    if(-not (Test-Path -LiteralPath $path -PathType Leaf)){return $null}
+    $item=Get-Item -LiteralPath $path -Force
+    if(($item.Attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0 -or $item.Length -le 0 -or $item.Length -gt 65536){return $null}
+    try {
+        $doc=Get-Content -LiteralPath $path -Raw -Encoding UTF8 | ConvertFrom-Json
+        if($null -eq $doc -or $doc.schema -ne 1 -or $doc.appId -cne $script:DeviceBatteryAppId){return $null}
+        if(-not (Test-DeviceBatterySlotName ([string]$doc.activeSlot))){return $null}
+        if(-not [string]::IsNullOrEmpty([string]$doc.previousSlot) -and -not (Test-DeviceBatterySlotName ([string]$doc.previousSlot))){return $null}
+        return $doc
+    } catch { return $null }
+}
+
+function Write-DeviceBatteryCurrentPointer([string]$InstallRoot,[string]$ActiveVersion,[string]$ActiveSlot,[string]$PreviousVersion='',[string]$PreviousSlot='') {
+    if(-not (Test-DeviceBatterySlotName $ActiveSlot)){throw ('Invalid active slot name: '+$ActiveSlot)}
+    if(-not [string]::IsNullOrEmpty($PreviousSlot) -and -not (Test-DeviceBatterySlotName $PreviousSlot)){throw ('Invalid previous slot name: '+$PreviousSlot)}
+    $doc=[ordered]@{
+        schema=1
+        appId=$script:DeviceBatteryAppId
+        activeVersion=$ActiveVersion
+        activeSlot=$ActiveSlot
+        previousVersion=$PreviousVersion
+        previousSlot=$PreviousSlot
+        updatedAtUtc=[DateTime]::UtcNow.ToString('o')
+    }
+    Write-DeviceBatteryTextAtomic (Join-Path $InstallRoot 'current.json') ($doc | ConvertTo-Json -Depth 4)
+}
+
+function Read-DeviceBatterySlotJournal([string]$InstallRoot) {
+    $path=Join-Path $InstallRoot 'slot-journal.json'
+    if(-not (Test-Path -LiteralPath $path -PathType Leaf)){return $null}
+    $item=Get-Item -LiteralPath $path -Force
+    if(($item.Attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0 -or $item.Length -le 0 -or $item.Length -gt 65536){return $null}
+    try {
+        $doc=Get-Content -LiteralPath $path -Raw -Encoding UTF8 | ConvertFrom-Json
+        if($null -eq $doc -or $doc.schema -ne 1 -or $doc.appId -cne $script:DeviceBatteryAppId){return $null}
+        return $doc
+    } catch { return $null }
+}
+
+function Write-DeviceBatterySlotJournal([string]$InstallRoot,[string]$TransactionId,[string]$State,[string]$TargetVersion,[string]$TargetSlot,[string]$PreviousVersion='',[string]$PreviousSlot='',[string]$PreviousLayout='slots') {
+    $doc=[ordered]@{
+        schema=1
+        appId=$script:DeviceBatteryAppId
+        transactionId=$TransactionId
+        state=$State
+        targetVersion=$TargetVersion
+        targetSlot=$TargetSlot
+        previousVersion=$PreviousVersion
+        previousSlot=$PreviousSlot
+        previousLayout=$PreviousLayout
+        updatedAtUtc=[DateTime]::UtcNow.ToString('o')
+    }
+    Write-DeviceBatteryTextAtomic (Join-Path $InstallRoot 'slot-journal.json') ($doc | ConvertTo-Json -Depth 4)
+}
+
+function Test-DeviceBatterySlotComplete([string]$SlotRoot) {
+    try {
+        if([string]::IsNullOrWhiteSpace($SlotRoot) -or -not (Test-Path -LiteralPath $SlotRoot -PathType Container)){return $false}
+        Assert-DeviceBatteryNoReparseAncestors $SlotRoot
+        foreach($req in @('outputs\AtkMouseBattery.exe','engine\server.py','engine\runtime\python.exe','package-manifest.json')){
+            $p=Join-Path $SlotRoot $req
+            if(-not (Test-Path -LiteralPath $p -PathType Leaf)){return $false}
+        }
+        $null=Read-DeviceBatteryPackageManifest $SlotRoot
+        return $true
+    } catch { return $false }
+}
+
+function Repair-DeviceBatterySlotJournal([string]$InstallRoot,[string]$DataDirectory) {
+    $repaired=$false
+    $action='none'
+    $removedStaging=0
+    $warnings=New-Object 'System.Collections.Generic.List[string]'
+    if([string]::IsNullOrWhiteSpace($InstallRoot) -or -not (Test-Path -LiteralPath $InstallRoot -PathType Container)){
+        return [pscustomobject]@{Repaired=$false;Action='missing-root';ActiveSlot='';RemovedStagingCount=0;Warnings=@()}
+    }
+    $rootFull=[IO.Path]::GetFullPath($InstallRoot).TrimEnd([char]92)
+    try { Assert-DeviceBatteryNoReparseAncestors $rootFull } catch {
+        return [pscustomobject]@{Repaired=$false;Action='reparse-refused';ActiveSlot='';RemovedStagingCount=0;Warnings=@($_.Exception.Message)}
+    }
+    foreach($entry in @(Get-ChildItem -LiteralPath $rootFull -Directory -Force -ErrorAction SilentlyContinue)){
+        if($entry.Name -cmatch '\Aapp-.*\.staging-[0-9a-f]{32}\z'){
+            if(($entry.Attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0){continue}
+            $res=Remove-DeviceBatteryTreeSafe $entry.FullName -BestEffort
+            if($res.Removed){$removedStaging++;$repaired=$true}
+            foreach($w in @($res.Warnings)){$warnings.Add($w)}
+        }
+    }
+    $pointer=Read-DeviceBatteryCurrentPointer $rootFull
+    $activeSlot=if($pointer){[string]$pointer.activeSlot}else{''}
+    $journal=Read-DeviceBatterySlotJournal $rootFull
+    if($null -ne $journal){
+        $jState=[string]$journal.state
+        $jTarget=[string]$journal.targetSlot
+        $jPrev=[string]$journal.previousSlot
+        $jPrevVer=[string]$journal.previousVersion
+        $jPrevLayout=[string]$journal.previousLayout
+        $jTx=if([string]::IsNullOrWhiteSpace([string]$journal.transactionId)){[Guid]::NewGuid().ToString('N')}else{[string]$journal.transactionId}
+        if($jState -ceq 'staging'){
+            if((Test-DeviceBatterySlotName $jTarget) -and ($jTarget -ine $activeSlot)){
+                $targetPath=Join-Path $rootFull $jTarget
+                if((Test-Path -LiteralPath $targetPath -PathType Container) -and -not (Test-DeviceBatterySlotComplete $targetPath)){
+                    $del=Remove-DeviceBatteryTreeSafe $targetPath -BestEffort
+                    foreach($w in @($del.Warnings)){$warnings.Add($w)}
+                }
+            }
+            Write-DeviceBatterySlotJournal $rootFull $jTx 'rolled_back' ([string]$journal.targetVersion) $jTarget $jPrevVer $jPrev $jPrevLayout
+            $repaired=$true
+            $action='cleaned-staging-journal'
+        } elseif($jState -ceq 'switching'){
+            $targetOk=(Test-DeviceBatterySlotName $jTarget) -and (Test-DeviceBatterySlotComplete (Join-Path $rootFull $jTarget))
+            if(-not $targetOk){
+                if($jPrevLayout -ceq 'flat'){
+                    $flatExe=Join-Path $rootFull 'outputs\AtkMouseBattery.exe'
+                    if(Test-Path -LiteralPath $flatExe -PathType Leaf){
+                        $ptrPath=Join-Path $rootFull 'current.json'
+                        if(Test-Path -LiteralPath $ptrPath -PathType Leaf){
+                            Remove-Item -LiteralPath $ptrPath -Force -ErrorAction SilentlyContinue
+                        }
+                        $activeSlot=''
+                        Write-DeviceBatterySlotJournal $rootFull $jTx 'rolled_back' ([string]$journal.targetVersion) $jTarget $jPrevVer '' 'flat'
+                        $repaired=$true
+                        $action='reverted-to-flat'
+                    }
+                } elseif((Test-DeviceBatterySlotName $jPrev) -and (Test-DeviceBatterySlotComplete (Join-Path $rootFull $jPrev))){
+                    Write-DeviceBatteryCurrentPointer $rootFull $jPrevVer $jPrev '' ''
+                    $activeSlot=$jPrev
+                    Write-DeviceBatterySlotJournal $rootFull $jTx 'rolled_back' ([string]$journal.targetVersion) $jTarget $jPrevVer $jPrev 'slots'
+                    $repaired=$true
+                    $action='reverted-to-previous-slot'
+                }
+                if((Test-DeviceBatterySlotName $jTarget) -and ($jTarget -ine $activeSlot)){
+                    $badPath=Join-Path $rootFull $jTarget
+                    if(Test-Path -LiteralPath $badPath -PathType Container){
+                        $del=Remove-DeviceBatteryTreeSafe $badPath -BestEffort
+                        foreach($w in @($del.Warnings)){$warnings.Add($w)}
+                    }
+                }
+            }
+        }
+    }
+    if([string]::IsNullOrEmpty($action) -or $action -ceq 'none'){
+        if($removedStaging -gt 0){$action='cleaned-staging-dirs'}
+    }
+    return [pscustomobject]@{Repaired=$repaired;Action=$action;ActiveSlot=$activeSlot;RemovedStagingCount=$removedStaging;Warnings=$warnings.ToArray()}
+}
+
+function Invoke-DeviceBatterySlotGc([string]$InstallRoot,[string[]]$KeepSlots) {
+    $removed=New-Object 'System.Collections.Generic.List[string]'
+    $warnings=New-Object 'System.Collections.Generic.List[string]'
+    if([string]::IsNullOrWhiteSpace($InstallRoot) -or -not (Test-Path -LiteralPath $InstallRoot -PathType Container)){
+        return [pscustomobject]@{RemovedSlots=@();Warnings=@()}
+    }
+    $keepSet=New-Object 'System.Collections.Generic.HashSet[string]' ([StringComparer]::OrdinalIgnoreCase)
+    foreach($k in @($KeepSlots)){
+        if(-not [string]::IsNullOrWhiteSpace($k)){$null=$keepSet.Add($k)}
+    }
+    $rootFull=[IO.Path]::GetFullPath($InstallRoot).TrimEnd([char]92)
+    foreach($dir in @(Get-ChildItem -LiteralPath $rootFull -Directory -Force -ErrorAction SilentlyContinue)){
+        if(-not (Test-DeviceBatterySlotName $dir.Name)){continue}
+        if(($dir.Attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0){continue}
+        if($keepSet.Contains($dir.Name)){continue}
+        if(@(Get-DeviceBatteryOwnedProcesses $rootFull -SlotRoot $dir.FullName).Count -gt 0){
+            $warnings.Add('Skipped slot GC for running slot '+$dir.Name)
+            continue
+        }
+        $res=Remove-DeviceBatteryTreeSafe $dir.FullName -BestEffort
+        if($res.Removed){$removed.Add($dir.Name)}
+        foreach($w in @($res.Warnings)){$warnings.Add($dir.Name+': '+$w)}
+    }
+    return [pscustomobject]@{RemovedSlots=$removed.ToArray();Warnings=$warnings.ToArray()}
+}
+
 function Read-DeviceBatteryReceipt([string]$DataDirectory) {
     $path=Join-Path $DataDirectory 'install.json'
     if(-not (Test-Path -LiteralPath $path -PathType Leaf)){return $null}
@@ -132,8 +430,11 @@ function Read-DeviceBatteryReceipt([string]$DataDirectory) {
 }
 
 function Test-DeviceBatteryShortcut($Shortcut,[string[]]$KnownExecutables) {
-    if([IO.Path]::GetFileName($Shortcut.TargetPath) -ine 'AtkMouseBattery.exe'){return $false}
-    if([string]$Shortcut.Arguments -notin @('','--show')){return $false}
+    $fileName=[IO.Path]::GetFileName($Shortcut.TargetPath)
+    $args=[string]$Shortcut.Arguments
+    $isApp=($fileName -ieq 'AtkMouseBattery.exe') -and ($args -in @('','--show'))
+    $isLauncher=($fileName -ieq (Get-DeviceBatteryLauncherName)) -and ($args -in @('','--show','--silent','--quiet'))
+    if(-not $isApp -and -not $isLauncher){return $false}
     if($Shortcut.TargetPath -in $KnownExecutables){return $true}
     return $Shortcut.Description -like 'Start the MyFinder mouse and headset battery indicator*' -or
         $Shortcut.Description -like 'Open the MyFinder mouse and headset battery indicator*' -or
@@ -162,8 +463,18 @@ function Get-DeviceBatteryStartupState([string]$StartupDirectory,[string]$Expect
         if(-not $found){return [pscustomobject]@{Status='missing';TargetExists=$false;ArgumentsValid=$false;Reason='Startup shortcut is missing.'}}
         $shortcut=$shell.CreateShortcut($found.Path)
         $exists=Test-Path -LiteralPath $shortcut.TargetPath -PathType Leaf
-        $arguments=[string]$shortcut.Arguments -eq ''
-        if(-not $exists -or -not $arguments -or ($ExpectedExecutable -and $shortcut.TargetPath -ine $ExpectedExecutable)) {
+        $args=[string]$shortcut.Arguments
+        $directMatch=($args -eq '') -and ((-not $ExpectedExecutable) -or ($shortcut.TargetPath -ieq $ExpectedExecutable))
+        $launcherMatch=$false
+        if(-not $directMatch -and $ExpectedExecutable){
+            $layout=Resolve-DeviceBatteryInstallLayout $ExpectedExecutable
+            if($layout -and $layout.Layout -ceq 'slots'){
+                $expectedLauncher=Join-Path $layout.InstallRoot (Get-DeviceBatteryLauncherName)
+                $launcherMatch=($shortcut.TargetPath -ieq $expectedLauncher) -and ($args -in @('--silent','--quiet'))
+            }
+        }
+        $arguments=($args -eq '') -or $launcherMatch
+        if(-not $exists -or (-not $directMatch -and -not $launcherMatch)) {
             return [pscustomobject]@{Status='invalid-target';TargetExists=$exists;ArgumentsValid=$arguments;Reason='Startup target or arguments do not match this installation.'}
         }
         $approval=Get-DeviceBatteryStartupApproval $found.Name
@@ -375,11 +686,27 @@ function Remove-DeviceBatteryMigratedInstallation([string]$OldInstallDirectory,$
     return [pscustomobject]@{RemovedCount=$removed;PreservedCount=$preserved;Warnings=$warnings.ToArray()}
 }
 
-function Get-DeviceBatteryOwnedProcesses([string]$InstallDirectory) {
-    $owned=@((Join-Path $InstallDirectory 'outputs\AtkMouseBattery.exe'),
-        (Join-Path $InstallDirectory 'outputs\MyFinderBtBridge.exe'),
-        (Join-Path $InstallDirectory 'plugins\transparent-skin-widget\MyFinderSkinWidget.exe'),
-        (Join-Path $InstallDirectory 'engine\runtime\python.exe'),(Join-Path $InstallDirectory 'engine\runtime\pythonw.exe'))
+function Get-DeviceBatteryOwnedProcesses([string]$InstallDirectory,[string]$SlotRoot='') {
+    $ownedList=New-Object 'System.Collections.Generic.List[string]'
+    $roots=New-Object 'System.Collections.Generic.List[string]'
+    if(-not [string]::IsNullOrWhiteSpace($SlotRoot)){
+        $roots.Add($SlotRoot)
+    } else {
+        $roots.Add($InstallDirectory)
+        if(Test-Path -LiteralPath $InstallDirectory -PathType Container){
+            foreach($dir in @(Get-ChildItem -LiteralPath $InstallDirectory -Directory -Force -ErrorAction SilentlyContinue)){
+                if((Test-DeviceBatterySlotName $dir.Name) -and (($dir.Attributes -band [IO.FileAttributes]::ReparsePoint) -eq 0)){
+                    $roots.Add($dir.FullName)
+                }
+            }
+        }
+    }
+    foreach($r in $roots){
+        foreach($rel in @('outputs\AtkMouseBattery.exe','outputs\MyFinderBtBridge.exe','plugins\transparent-skin-widget\MyFinderSkinWidget.exe','engine\runtime\python.exe','engine\runtime\pythonw.exe')){
+            $ownedList.Add((Join-Path $r $rel))
+        }
+    }
+    $owned=$ownedList.ToArray()
     foreach($process in @(Get-Process -Name AtkMouseBattery,MyFinderSkinWidget,MyFinderBtBridge,python,pythonw -ErrorAction SilentlyContinue)) {
         try {if($process.Path -in $owned){$process}}catch{}
     }
@@ -431,7 +758,9 @@ function Install-DeviceBattery {
         [Parameter(Mandatory=$true)][string]$DataDirectory,
         [Parameter(Mandatory=$true)][string]$StartupDirectory,
         [Parameter(Mandatory=$true)][string]$ProgramsDirectory,
-        [switch]$PreserveStartup
+        [switch]$PreserveStartup,
+        [switch]$UseSlots,
+        [switch]$DeferSlotCommit
     )
     if([Environment]::OSVersion.Platform -ne [PlatformID]::Win32NT -or [Environment]::OSVersion.Version.Major -lt 10 -or -not [Environment]::Is64BitOperatingSystem){throw 'Windows 10/11 x64 is required.'}
     $framework=[Microsoft.Win32.Registry]::GetValue('HKEY_LOCAL_MACHINE\SOFTWARE\Microsoft\NET Framework Setup\NDP\v4\Full','Release',$null)
@@ -439,6 +768,185 @@ function Install-DeviceBattery {
     $source=[IO.Path]::GetFullPath($SourceRoot).TrimEnd([char]92)
     $package=Read-DeviceBatteryPackageManifest $source
     $target=Assert-DeviceBatteryInstallDirectory $InstallDirectory $source $DataDirectory
+    $receipt=Read-DeviceBatteryReceipt $DataDirectory
+    $existingPointer=Read-DeviceBatteryCurrentPointer $target
+    $effectiveSlots=$UseSlots.IsPresent -or ($null -ne $existingPointer)
+    if($effectiveSlots){
+        New-Item -ItemType Directory -Path $target -Force | Out-Null
+        $null=Repair-DeviceBatterySlotJournal $target $DataDirectory
+        $existingPointer=Read-DeviceBatteryCurrentPointer $target
+        $marker=Join-Path $target '.myfinder-device-battery-install.json'
+        $launcherName=Get-DeviceBatteryLauncherName
+        $launcherSource=Join-Path $source $launcherName
+        $launcherDest=Join-Path $target $launcherName
+        $slotName='app-'+$package.version
+        $slotPath=Join-Path $target $slotName
+        $slotExe=Join-Path $slotPath 'outputs\AtkMouseBattery.exe'
+        $previousLayout=if($null -ne $existingPointer){'slots'}elseif($null -ne $receipt){'flat'}else{'none'}
+        $previousSlot=if($null -ne $existingPointer){[string]$existingPointer.activeSlot}else{''}
+        $previousVersion=if($null -ne $existingPointer){[string]$existingPointer.activeVersion}elseif($null -ne $receipt){[string]$receipt.Version}else{''}
+        $files=@($package.files)+@([pscustomobject]@{path='package-manifest.json';length=(Get-Item -LiteralPath (Join-Path $source 'package-manifest.json')).Length;sha256=(Get-DeviceBatteryFileHash (Join-Path $source 'package-manifest.json')).ToLowerInvariant()})
+        $known=@((Join-Path $source 'outputs\AtkMouseBattery.exe'),(Join-Path $target 'outputs\AtkMouseBattery.exe'),$slotExe,$launcherDest)
+        if($receipt){
+            $known+=Join-Path $receipt.InstallDirectory 'outputs\AtkMouseBattery.exe'
+            $known+=Join-Path $receipt.InstallDirectory $launcherName
+            if(-not [string]::IsNullOrWhiteSpace([string]$receipt.ExecutablePath)){$known+=[string]$receipt.ExecutablePath}
+        }
+        $name=Get-DeviceBatteryShortcutName;$shell=New-DeviceBatteryShortcutShell
+        $startupLink=@{Path=(Join-Path $StartupDirectory $name);Arguments='--silent';Description='MyFinder Device Battery - start quietly at login.'}
+        $manualLink=@{Path=(Join-Path $ProgramsDirectory $name);Arguments='--show';Description='MyFinder Device Battery - open the device panel.'}
+        $links=@($startupLink,$manualLink)
+        if($PreserveStartup) {
+            $startupLinks=@(foreach($candidate in (Get-DeviceBatteryShortcutNames)) {
+                $path=Join-Path $StartupDirectory $candidate
+                if(Test-Path -LiteralPath $path){@{Path=$path;Arguments='--silent';Description=$startupLink.Description}}
+            })
+            $links=$startupLinks+@($manualLink)
+            if($startupLinks.Count -gt 0){$startupLink=$startupLinks[0]}
+        }
+        foreach($link in $links) {
+            if((Test-Path -LiteralPath $link.Path) -and -not (Test-DeviceBatteryShortcut ($shell.CreateShortcut($link.Path)) $known)){
+                throw ('An unrelated shortcut will not be overwritten: '+$link.Path)
+            }
+        }
+        if(-not $PreserveStartup) {
+            foreach($candidate in (Get-DeviceBatteryShortcutNames)) {
+                $approval=Get-DeviceBatteryStartupApproval $candidate
+                if($null -ne $approval -and ($approval.Length -lt 1 -or $approval[0] -notin @(2,6))){
+                    throw 'Windows previously disabled or has an unknown decision for this startup item. Review Startup Apps before installing autostart.'
+                }
+            }
+        }
+        $txId=[Guid]::NewGuid().ToString('N')
+        $stagingPath=Join-Path $target ($slotName+'.staging-'+$txId)
+        $backupOldSlot=''
+        $undoRoot=Join-Path ([IO.Path]::GetTempPath()) ('myfinder-slot-undo-'+$txId)
+        $undo=New-Object 'System.Collections.Generic.List[object]'
+        $createdNewSlot=$false
+        $journalWritten=$false
+        $slotSwapped=$false
+        $launcherChanged=$false
+        $payloadChanged=$true
+        New-Item -ItemType Directory -Path $stagingPath -Force | Out-Null
+        New-Item -ItemType Directory -Path $undoRoot -Force | Out-Null
+        try {
+            Write-DeviceBatterySlotJournal $target $txId 'staging' $package.version $slotName $previousVersion $previousSlot $previousLayout
+            $journalWritten=$true
+            foreach($entry in $files) {
+                $to=Resolve-DeviceBatteryPayloadPath $stagingPath ([string]$entry.path)
+                New-Item -ItemType Directory -Path (Split-Path -Parent $to) -Force | Out-Null
+                Copy-Item -LiteralPath (Resolve-DeviceBatteryPayloadPath $source ([string]$entry.path)) -Destination $to -ErrorAction Stop
+            }
+            $null=Read-DeviceBatteryPackageManifest $stagingPath
+            if(Test-Path -LiteralPath $slotPath){
+                if(@(Get-DeviceBatteryOwnedProcesses $target -SlotRoot $slotPath).Count -gt 0){
+                    throw "MyFinder 设备电量仍在运行。请在任务栏托盘图标上右键选择‘退出’（读取组件会一并关闭），然后重新运行安装。"
+                }
+                $backupOldSlot=Join-Path $target ($slotName+'.prev-'+$txId)
+                [IO.Directory]::Move($slotPath,$backupOldSlot)
+            } else {
+                $createdNewSlot=$true
+            }
+            [IO.Directory]::Move($stagingPath,$slotPath)
+            $slotSwapped=$true
+            if(Get-Command Unblock-File -ErrorAction SilentlyContinue){
+                Get-ChildItem -LiteralPath $slotPath -Recurse -File -ErrorAction SilentlyContinue | ForEach-Object { try{Unblock-File -LiteralPath $_.FullName -ErrorAction SilentlyContinue}catch{} }
+            }
+            if(Test-Path -LiteralPath $launcherSource -PathType Leaf){
+                $srcLauncherHash=(Get-DeviceBatteryFileHash $launcherSource).ToLowerInvariant()
+                $needLauncherCopy=$true
+                if(Test-Path -LiteralPath $launcherDest -PathType Leaf){
+                    if((Get-DeviceBatteryFileHash $launcherDest).ToLowerInvariant() -ceq $srcLauncherHash){
+                        $needLauncherCopy=$false
+                    }
+                }
+                if($needLauncherCopy){
+                    Add-DeviceBatteryUndo $undo $launcherDest $undoRoot
+                    $launcherTmp=$launcherDest+'.'+$txId.Substring(0,8)+'.tmp'
+                    try {
+                        Copy-Item -LiteralPath $launcherSource -Destination $launcherTmp -Force -ErrorAction Stop
+                        Move-DeviceBatteryFileAtomic $launcherTmp $launcherDest
+                    } finally {
+                        if(Test-Path -LiteralPath $launcherTmp){Remove-Item -LiteralPath $launcherTmp -Force -ErrorAction SilentlyContinue}
+                    }
+                    if((Get-DeviceBatteryFileHash $launcherDest).ToLowerInvariant() -cne $srcLauncherHash){
+                        throw 'Launcher copy verification failed.'
+                    }
+                    $launcherChanged=$true
+                }
+            }
+            $nextPrevVer=if($slotName -ine $previousSlot){$previousVersion}elseif($null -ne $existingPointer){[string]$existingPointer.previousVersion}else{''}
+            $nextPrevSlot=if($slotName -ine $previousSlot){$previousSlot}elseif($null -ne $existingPointer){[string]$existingPointer.previousSlot}else{''}
+            Write-DeviceBatterySlotJournal $target $txId 'switching' $package.version $slotName $nextPrevVer $nextPrevSlot $previousLayout
+            $pointerPath=Join-Path $target 'current.json'
+            Add-DeviceBatteryUndo $undo $pointerPath $undoRoot
+            Write-DeviceBatteryCurrentPointer $target $package.version $slotName $nextPrevVer $nextPrevSlot
+            $rootFiles=New-Object 'System.Collections.Generic.List[object]'
+            foreach($entry in $files){
+                $rootFiles.Add([pscustomobject][ordered]@{path=($slotName+'/'+[string]$entry.path);length=$entry.length;sha256=$entry.sha256})
+            }
+            if(Test-Path -LiteralPath $launcherDest -PathType Leaf){
+                $rootFiles.Add([pscustomobject][ordered]@{path=$launcherName;length=(Get-Item -LiteralPath $launcherDest).Length;sha256=(Get-DeviceBatteryFileHash $launcherDest).ToLowerInvariant()})
+            }
+            $installed=[ordered]@{
+                AppId=$script:DeviceBatteryAppId;Schema=2;Version=$package.version;ConfigSchema=$package.configSchema;EngineSchema=$package.engineSchema;
+                Layout='slots';ActiveSlot=$slotName;LauncherExecutable=$launcherDest;
+                InstallDirectory=$target;ExecutablePath=$slotExe;InstalledAtUtc=(Get-Date).ToUniversalTime().ToString('o');Files=$rootFiles.ToArray()
+            }
+            $installedJson=$installed | ConvertTo-Json -Depth 8
+            foreach($path in @($marker,(Join-Path $DataDirectory 'install.json'))) {
+                Add-DeviceBatteryUndo $undo $path $undoRoot
+                Write-DeviceBatteryTextAtomic $path $installedJson
+            }
+            $shortcutTarget=if(Test-Path -LiteralPath $launcherDest -PathType Leaf){$launcherDest}else{$slotExe}
+            foreach($entry in $links) {
+                Add-DeviceBatteryUndo $undo $entry.Path $undoRoot
+                New-Item -ItemType Directory -Path (Split-Path -Parent $entry.Path) -Force | Out-Null
+                $shortcutArgs=if($shortcutTarget -ieq $launcherDest){$entry.Arguments}elseif($entry.Arguments -eq '--silent'){''}else{$entry.Arguments}
+                $shortcut=$shell.CreateShortcut($entry.Path);$shortcut.TargetPath=$shortcutTarget;$shortcut.Arguments=$shortcutArgs
+                $shortcut.WorkingDirectory=Split-Path -Parent $shortcutTarget;$shortcut.Description=$entry.Description;$shortcut.IconLocation=$shortcutTarget+',0';$shortcut.WindowStyle=1;$shortcut.Save()
+                $verified=$shell.CreateShortcut($entry.Path)
+                if($verified.TargetPath -ine $shortcutTarget -or $verified.Arguments -cne $shortcutArgs -or $verified.IconLocation -cne ($shortcutTarget+',0')){throw 'Shortcut verification failed.'}
+            }
+            if(-not $DeferSlotCommit){
+                Write-DeviceBatterySlotJournal $target $txId 'committed' $package.version $slotName $nextPrevVer $nextPrevSlot $previousLayout
+                $keepSlots=@($slotName)
+                if(-not [string]::IsNullOrEmpty($nextPrevSlot)){$keepSlots+=$nextPrevSlot}
+                $null=Invoke-DeviceBatterySlotGc $target $keepSlots
+            }
+            if(-not [string]::IsNullOrEmpty($backupOldSlot) -and (Test-Path -LiteralPath $backupOldSlot)){
+                $null=Remove-DeviceBatteryTreeSafe $backupOldSlot -BestEffort
+            }
+            try {Update-DeviceBatteryShellIcons $shortcutTarget $startupLink.Path $manualLink.Path} catch {}
+            return [pscustomobject]@{Version=$package.version;PayloadChanged=$payloadChanged;Layout='slots';SlotName=$slotName;LauncherChanged=$launcherChanged;InstalledExecutable=$slotExe;LauncherExecutable=$launcherDest;StartupShortcut=$startupLink.Path;ManualShortcut=$manualLink.Path;SettingsDirectory=$DataDirectory}
+        } catch {
+            $failure=$_
+            for($i=$undo.Count-1;$i -ge 0;$i--) {
+                $item=$undo[$i]
+                try {
+                    if($item.Backup){Copy-Item -LiteralPath $item.Backup -Destination $item.Path -Force -ErrorAction Stop}
+                    elseif(Test-Path -LiteralPath $item.Path -PathType Leaf){Remove-Item -LiteralPath $item.Path -Force -ErrorAction Stop}
+                } catch {}
+            }
+            if($slotSwapped){
+                if(-not [string]::IsNullOrEmpty($backupOldSlot) -and (Test-Path -LiteralPath $backupOldSlot)){
+                    try {
+                        $null=Remove-DeviceBatteryTreeSafe $slotPath -BestEffort
+                        if(-not (Test-Path -LiteralPath $slotPath)){[IO.Directory]::Move($backupOldSlot,$slotPath)}
+                    } catch {}
+                } elseif($createdNewSlot -and (Test-Path -LiteralPath $slotPath)){
+                    $null=Remove-DeviceBatteryTreeSafe $slotPath -BestEffort
+                }
+            }
+            if($journalWritten){
+                try { Write-DeviceBatterySlotJournal $target $txId 'rolled_back' $package.version $slotName $previousVersion $previousSlot $previousLayout } catch {}
+            }
+            if(Test-Path -LiteralPath $stagingPath){$null=Remove-DeviceBatteryTreeSafe $stagingPath -BestEffort}
+            throw $failure
+        } finally {
+            if(Test-Path -LiteralPath $undoRoot){$null=Remove-DeviceBatteryTreeSafe $undoRoot -BestEffort}
+        }
+    }
     $exe=Join-Path $target 'outputs\AtkMouseBattery.exe'
     $receipt=Read-DeviceBatteryReceipt $DataDirectory
     $marker=Join-Path $target '.myfinder-device-battery-install.json'
@@ -620,9 +1128,34 @@ function Uninstall-DeviceBatteryStartup {
             }
         }
         $owned.Add($marker)
+        if($receipt.Layout -ceq 'slots'){
+            foreach($metaName in @('current.json','slot-journal.json')){
+                $metaPath=Join-Path $target $metaName
+                if(Test-Path -LiteralPath $metaPath -PathType Leaf){
+                    $metaItem=Get-Item -LiteralPath $metaPath -Force
+                    if(($metaItem.Attributes -band [IO.FileAttributes]::ReparsePoint) -eq 0){$owned.Add($metaPath)}
+                }
+            }
+        }
     }
     foreach($path in $links){Remove-Item -LiteralPath $path -Force -ErrorAction Stop}
     foreach($path in $owned){Remove-Item -LiteralPath $path -Force -ErrorAction Stop}
+    if($RemoveProgram -and $receipt.Layout -ceq 'slots'){
+        foreach($dir in @(Get-ChildItem -LiteralPath $target -Directory -Force -ErrorAction SilentlyContinue)){
+            if((Test-DeviceBatterySlotName $dir.Name) -and (($dir.Attributes -band [IO.FileAttributes]::ReparsePoint) -eq 0)){
+                # Remove only empty directories so unknown or user-modified files inside slots are preserved.
+                $subDirs=@(Get-ChildItem -LiteralPath $dir.FullName -Directory -Recurse -Force -ErrorAction SilentlyContinue | Sort-Object { $_.FullName.Length } -Descending)
+                foreach($sub in $subDirs){
+                    if((($sub.Attributes -band [IO.FileAttributes]::ReparsePoint) -eq 0) -and @(Get-ChildItem -LiteralPath $sub.FullName -Force -ErrorAction SilentlyContinue).Count -eq 0){
+                        try { Remove-Item -LiteralPath $sub.FullName -Force -ErrorAction SilentlyContinue } catch {}
+                    }
+                }
+                if(@(Get-ChildItem -LiteralPath $dir.FullName -Force -ErrorAction SilentlyContinue).Count -eq 0){
+                    try { Remove-Item -LiteralPath $dir.FullName -Force -ErrorAction SilentlyContinue } catch {}
+                }
+            }
+        }
+    }
     if($RemoveProgram -and (Test-Path -LiteralPath (Join-Path $DataDirectory 'install.json'))){Remove-Item -LiteralPath (Join-Path $DataDirectory 'install.json') -Force}
     if($RemoveData) {
         # Delete only application-known leaf files, never recurse over user data.

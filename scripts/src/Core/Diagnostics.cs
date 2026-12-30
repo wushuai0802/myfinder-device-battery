@@ -315,12 +315,42 @@ namespace AtkBattery {
             if(TargetVersionReaderOverride!=null)return TargetVersionReaderOverride(target);
             try{var info=System.Diagnostics.FileVersionInfo.GetVersionInfo(target);return info==null?null:info.ProductVersion;}catch(Exception){return null;}
         }
+        internal static string ResolveSlotLauncherPath(string currentExe){
+            try{
+                if(String.IsNullOrWhiteSpace(currentExe))return null;
+                string exeDir=Path.GetDirectoryName(Path.GetFullPath(currentExe));
+                if(String.IsNullOrEmpty(exeDir))return null;
+                string payloadRoot=Path.GetDirectoryName(exeDir);
+                string installRoot,slotName;
+                if(!UpdateProcess.TryResolveSlotRoot(payloadRoot,out installRoot,out slotName))return null;
+                string launcher=Path.Combine(installRoot,"MyFinder Device Battery.exe");
+                if(!File.Exists(launcher)||ReadingCache.HasReparsePointInPath(launcher)||(File.GetAttributes(launcher)&FileAttributes.ReparsePoint)!=0)return null;
+                return Path.GetFullPath(launcher);
+            }catch(Exception ex){
+                SafeDiagnostic.Transition("startup","slot_launcher_resolve:"+ex.GetType().Name);
+                return null;
+            }
+        }
         // A live shortcut target that is a fixed install (matching install receipt) or a same-or-newer
         // build must never be silently re-pointed at another (portable/temporary) copy.
         internal static bool IsProtectedTarget(string target,string currentExe){
             try{
                 if(String.IsNullOrWhiteSpace(target)||!File.Exists(target))return false;
                 if(!String.IsNullOrWhiteSpace(currentExe)&&String.Equals(Path.GetFullPath(target),Path.GetFullPath(currentExe),StringComparison.OrdinalIgnoreCase))return false;
+                string targetFull=Path.GetFullPath(target);
+                if(String.Equals(Path.GetFileName(targetFull),"MyFinder Device Battery.exe",StringComparison.OrdinalIgnoreCase)){
+                    string targetDir=Path.GetDirectoryName(targetFull);
+                    if(!String.IsNullOrEmpty(targetDir)&&File.Exists(Path.Combine(targetDir,"current.json"))){
+                        string receiptPath=Path.Combine(DeviceSettings.DataDirectory,"install.json");
+                        if(File.Exists(receiptPath)&&!ReadingCache.HasReparsePointInPath(receiptPath)&&(File.GetAttributes(receiptPath)&FileAttributes.ReparsePoint)==0){
+                            var props=UpdateJson.Read<Dictionary<string,object>>(UpdateJson.ReadBytes(receiptPath,2097152),true);
+                            object locObj;
+                            if(props.TryGetValue("InstallDirectory",out locObj)&&locObj is string&&!String.IsNullOrWhiteSpace((string)locObj)&&Path.IsPathRooted((string)locObj)&&Path.GetFullPath((string)locObj).TrimEnd('\\').Equals(targetDir.TrimEnd('\\'),StringComparison.OrdinalIgnoreCase)){
+                                return true;
+                            }
+                        }
+                    }
+                }
                 bool receipt=InstallReceiptOverride!=null?InstallReceiptOverride(target):UpdateProcess.HasMatchingStableReceipt(target,DeviceSettings.DataDirectory);
                 if(receipt)return true;
                 UpdateVersion targetVersion,currentVersion;
@@ -362,15 +392,18 @@ namespace AtkBattery {
             }
         }
         static void WriteShortcut(string path,string fullExe) {
+            string launcher=ResolveSlotLauncherPath(fullExe);
+            string shortcutTarget=!String.IsNullOrEmpty(launcher)?launcher:fullExe;
+            string shortcutArgs=!String.IsNullOrEmpty(launcher)?"--silent":"";
             object native=new ShellLink();
             try {
                 var link=(IShellLinkW)native;
-                link.SetPath(fullExe);
-                link.SetArguments("");
-                link.SetWorkingDirectory(Path.GetDirectoryName(fullExe)??"");
+                link.SetPath(shortcutTarget);
+                link.SetArguments(shortcutArgs);
+                link.SetWorkingDirectory(Path.GetDirectoryName(shortcutTarget)??"");
                 link.SetDescription("MyFinder Device Battery - start quietly at login.");
                 link.SetShowCmd(1);
-                link.SetIconLocation(fullExe,0);
+                link.SetIconLocation(shortcutTarget,0);
                 ((IPersistFile)native).Save(Path.GetFullPath(path),true);
             } finally {
                 if(Marshal.IsComObject(native))Marshal.FinalReleaseComObject(native);
@@ -506,7 +539,7 @@ namespace AtkBattery {
                 ReadShortcut(path,out target,out args);
                 if(!String.IsNullOrEmpty(args)||String.IsNullOrWhiteSpace(target))return false;
                 if(IsProtectedTarget(target,exe))return false;
-                if(!String.Equals(Path.GetFileName(target),"AtkMouseBattery.exe",StringComparison.OrdinalIgnoreCase))return false;
+                if(!String.Equals(Path.GetFileName(target),"AtkMouseBattery.exe",StringComparison.OrdinalIgnoreCase)&&!String.Equals(Path.GetFileName(target),"MyFinder Device Battery.exe",StringComparison.OrdinalIgnoreCase))return false;
                 byte[] approval;
                 if(!TryReadApproval(ShortcutFileName,out approval))return false;
                 if(approval!=null&&(approval.Length==0||(approval[0]!=2&&approval[0]!=6)))return false;
@@ -520,7 +553,18 @@ namespace AtkBattery {
         }
         internal static string Evaluate(string target,string args,string expected,byte[] approval){
             if(String.IsNullOrWhiteSpace(target)||String.IsNullOrWhiteSpace(expected))return "目标失效";
-            try{if(!File.Exists(target)||!String.Equals(Path.GetFullPath(target),Path.GetFullPath(expected),StringComparison.OrdinalIgnoreCase)||!String.IsNullOrEmpty(args))return "目标失效";}catch(Exception){return "目标失效";}
+            try{
+                if(!File.Exists(target))return "目标失效";
+                string targetFull=Path.GetFullPath(target);
+                string expectedFull=Path.GetFullPath(expected);
+                bool matchesDirect=String.Equals(targetFull,expectedFull,StringComparison.OrdinalIgnoreCase)&&String.IsNullOrEmpty(args);
+                bool matchesLauncher=false;
+                if(!matchesDirect){
+                    string launcher=ResolveSlotLauncherPath(expected);
+                    matchesLauncher=!String.IsNullOrEmpty(launcher)&&String.Equals(targetFull,Path.GetFullPath(launcher),StringComparison.OrdinalIgnoreCase)&&(String.Equals(args,"--silent",StringComparison.Ordinal)||String.Equals(args,"--quiet",StringComparison.Ordinal));
+                }
+                if(!matchesDirect&&!matchesLauncher)return "目标失效";
+            }catch(Exception){return "目标失效";}
             if(approval!=null){if(approval.Length==0||approval[0]!=2&&approval[0]!=3&&approval[0]!=6&&approval[0]!=7)return "无法确认";if(approval[0]==3||approval[0]==7)return "Windows 已禁用";}return "已启用";
         }
     }

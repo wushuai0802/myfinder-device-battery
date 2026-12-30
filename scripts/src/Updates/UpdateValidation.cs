@@ -134,21 +134,114 @@ namespace AtkBattery {
         [DataMember(Name="cloud_mirror_only",EmitDefaultValue=false)] public bool CloudMirrorOnly {get;set;}
         [DataMember(Name="sponsor_direct",EmitDefaultValue=false)] public bool SponsorDirectAvailable {get;set;}
         [DataMember(Name="gh_proxies",EmitDefaultValue=false)] public string[] GhProxies {get;set;}
+        [DataMember(Name="rollout_percent",EmitDefaultValue=false)] public int? RolloutPercent {get;set;}
+        [DataMember(Name="urgent",EmitDefaultValue=false)] public bool Urgent {get;set;}
+        [DataMember(Name="urgent_reason",EmitDefaultValue=false)] public string UrgentReason {get;set;}
         internal string Version {get{return Tag!=null&&Tag.StartsWith("v",StringComparison.Ordinal)?Tag.Substring(1):Tag;}}
         internal string PageUrl {get{UpdateVersion.Parse(Version);return UpdateTrust.Repository+"/releases/tag/"+Uri.EscapeDataString(Tag);}}
+    }
+    internal static class UpdateRolloutPolicy {
+        internal static string GenerateSalt(){
+            byte[] bytes=new byte[16];
+            using(var rng=new RNGCryptoServiceProvider())rng.GetBytes(bytes);
+            return BitConverter.ToString(bytes).Replace("-","").ToLowerInvariant();
+        }
+        internal static bool IsValidSalt(string salt){
+            return !String.IsNullOrWhiteSpace(salt)&&Regex.IsMatch(salt.Trim(),@"\A[0-9a-fA-F]{16,128}\z",RegexOptions.CultureInvariant);
+        }
+        internal static int ComputeBucket(string salt,string targetVersion){
+            if(!IsValidSalt(salt))throw new InvalidDataException("Invalid rollout salt.");
+            UpdateVersion parsed=UpdateVersion.Parse(targetVersion);
+            byte[] input=Encoding.UTF8.GetBytes(salt.Trim().ToLowerInvariant()+"|"+parsed.ToString());
+            using(var sha=SHA256.Create()){
+                byte[] hash=sha.ComputeHash(input);
+                uint value=((uint)hash[0]<<24)|((uint)hash[1]<<16)|((uint)hash[2]<<8)|hash[3];
+                return (int)(value%100u);
+            }
+        }
+        internal static bool IsVersionRevoked(string version,string[] revokedVersions){
+            if(revokedVersions==null||revokedVersions.Length==0)return false;
+            UpdateVersion target;
+            if(!UpdateVersion.TryParse(version,out target))return false;
+            for(int i=0;i<revokedVersions.Length;i++){
+                UpdateVersion rev;
+                if(UpdateVersion.TryParse(revokedVersions[i],out rev)&&target.CompareTo(rev)==0)return true;
+            }
+            return false;
+        }
+        internal static bool TryGetUrgentReason(string currentVersion,string minSafeVersion,string[] revokedVersions,out string reason){
+            reason=null;
+            UpdateVersion cur;
+            if(!UpdateVersion.TryParse(currentVersion,out cur))return false;
+            if(IsVersionRevoked(currentVersion,revokedVersions)){
+                reason="revoked";
+                return true;
+            }
+            UpdateVersion minSafe;
+            if(!String.IsNullOrWhiteSpace(minSafeVersion)&&UpdateVersion.TryParse(minSafeVersion,out minSafe)&&cur.CompareTo(minSafe)<0){
+                reason="min_safe_version";
+                return true;
+            }
+            return false;
+        }
+        internal static bool IsEligibleForRollout(UpdateRelease release,string rolloutSalt,bool urgent){
+            if(release==null)return false;
+            int pct=release.RolloutPercent??100;
+            // 0% is a hard brake on the target release even for urgent upgrades.
+            if(pct<=0)return false;
+            if(pct>=100)return true;
+            // Revoked or below-min-safe clients bypass canary staging to reach a healthy release.
+            if(urgent)return true;
+            if(!IsValidSalt(rolloutSalt))return false;
+            return ComputeBucket(rolloutSalt,release.Version)<pct;
+        }
     }
     internal static class UpdateCatalog {
         // includeBeta is the user's "提醒测试版更新" choice; null keeps the installed channel
         // (betas only for beta installs).
         internal static UpdateRelease Select(IEnumerable<UpdateRelease> releases,string current,string skipped,bool? includeBeta=null){
+            string unusedHeld;int? unusedPct;
+            return Select(releases,current,skipped,includeBeta,null,null,null,out unusedHeld,out unusedPct);
+        }
+        internal static UpdateRelease Select(IEnumerable<UpdateRelease> releases,string current,string skipped,bool? includeBeta,string rolloutSalt,string minSafeVersion,string[] revokedVersions,out string heldVersion,out int? heldPercent){
+            heldVersion=null;heldPercent=null;
             UpdateVersion installed;if(!UpdateVersion.TryParse(current,out installed))return null;
-            UpdateRelease best=null;UpdateVersion bestVersion=installed;bool betas=includeBeta??installed.IsBeta;
+            string urgentReason;
+            bool urgent=UpdateRolloutPolicy.TryGetUrgentReason(current,minSafeVersion,revokedVersions,out urgentReason);
+            UpdateRelease best=null;UpdateVersion bestVersion=installed;UpdateVersion heldParsed=null;bool betas=includeBeta??installed.IsBeta;
             foreach(var item in releases??new UpdateRelease[0]){
-                UpdateVersion candidate;if(item==null||item.Draft||!UpdateVersion.TryParse(item.Version,out candidate)||!betas&&(item.Prerelease||candidate.IsBeta)||item.Version==skipped||candidate.CompareTo(bestVersion)<=0)continue;
+                UpdateVersion candidate;if(item==null||item.Draft||!UpdateVersion.TryParse(item.Version,out candidate)||!betas&&(item.Prerelease||candidate.IsBeta)||candidate.CompareTo(bestVersion)<=0)continue;
+                if(UpdateRolloutPolicy.IsVersionRevoked(item.Version,revokedVersions))continue;
+                if(!urgent&&item.Version==skipped)continue;
+                if(!UpdateRolloutPolicy.IsEligibleForRollout(item,rolloutSalt,urgent)){
+                    if(heldParsed==null||candidate.CompareTo(heldParsed)>0){
+                        heldParsed=candidate;
+                        heldVersion=item.Version;
+                        heldPercent=item.RolloutPercent;
+                    }
+                    continue;
+                }
                 best=item;bestVersion=candidate;
             }
-            // A skipped version is excluded above, so skipping a beta still offers a lower stable.
-            return best;
+            if(best==null)return null;
+            string targetReason=urgent?urgentReason:null;
+            if(best.Urgent==urgent&&String.Equals(best.UrgentReason,targetReason,StringComparison.Ordinal))return best;
+            return new UpdateRelease {
+                Tag=best.Tag,
+                Draft=best.Draft,
+                Prerelease=best.Prerelease,
+                Body=best.Body,
+                Assets=best.Assets,
+                CloudMirrors=best.CloudMirrors,
+                CloudNotice=best.CloudNotice,
+                Highlights=best.Highlights,
+                CloudMirrorOnly=best.CloudMirrorOnly,
+                SponsorDirectAvailable=best.SponsorDirectAvailable,
+                GhProxies=best.GhProxies,
+                RolloutPercent=best.RolloutPercent,
+                Urgent=urgent,
+                UrgentReason=targetReason
+            };
         }
         internal static Dictionary<string,UpdateAsset> ValidateAssets(UpdateRelease release,string version){
             if(release==null||release.Draft||release.Version!=version)throw new InvalidDataException("Release identity mismatch.");

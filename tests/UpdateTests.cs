@@ -1389,6 +1389,7 @@ static class UpdateTests {
             UpdateProcessHardeningGuards(root);
             LocalZipOfflineVerificationAndDialogTests(root);
             UpdateHealthAndPortableGuideTests(root);
+            RolloutAndEmergencyControls(root);
             using(var dialog=new UpdateDialog(Release("1.3.6"),true)){
                 var notes=dialog.Controls.Find("ReleaseNotes",true).Single() as TextBoxBase;Check(notes!=null&&notes.ReadOnly&&notes.Multiline&&notes.Text.Contains("<script>bad()</script>"),"malicious release notes shown as literal text by a native edit control");
                 dialog.Opacity=0;dialog.ShowInTaskbar=false;dialog.Show();Application.DoEvents();
@@ -1399,6 +1400,137 @@ static class UpdateTests {
             Console.WriteLine("PASS "+passed+" offline updater checks; no network, hardware or user configuration");return 0;
         }catch(Exception error){Console.Error.WriteLine(error);return 1;}
         finally{if(Directory.Exists(root))Directory.Delete(root,true);}
+    }
+    static void RolloutAndEmergencyControls(string root){
+        int before=passed;
+        var now=new DateTime(2026,12,30,10,0,0,DateTimeKind.Utc);
+        using(var rsa=new RSACryptoServiceProvider(2048)){
+            rsa.PersistKeyInCsp=false;
+            string pub=rsa.ToXmlString(false);
+            Func<UpdateManifestV2,UpdateManifestV2> signAndParse=delegate(UpdateManifestV2 m){
+                byte[] bytes=Encoding.UTF8.GetBytes(UpdateJson.Text(m));
+                byte[] sig=rsa.SignData(bytes,CryptoConfig.MapNameToOID("SHA256"));
+                return UpdateManifestV2Validator.VerifyAndParse(bytes,sig,0,pub,now);
+            };
+            Func<int?,string,string[],UpdateManifestV2> makeManifest=delegate(int? rolloutPct,string minSafe,string[] revoked){
+                return new UpdateManifestV2 {
+                    Schema=2,AppId=UpdateTrust.AppId,KeyId=UpdateTrust.PrimaryKeyId,Seq=10,
+                    PublishedAtUtc=now.ToString("yyyy-MM-dd'T'HH:mm:ss'Z'"),
+                    ExpiresAtUtc=now.AddDays(30).ToString("yyyy-MM-dd'T'HH:mm:ss'Z'"),
+                    MinSafeVersion=minSafe,
+                    Revoked=revoked,
+                    Mirrors=new[]{new UpdateMirrorEntry {Id="quark",Label="夸克网盘",Url="https://pan.quark.cn/s/830cd77d3acc"}},
+                    Channels=new UpdateMirrorChannels {
+                        Stable=new UpdateMirrorChannel {
+                            Version="2.5.0",
+                            RolloutPercent=rolloutPct,
+                            Highlights=new[]{"Rollout test"}
+                        }
+                    }
+                };
+            };
+
+            // 1) Manifest validation bounds for rollout_percent, min_safe_version, revoked[]
+            var valid=signAndParse(makeManifest(5,"2.4.4",new[]{"2.4.2","2.4.3"}));
+            Check(valid.Channels.Stable.RolloutPercent==5&&valid.MinSafeVersion=="2.4.4"&&valid.Revoked.Length==2,"manifest parses rollout_percent, min_safe_version, revoked");
+            var proj=UpdateManifestV2Validator.ToReleases(valid);
+            Check(proj.Length==1&&proj[0].RolloutPercent==5,"ToReleases propagates rollout_percent");
+            var legacy=signAndParse(makeManifest(null,null,null));
+            Check(legacy.Channels.Stable.RolloutPercent==null&&legacy.MinSafeVersion==null&&legacy.Revoked==null,"legacy manifest without rollout fields parses identically");
+            Reject(()=>signAndParse(makeManifest(-1,null,null)),"negative rollout_percent rejected");
+            Reject(()=>signAndParse(makeManifest(101,null,null)),"rollout_percent > 100 rejected");
+            Reject(()=>signAndParse(makeManifest(100,"bad-ver",null)),"invalid min_safe_version rejected");
+            Reject(()=>signAndParse(makeManifest(100,null,new[]{"2.4.2","2.4.2"})),"duplicate revoked version rejected");
+            Reject(()=>signAndParse(makeManifest(100,null,new[]{"invalid"})),"invalid revoked version rejected");
+            var tooMany=new string[UpdateManifestV2Validator.MaxRevokedVersions+1];
+            for(int i=0;i<tooMany.Length;i++)tooMany[i]="1.0."+i;
+            Reject(()=>signAndParse(makeManifest(100,null,tooMany)),"exceeding MaxRevokedVersions rejected");
+
+            // 2) Deterministic bucket distribution across 1000 salts (5% and 25%) and cross-version reshuffling
+            int hits5=0,hits25=0,diffCount=0;
+            for(int i=0;i<1000;i++){
+                string salt=i.ToString("x16");
+                int b1=UpdateRolloutPolicy.ComputeBucket(salt,"2.5.0");
+                int b2=UpdateRolloutPolicy.ComputeBucket(salt,"2.5.0");
+                int bNext=UpdateRolloutPolicy.ComputeBucket(salt,"2.5.1");
+                Check(b1>=0&&b1<100&&b1==b2,"rollout bucket is deterministic and bounded 0..99");
+                if(b1<5)hits5++;
+                if(b1<25)hits25++;
+                if(b1!=bNext)diffCount++;
+            }
+            Check(hits5>=20&&hits5<=90,"5% canary bucket hits reasonable range ("+hits5+"/1000)");
+            Check(hits25>=190&&hits25<=310,"25% canary bucket hits reasonable range ("+hits25+"/1000)");
+            Check(diffCount>900,"different target versions reshuffle bucket assignment");
+
+            // Pick one salt in bucket [5, 25) to drive exact 5% -> 25% -> 100% evolution
+            string saltMid=null;
+            for(int i=1;i<10000;i++){
+                string cand=i.ToString("x16");
+                int b=UpdateRolloutPolicy.ComputeBucket(cand,"2.5.0");
+                if(b>=5&&b<25){saltMid=cand;break;}
+            }
+            Check(saltMid!=null,"found test salt in [5, 25) bucket");
+
+            // 3) End-to-end UpdateChecker 5% (held) -> 25% (eligible) -> 100% (eligible) + 0% hard brake
+            string statePath=Path.Combine(root,"rollout-state.json");
+            var fx=new MultiOriginFixture(new byte[0],rsa,"2.5.0");
+            Action<long,int?,string,string[]> setFeed=delegate(long seq,int? pct,string minSafe,string[] revoked){
+                var m=makeManifest(pct,minSafe,revoked);
+                m.Seq=seq;
+                byte[] mb=Encoding.UTF8.GetBytes(UpdateJson.Text(m));
+                byte[] ms=rsa.SignData(mb,CryptoConfig.MapNameToOID("SHA256"));
+                string env="{\"schema\":1,\"manifest_b64\":\""+Convert.ToBase64String(mb)+"\",\"sig_b64\":\""+Convert.ToBase64String(ms)+"\"}";
+                fx.CustomUrls[UpdateTrust.MirrorManifestSignedUrl]=Encoding.UTF8.GetBytes(env);
+                fx.CustomUrls[UpdateTrust.MirrorManifestSignedPagesUrl]=Encoding.UTF8.GetBytes(env);
+            };
+            var checker=new UpdateChecker(fx,statePath,"2.4.4",now){
+                PreferCloudManifest=true,ManifestPublicKeyOverride=pub,UtcNowOverride=now.AddMinutes(5),RolloutSaltOverride=saltMid
+            };
+            setFeed(11,5,null,null);
+            Check(checker.Check(false,true,now.AddMinutes(5))==null&&checker.LastRolloutHeldVersion=="2.5.0"&&checker.LastRolloutHeldPercent==5,"5% canary holds back bucket [5,25)");
+            setFeed(12,25,null,null);
+            var got25=checker.Check(false,true,now.AddMinutes(10));
+            Check(got25!=null&&got25.Version=="2.5.0"&&!got25.Urgent,"25% canary admits bucket [5,25)");
+            setFeed(13,0,"2.4.5",new[]{"2.4.4"});
+            var braked=checker.Check(false,true,now.AddMinutes(15));
+            Check(braked==null&&checker.LastRolloutHeldVersion=="2.5.0"&&checker.LastRolloutHeldPercent==0,"0% rollout hard brake blocks even urgent upgrades");
+
+            // 4) Revoked target is blocked from offer, cached release, and UpdateDownload
+            string revState=Path.Combine(root,"revoked-state.json");
+            var revChecker=new UpdateChecker(fx,revState,"2.4.4",now){
+                PreferCloudManifest=true,ManifestPublicKeyOverride=pub,UtcNowOverride=now.AddMinutes(5),RolloutSaltOverride=saltMid
+            };
+            setFeed(20,100,null,new[]{"2.5.0"});
+            Check(revChecker.Check(false,true,now.AddMinutes(5))==null&&revChecker.CachedRelease==null,"revoked target version is never offered");
+            var dlPipe=new UpdateDownload(fx,new Installer(),"2.4.4",Path.Combine(root,"rev-dl-target"),Path.Combine(root,"rev-dl-updates")){
+                RevokedVersions=new[]{"2.5.0"}
+            };
+            Throws<InvalidDataException>(()=>dlPipe.InstallForTests(Release("2.5.0"),CancellationToken.None,null,pub),"UpdateDownload refuses revoked target version");
+
+            // 5) Urgent upgrades (current revoked or < min_safe_version) bypass 5% holdback & SkippedVersion, and hide Skip button in UpdateDialog
+            string urgState=Path.Combine(root,"urgent-state.json");
+            var urgChecker=new UpdateChecker(fx,urgState,"2.4.2",now){
+                PreferCloudManifest=true,ManifestPublicKeyOverride=pub,UtcNowOverride=now.AddMinutes(5),RolloutSaltOverride=saltMid
+            };
+            urgChecker.Skip("2.5.0");
+            setFeed(30,5,null,new[]{"2.4.2"});
+            var urgRevoked=urgChecker.Check(false,true,now.AddMinutes(5));
+            Check(urgRevoked!=null&&urgRevoked.Version=="2.5.0"&&urgRevoked.Urgent&&urgRevoked.UrgentReason=="revoked","revoked installed version bypasses canary holdback and skip");
+            setFeed(31,5,"2.4.4",null);
+            var urgMinSafe=urgChecker.Check(false,true,now.AddMinutes(10));
+            Check(urgMinSafe!=null&&urgMinSafe.Version=="2.5.0"&&urgMinSafe.Urgent&&urgMinSafe.UrgentReason=="min_safe_version","below min_safe_version bypasses canary holdback and skip");
+
+            using(var urgDialog=new UpdateDialog(urgMinSafe,true)){
+                var skipBtn=urgDialog.Controls.Find("SkipUpdate",true).Single();
+                var titleLbl=urgDialog.Controls.Find("UpdateTitle",true).Single();
+                var statusLbl=urgDialog.Controls.Find("UpdateStatus",true).Single();
+                Check(urgDialog.IsUrgentRelease&&!skipBtn.Visible&&!skipBtn.Enabled,"urgent UpdateDialog hides and disables SkipUpdate button");
+                Check(titleLbl.Text==Localization.T("update.urgent_found")&&statusLbl.Text.Contains(Localization.T("update.urgent_min_safe_hint")),"urgent UpdateDialog displays security update title and hint");
+                urgDialog.Finished("retryable error");
+                Check(!skipBtn.Enabled,"Finished never re-enables SkipUpdate for urgent release");
+            }
+        }
+        Console.WriteLine("PASS RolloutAndEmergencyControls: "+(passed-before)+" checks");
     }
     static void UpdateProcessHardeningGuards(string root){
         Reject(()=>new UpdateProcess("",root),"UpdateProcess rejects empty executable path");

@@ -156,9 +156,25 @@ procedure RequestGracefulExit(const AppDir: String);
 var
   TargetExe: String;
   DefaultExe: String;
+  FindRec: TFindRec;
+  SlotExe: String;
 begin
   TargetExe := AddBackslash(AppDir) + 'outputs\AtkMouseBattery.exe';
   RequestGracefulExitForExe(TargetExe);
+  if FindFirst(AddBackslash(AppDir) + 'app-*', FindRec) then
+  begin
+    try
+      repeat
+        if (FindRec.Attributes and FILE_ATTRIBUTE_DIRECTORY) <> 0 then
+        begin
+          SlotExe := AddBackslash(AppDir) + FindRec.Name + '\outputs\AtkMouseBattery.exe';
+          RequestGracefulExitForExe(SlotExe);
+        end;
+      until not FindNext(FindRec);
+    finally
+      FindClose(FindRec);
+    end;
+  end;
   DefaultExe := ExpandConstant('{localappdata}\Programs\MyFinderDeviceBattery\outputs\AtkMouseBattery.exe');
   if CompareText(TargetExe, DefaultExe) <> 0 then
     RequestGracefulExitForExe(DefaultExe);
@@ -307,6 +323,11 @@ begin
   InstallUtf8 := UTF8Encode(InstallJson);
   SaveStringToFile(AddBackslash(DataDir) + 'install.json', InstallUtf8, False);
   SaveStringToFile(AddBackslash(AppDir) + '.myfinder-device-battery-install.json', InstallUtf8, False);
+  // Clear stale parallel-slot pointers after a flat Inno Setup overwrite so the launcher never routes to an old slot.
+  if FileExists(AddBackslash(AppDir) + 'current.json') then
+    DeleteFile(AddBackslash(AppDir) + 'current.json');
+  if FileExists(AddBackslash(AppDir) + 'slot-journal.json') then
+    DeleteFile(AddBackslash(AppDir) + 'slot-journal.json');
 end;
 
 procedure CurStepChanged(CurStep: TSetupStep);

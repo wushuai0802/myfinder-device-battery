@@ -6,6 +6,7 @@ using System.Runtime.Serialization;
 using System.Security.AccessControl;
 using System.Security.Principal;
 using System.Text;
+using System.Text.RegularExpressions;
 using System.Threading;
 
 namespace AtkBattery {
@@ -137,13 +138,36 @@ namespace AtkBattery {
     }
 
     internal sealed class UpdateProcess:IUpdateInstaller {
-        readonly string executable,dataDirectory,root;
+        internal static readonly Regex SlotDirRegex=new Regex(@"\Aapp-(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(?:-beta\.(0|[1-9][0-9]*))?\z",RegexOptions.CultureInvariant);
+        internal static bool TryResolveSlotRoot(string payloadRoot,out string installRoot,out string slotName){
+            installRoot=payloadRoot;slotName=null;
+            if(String.IsNullOrWhiteSpace(payloadRoot))return false;
+            try{
+                string full=Path.GetFullPath(payloadRoot).TrimEnd('\\','/');
+                string leaf=Path.GetFileName(full);
+                if(String.IsNullOrEmpty(leaf)||!SlotDirRegex.IsMatch(leaf))return false;
+                string parent=Path.GetDirectoryName(full);
+                if(String.IsNullOrEmpty(parent))return false;
+                UpdatePaths.NoLinks(parent);
+                if(!File.Exists(Path.Combine(parent,"current.json"))&&!File.Exists(Path.Combine(parent,".myfinder-device-battery-install.json")))return false;
+                installRoot=parent;
+                slotName=leaf;
+                return true;
+            }catch(Exception ex){
+                SafeDiagnostic.Transition("update_process","slot_resolve_skip:"+ex.GetType().Name);
+                return false;
+            }
+        }
+        readonly string executable,dataDirectory,payloadRoot,root;
         internal UpdateProcess(string exe,string data){
             if(String.IsNullOrWhiteSpace(exe))throw new ArgumentException("Executable path is required.","exe");
             if(String.IsNullOrWhiteSpace(data))throw new ArgumentException("Data directory is required.","data");
             executable=Path.GetFullPath(exe);dataDirectory=Path.GetFullPath(data);
             string exeDir=Path.GetDirectoryName(executable);
-            root=String.IsNullOrEmpty(exeDir)?null:Path.GetDirectoryName(exeDir);
+            payloadRoot=String.IsNullOrEmpty(exeDir)?null:Path.GetDirectoryName(exeDir);
+            string resolvedRoot,unusedSlot;
+            TryResolveSlotRoot(payloadRoot,out resolvedRoot,out unusedSlot);
+            root=resolvedRoot;
         }
         internal string InstallDirectory {get{return root;}}
         internal static string Quote(string value){
@@ -166,23 +190,32 @@ namespace AtkBattery {
                 string exe=Path.GetFullPath(executablePath);
                 string outputs=Path.GetDirectoryName(exe);
                 if(String.IsNullOrEmpty(outputs))return false;
-                string installRoot=Path.GetDirectoryName(outputs);
+                string payloadDir=Path.GetDirectoryName(outputs);
+                if(String.IsNullOrEmpty(payloadDir))return false;
+                string installRoot,slotName;
+                bool isSlot=TryResolveSlotRoot(payloadDir,out installRoot,out slotName);
                 if(String.IsNullOrEmpty(installRoot))return false;
-                if(!File.Exists(Path.Combine(installRoot,@"scripts\Apply-Update.ps1")))return false;
+                if(!File.Exists(Path.Combine(payloadDir,@"scripts\Apply-Update.ps1")))return false;
                 string receipt=Path.Combine(dataDirectory,"install.json");
                 if(!File.Exists(receipt)||!File.Exists(Path.Combine(installRoot,".myfinder-device-battery-install.json")))return false;
+                if(isSlot&&!File.Exists(Path.Combine(installRoot,"current.json")))return false;
                 UpdatePaths.NoLinks(receipt);
                 var properties=UpdateJson.Read<Dictionary<string,object>>(UpdateJson.ReadBytes(receipt,2097152),true);
-                string location=null;int matches=0;
-                foreach(var property in properties)if(property.Key.Equals("InstallDirectory",StringComparison.OrdinalIgnoreCase)){location=property.Value as string;matches++;}
-                return matches==1&&!String.IsNullOrWhiteSpace(location)&&Path.IsPathRooted(location)&&Path.GetFullPath(location).TrimEnd('\\').Equals(installRoot.TrimEnd('\\'),StringComparison.OrdinalIgnoreCase);
+                string location=null,recordedExe=null;int matches=0;
+                foreach(var property in properties){
+                    if(property.Key.Equals("InstallDirectory",StringComparison.OrdinalIgnoreCase)){location=property.Value as string;matches++;}
+                    else if(property.Key.Equals("ExecutablePath",StringComparison.OrdinalIgnoreCase)){recordedExe=property.Value as string;}
+                }
+                if(matches!=1||String.IsNullOrWhiteSpace(location)||!Path.IsPathRooted(location)||!Path.GetFullPath(location).TrimEnd('\\').Equals(installRoot.TrimEnd('\\'),StringComparison.OrdinalIgnoreCase))return false;
+                if(isSlot&&!String.IsNullOrWhiteSpace(recordedExe)&&!Path.GetFullPath(recordedExe).TrimEnd('\\').Equals(exe.TrimEnd('\\'),StringComparison.OrdinalIgnoreCase))return false;
+                return true;
             }catch(Exception){return false;}
         }
         internal Func<ProcessStartInfo,Process> ProcessStarter;
         public bool IsStable(CancellationToken token){
             token.ThrowIfCancellationRequested();
-            if(String.IsNullOrEmpty(root))return false;
-            string scriptsDir=Path.Combine(root,"scripts");
+            if(String.IsNullOrEmpty(payloadRoot))return false;
+            string scriptsDir=Path.Combine(payloadRoot,"scripts");
             string script=Path.Combine(scriptsDir,"Apply-Update.ps1");
             try{
                 UpdatePaths.NoLinks(scriptsDir);
@@ -191,7 +224,7 @@ namespace AtkBattery {
                     if(!File.Exists(helperPath))return false;
                     UpdatePaths.NoLinks(helperPath);
                 }
-                VerifyInstalledHelperScripts(root);
+                VerifyInstalledHelperScripts(payloadRoot);
             }catch(Exception ex){SafeDiagnostic.Transition("update_process","stable_integrity_reject:"+ex.GetType().Name);return false;}
             // Negative prefilter only: ordinary portable copies never start even a probe process.
             // A matching location still requires the installer's complete receipt/marker decision.
@@ -219,9 +252,9 @@ namespace AtkBattery {
         internal bool CanInstallPortable {
             get {
                 try {
-                    if(String.IsNullOrWhiteSpace(root)||!File.Exists(executable))return false;
+                    if(String.IsNullOrWhiteSpace(payloadRoot)||!File.Exists(executable))return false;
                     foreach(string name in HelperScriptNames){
-                        string path=Path.Combine(root,"scripts",name);
+                        string path=Path.Combine(payloadRoot,"scripts",name);
                         if(!File.Exists(path))return false;
                         UpdatePaths.NoLinks(path);
                     }
@@ -314,12 +347,12 @@ namespace AtkBattery {
         }
         public void Start(PreparedUpdate update){
             if(update==null)throw new ArgumentNullException("update");
-            if(String.IsNullOrEmpty(root))throw new InvalidDataException("Install root directory is unavailable.");
+            if(String.IsNullOrEmpty(root)||String.IsNullOrEmpty(payloadRoot))throw new InvalidDataException("Install root directory is unavailable.");
             UpdateVersion.Parse(update.Version);
             if(update.PortableInstall&&String.IsNullOrWhiteSpace(update.InstallDirectory))throw new InvalidDataException("Portable update installation requires an explicit target directory.");
             string target=String.IsNullOrWhiteSpace(update.InstallDirectory)?root:UpdateInstallPaths.ValidateTargetOrThrow(update.InstallDirectory,root,dataDirectory,true);
             if(update.PortableInstall&&UpdateInstallPaths.IsSameDirectory(target,root))throw new InvalidDataException("Portable copies cannot be updated in place.");
-            string helper=StageHelperDirectory(root,update.WorkDirectory);
+            string helper=StageHelperDirectory(payloadRoot,update.WorkDirectory);
             bool started=false;
             try{
                 using(var parent=Process.GetCurrentProcess()){
