@@ -268,6 +268,43 @@ _DARKRIM_RULES = (
 )
 
 _BIDI_OR_CONTROL = re.compile(r"[\x00-\x1f\x7f-\x9f\u061c\u200e\u200f\u2028\u2029\u202a-\u202e\u2066-\u2069]")
+_HEALTH_REPORT_UNPROVEN = re.compile(
+    r"(?:(input|output|feature) )?report ([0-9A-F]{2}) (?:length )?unproven;"
+)
+_HEALTH_DECLARED = re.compile(r"; declared=([^;]+)")
+_DESCRIPTOR_SUFFIX = re.compile(r"descriptor=([^;]+)$")
+_PROOF_DECLARED_ENTRY = r"(?:out|in|feature):(?:[0-9A-F]{2}/[0-9]{1,4}|\+[0-9]{1,3}|none|unknown)"
+
+# DESCRIPTOR_FAILURES is imported lazily, so the proof grammars that embed its
+# alternation are compiled once on first use instead of being rebuilt (and
+# re-hashed through re's pattern cache) for every diagnostic line.
+_FA6X_UNPROVEN = None
+_X23_PREFIXES = None
+_X23_UNPROVEN = None
+
+
+def _ensure_proof_patterns():
+    global _FA6X_UNPROVEN, _X23_PREFIXES, _X23_UNPROVEN
+    if _FA6X_UNPROVEN is not None:
+        return
+    from battery_hid import DESCRIPTOR_FAILURES
+    reasons = "|".join(re.escape(reason) for reason in sorted(DESCRIPTOR_FAILURES | {"unknown"}))
+    proof_optional = (r"(?:; proof=(?:caps|descriptor)|; proof=caps\+descriptor failed; descriptor=(?:"
+                      + reasons + r"))?")
+    proof = (r"(?:; proof=(?:caps|descriptor)|; proof=caps\+descriptor failed; descriptor=(?:"
+             + reasons + r"))")
+    entry = _PROOF_DECLARED_ENTRY
+    _X23_PREFIXES = tuple(
+        (raw_prefix, short_prefix, re.compile(re.escape(raw_prefix) + "(" + proof + ")"))
+        for raw_prefix, short_prefix in _EWEADN_X23_PROOF_PREFIXES)
+    _X23_UNPROVEN = re.compile(
+        r"X23 Pro 32-byte input report unproven(" + proof + r")?(?:; declared=("
+        + entry + r"(?:," + entry + r"){0,29}))?; not opened")
+    # Publish the fast-path sentinel last: a thread that sees it non-None can
+    # rely on _X23_PREFIXES and _X23_UNPROVEN already being initialized.
+    _FA6X_UNPROVEN = re.compile(
+        r"input report 03 length unproven" + proof_optional + r"; declared="
+        + entry + r"(?:," + entry + r"){2,29}; not opened")
 
 
 def _clean_diag(value):
@@ -280,8 +317,8 @@ def reader_health_summary(value):
     text = _clean_diag(value)
     if len(text) <= READER_HEALTH_LIMIT:
         return text
-    failure = re.match(r"(?:(input|output|feature) )?report ([0-9A-F]{2}) (?:length )?unproven;", text)
-    declared = re.search(r"; declared=([^;]+)", text)
+    failure = _HEALTH_REPORT_UNPROVEN.match(text)
+    declared = _HEALTH_DECLARED.search(text)
     if failure and declared:
         direction, report_id = failure.groups()
         label = {"input": "in:", "output": "out:", "feature": "feature:", None: ""}[direction]
@@ -313,13 +350,8 @@ def fa6x_diagnostic_summary(line):
         return None
     if line in FA6X_DIAGNOSTICS:
         return FA6X_DIAGNOSTICS[line]
-    from battery_hid import DESCRIPTOR_FAILURES
-    reasons = "|".join(re.escape(reason) for reason in sorted(DESCRIPTOR_FAILURES | {"unknown"}))
-    proof = (r"(?:; proof=(?:caps|descriptor)|; proof=caps\+descriptor failed; descriptor=(?:"
-             + reasons + r"))?")
-    entry = r"(?:out|in|feature):(?:[0-9A-F]{2}/[0-9]{1,4}|\+[0-9]{1,3}|none|unknown)"
-    if re.fullmatch(r"input report 03 length unproven" + proof + r"; declared="
-                    + entry + r"(?:," + entry + r"){2,29}; not opened", line) is None:
+    _ensure_proof_patterns()
+    if _FA6X_UNPROVEN.fullmatch(line) is None:
         return None
     return reader_health_summary(line)
 
@@ -330,23 +362,15 @@ def eweadn_x23_diagnostic_summary(line):
         return None
     if line in EWEADN_X23_DIAGNOSTICS:
         return EWEADN_X23_DIAGNOSTICS[line]
-    from battery_hid import DESCRIPTOR_FAILURES
-    reasons = "|".join(re.escape(reason) for reason in sorted(DESCRIPTOR_FAILURES | {"unknown"}))
-    proof_re = (r"(?:; proof=(?:caps|descriptor)|; proof=caps\+descriptor failed; descriptor=(?:"
-                + reasons + r"))")
-    for raw_prefix, short_prefix in _EWEADN_X23_PROOF_PREFIXES:
+    _ensure_proof_patterns()
+    for raw_prefix, short_prefix, pattern in _X23_PREFIXES:
         if line == raw_prefix:
             return short_prefix
-        matched = re.fullmatch(re.escape(raw_prefix) + "(" + proof_re + ")", line)
+        matched = pattern.fullmatch(line)
         if matched is not None:
             candidate = short_prefix + matched.group(1)
             return candidate if len(candidate) <= READER_HEALTH_LIMIT else short_prefix
-    entry = r"(?:out|in|feature):(?:[0-9A-F]{2}/[0-9]{1,4}|\+[0-9]{1,3}|none|unknown)"
-    unproven = re.fullmatch(
-        r"X23 Pro 32-byte input report unproven(" + proof_re + r")?(?:; declared=("
-        + entry + r"(?:," + entry + r"){0,29}))?; not opened",
-        line,
-    )
+    unproven = _X23_UNPROVEN.fullmatch(line)
     if unproven is not None:
         proof_part, declared = unproven.group(1) or "", unproven.group(2) or ""
         if declared:
@@ -357,7 +381,7 @@ def eweadn_x23_diagnostic_summary(line):
                     cand = prefix + ",".join(in_items[:count])
                     if len(cand) <= READER_HEALTH_LIMIT:
                         return cand
-        desc_match = re.search(r"descriptor=([^;]+)$", proof_part)
+        desc_match = _DESCRIPTOR_SUFFIX.search(proof_part)
         if desc_match:
             cand = "X23 desc: " + desc_match.group(1)
             if len(cand) <= READER_HEALTH_LIMIT:
