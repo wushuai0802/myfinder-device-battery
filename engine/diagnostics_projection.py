@@ -294,15 +294,17 @@ def _ensure_proof_patterns():
     proof = (r"(?:; proof=(?:caps|descriptor)|; proof=caps\+descriptor failed; descriptor=(?:"
              + reasons + r"))")
     entry = _PROOF_DECLARED_ENTRY
-    _FA6X_UNPROVEN = re.compile(
-        r"input report 03 length unproven" + proof_optional + r"; declared="
-        + entry + r"(?:," + entry + r"){2,29}; not opened")
     _X23_PREFIXES = tuple(
         (raw_prefix, short_prefix, re.compile(re.escape(raw_prefix) + "(" + proof + ")"))
         for raw_prefix, short_prefix in _EWEADN_X23_PROOF_PREFIXES)
     _X23_UNPROVEN = re.compile(
         r"X23 Pro 32-byte input report unproven(" + proof + r")?(?:; declared=("
         + entry + r"(?:," + entry + r"){0,29}))?; not opened")
+    # Publish the fast-path sentinel last: a thread that sees it non-None can
+    # rely on _X23_PREFIXES and _X23_UNPROVEN already being initialized.
+    _FA6X_UNPROVEN = re.compile(
+        r"input report 03 length unproven" + proof_optional + r"; declared="
+        + entry + r"(?:," + entry + r"){2,29}; not opened")
 
 
 def _clean_diag(value):
