@@ -91,6 +91,11 @@ namespace AtkBatteryTray {
         float dividerY;
         RectangleF closeHitRect;
         int hoveredAction = -1;
+        int pressedAction = -1;
+        object motionHandle;
+        SpringChannel[] actionHoverT = new SpringChannel[0];
+        readonly SpringChannel closeHoverT = new SpringChannel(0f, SpringParams.Gentle);
+        readonly SpringChannel pressT = new SpringChannel(0f, SpringParams.Snappy);
         bool dark;
         float uiScale = 1f;
         bool mouseInside;
@@ -172,6 +177,64 @@ namespace AtkBatteryTray {
 
         internal RectangleF CloseButtonRectForTest {
             get { return closeHitRect; }
+        }
+
+        internal float ActionHoverForTest(int index) {
+            if (index < 0 || index >= actionHoverT.Length) return 0f;
+            return Clamp01(actionHoverT[index].Value);
+        }
+
+        internal float CloseHoverForTest {
+            get { return Clamp01(closeHoverT.Value); }
+        }
+
+        internal float PressForTest {
+            get { return Clamp01(pressT.Value); }
+        }
+
+        static float Clamp01(float value) {
+            return value < 0f ? 0f : (value > 1f ? 1f : value);
+        }
+
+        // Ease hover/press only on a live window; reduced motion, high contrast and a
+        // missing handle snap to the exact discrete colours (no motion timer at all).
+        bool MotionAllowed {
+            get { return SharedMotionDriver.MotionEnabled && IsHandleCreated && !IsDisposed && !Disposing && !disposed; }
+        }
+
+        void SyncMotionTargets() {
+            if (disposed || IsDisposed) return;
+            bool allow = MotionAllowed;
+            for (int i = 0; i < actionHoverT.Length; i++) {
+                actionHoverT[i].SetTarget(hoveredAction == i ? 1f : 0f, allow);
+            }
+            closeHoverT.SetTarget(hoveredAction == 99 ? 1f : 0f, allow);
+            pressT.SetTarget(pressedAction >= 0 ? 1f : 0f, allow);
+            bool moving = !closeHoverT.Settled || !pressT.Settled;
+            for (int i = 0; i < actionHoverT.Length && !moving; i++) {
+                if (!actionHoverT[i].Settled) moving = true;
+            }
+            if (moving) EnsureMotion();
+            Invalidate();
+        }
+
+        void EnsureMotion() {
+            if (motionHandle != null || IsDisposed || Disposing) return;
+            motionHandle = SharedMotionDriver.Subscribe(delegate(float dt) {
+                if (disposed || IsDisposed || Disposing) {
+                    motionHandle = null;
+                    return false;
+                }
+                bool active = false;
+                if (closeHoverT.Step(dt)) active = true;
+                if (pressT.Step(dt)) active = true;
+                for (int i = 0; i < actionHoverT.Length; i++) {
+                    if (actionHoverT[i].Step(dt)) active = true;
+                }
+                if (Visible) Invalidate();
+                if (!active) motionHandle = null;
+                return active;
+            });
         }
 
         int S(int px) {
@@ -312,6 +375,17 @@ namespace AtkBatteryTray {
                 item.Rect = new RectangleF(x, actionsTop, item.Rect.Width, btnHeight);
                 buttonHits.Add(item);
                 x += item.Rect.Width + gap;
+            }
+            if (hoveredAction >= buttonHits.Count && hoveredAction != 99) hoveredAction = -1;
+            if (actionHoverT.Length != buttonHits.Count) {
+                var resized = new SpringChannel[buttonHits.Count];
+                for (int i = 0; i < resized.Length; i++) {
+                    resized[i] = i < actionHoverT.Length
+                        ? actionHoverT[i]
+                        : new SpringChannel(0f, SpringParams.Gentle);
+                    resized[i].Snap(i == hoveredAction ? 1f : 0f);
+                }
+                actionHoverT = resized;
             }
 
             int totalHeight = (int)Math.Ceiling(actionsTop + btnHeight + S(17));
@@ -645,19 +719,36 @@ namespace AtkBatteryTray {
                     CompactRenderer.DrawLabel(g, statusPillText, statusPillRect, 11f * uiScale, true, AccessibleAccentText(palette, accent), StringAlignment.Center, StringTrimming.None);
                 }
 
-                // Close button with circular hover wash
-                bool closeHot = hoveredAction == 99;
-                if (closeHot) {
-                    using (var closeBg = new SolidBrush(palette.Interaction(false))) {
-                        g.FillEllipse(closeBg, closeHitRect);
+                // Close button with circular hover wash, eased through the shared spring driver
+                float closeP = Clamp01(closeHoverT.Value);
+                float closePressP = pressedAction == 99 ? Clamp01(pressT.Value) : 0f;
+                GraphicsState closeState = null;
+                try {
+                    if (closePressP > 0.005f) {
+                        closeState = g.Save();
+                        float closeCx = closeHitRect.X + closeHitRect.Width / 2f;
+                        float closeCy = closeHitRect.Y + closeHitRect.Height / 2f;
+                        float closeScale = 1f - 0.018f * closePressP;
+                        g.TranslateTransform(closeCx, closeCy);
+                        g.ScaleTransform(closeScale, closeScale);
+                        g.TranslateTransform(-closeCx, -closeCy);
                     }
-                }
-                using (var closePen = new Pen(closeHot ? palette.Foreground : palette.Muted, 1.4f * uiScale) { StartCap = LineCap.Round, EndCap = LineCap.Round }) {
-                    float cx = closeHitRect.X + closeHitRect.Width / 2f;
-                    float cy = closeHitRect.Y + closeHitRect.Height / 2f;
-                    float r = S(4);
-                    g.DrawLine(closePen, cx - r, cy - r, cx + r, cy + r);
-                    g.DrawLine(closePen, cx + r, cy - r, cx - r, cy + r);
+                    if (closeP > 0.001f) {
+                        Color wash = palette.Interaction(false);
+                        using (var closeBg = new SolidBrush(closeP >= 1f ? wash : SharedMotionDriver.LerpColor(Color.FromArgb(0, wash), wash, closeP))) {
+                            g.FillEllipse(closeBg, closeHitRect);
+                        }
+                    }
+                    Color closeInk = closeP <= 0.001f ? palette.Muted : closeP >= 1f ? palette.Foreground : SharedMotionDriver.LerpColor(palette.Muted, palette.Foreground, closeP);
+                    using (var closePen = new Pen(closeInk, 1.4f * uiScale) { StartCap = LineCap.Round, EndCap = LineCap.Round }) {
+                        float cx = closeHitRect.X + closeHitRect.Width / 2f;
+                        float cy = closeHitRect.Y + closeHitRect.Height / 2f;
+                        float r = S(4);
+                        g.DrawLine(closePen, cx - r, cy - r, cx + r, cy + r);
+                        g.DrawLine(closePen, cx + r, cy - r, cx - r, cy + r);
+                    }
+                } finally {
+                    if (closeState != null) g.Restore(closeState);
                 }
 
                 float bodyMaxH = Math.Max(S(18), dividerY - bodyY - S(8));
@@ -676,69 +767,89 @@ namespace AtkBatteryTray {
 
                 for (int i = 0; i < buttonHits.Count; i++) {
                     var btn = buttonHits[i];
-                    bool hot = hoveredAction == i;
+                    float hoverP = i < actionHoverT.Length ? Clamp01(actionHoverT[i].Value) : (hoveredAction == i ? 1f : 0f);
+                    float pressP = pressedAction == i ? Clamp01(pressT.Value) : 0f;
                     Color bg;
                     Color fg;
                     if (btn.Primary) {
-                        PrimaryButtonColors(palette, accent, hot, out bg, out fg);
+                        Color restBg, restFg, hotBg, hotFg;
+                        PrimaryButtonColors(palette, accent, false, out restBg, out restFg);
+                        PrimaryButtonColors(palette, accent, true, out hotBg, out hotFg);
+                        bg = hoverP <= 0f ? restBg : hoverP >= 1f ? hotBg : SharedMotionDriver.LerpColor(restBg, hotBg, hoverP);
+                        fg = hoverP <= 0f ? restFg : hoverP >= 1f ? hotFg : SharedMotionDriver.LerpColor(restFg, hotFg, hoverP);
                     } else {
-                        bg = VisualDesign.HighContrast
-                            ? (hot ? palette.Selected : palette.Card)
-                            : Color.FromArgb(hot ? (dark ? 28 : 16) : (dark ? 14 : 7), palette.Foreground);
+                        Color restBg = VisualDesign.HighContrast ? palette.Card : Color.FromArgb(dark ? 14 : 7, palette.Foreground);
+                        Color hotBg = VisualDesign.HighContrast ? palette.Selected : Color.FromArgb(dark ? 28 : 16, palette.Foreground);
+                        bg = hoverP <= 0f ? restBg : hoverP >= 1f ? hotBg : SharedMotionDriver.LerpColor(restBg, hotBg, hoverP);
                         fg = palette.Foreground;
                     }
-                    RectangleF face = btn.Rect;
-                    if (!VisualDesign.HighContrast && themeKey == ThemeTokens6.Retro && btn.Rect.Height >= S(12)) {
-                        float lip = Math.Max(1.5f, 1.5f * uiScale);
-                        face = new RectangleF(btn.Rect.X, btn.Rect.Y, btn.Rect.Width, btn.Rect.Height - lip);
-                        var lipRect = new RectangleF(btn.Rect.X, btn.Rect.Y + lip, btn.Rect.Width, face.Height);
-                        Color lipColor = btn.Primary
-                            ? ThemePalette.Blend(bg, Color.Black, dark ? 110 : 78)
-                            : (dark ? Color.FromArgb(16, 19, 22) : Color.FromArgb(168, 178, 177));
-                        CompactRenderer.Fill(g, lipRect, lipColor, btnRadius);
-                    }
-                    CompactRenderer.Fill(g, face, bg, btnRadius);
-                    if (!VisualDesign.HighContrast) {
-                        if ((themeKey == ThemeTokens6.Leica || themeKey == ThemeTokens6.Mica || themeKey == ThemeTokens6.Retro) && face.Width > btnRadius * 2f + 2f) {
-                            int hiAlpha = btn.Primary ? (dark ? 44 : 80) : (dark ? 28 : 185);
-                            using (var hiPen = new Pen(Color.FromArgb(hiAlpha, Color.White), 1f)) {
-                                g.DrawLine(hiPen, face.X + btnRadius, face.Y + 1f, face.Right - btnRadius, face.Y + 1f);
-                            }
+                    // Subtle press scale around the action button, matching the dialog buttons.
+                    GraphicsState btnState = null;
+                    try {
+                        if (pressP > 0.005f) {
+                            btnState = g.Save();
+                            float btnCx = btn.Rect.X + btn.Rect.Width / 2f;
+                            float btnCy = btn.Rect.Y + btn.Rect.Height / 2f;
+                            float btnScale = 1f - 0.018f * pressP;
+                            g.TranslateTransform(btnCx, btnCy);
+                            g.ScaleTransform(btnScale, btnScale);
+                            g.TranslateTransform(-btnCx, -btnCy);
                         }
-                        if (themeKey == ThemeTokens6.Neumorphic) {
-                            var btnClip = g.Save();
-                            try {
-                                using (var p = VisualDesign.RoundRect(face.X, face.Y, face.Width, face.Height, btnRadius)) {
-                                    g.SetClip(p, CombineMode.Intersect);
-                                    Color hiEdge = btn.Primary ? Color.FromArgb(dark ? 48 : 85, Color.White) : Color.FromArgb(dark ? 40 : 195, Color.White);
-                                    Color shEdge = btn.Primary ? Color.FromArgb(dark ? 90 : 58, Color.Black) : Color.FromArgb(dark ? 92 : 60, dark ? Color.Black : Color.FromArgb(148, 162, 182));
-                                    using (var pHi = new Pen(hiEdge, 1f))
-                                    using (var pSh = new Pen(shEdge, 1f)) {
-                                        g.DrawLine(pHi, face.X + 1f, face.Y + 0.5f, face.Right - 2f, face.Y + 0.5f);
-                                        g.DrawLine(pHi, face.X + 0.5f, face.Y + 1f, face.X + 0.5f, face.Bottom - 2f);
-                                        g.DrawLine(pSh, face.X + 2f, face.Bottom - 0.5f, face.Right - 1f, face.Bottom - 0.5f);
-                                        g.DrawLine(pSh, face.Right - 0.5f, face.Y + 2f, face.Right - 0.5f, face.Bottom - 1f);
-                                    }
+                        RectangleF face = btn.Rect;
+                        if (!VisualDesign.HighContrast && themeKey == ThemeTokens6.Retro && btn.Rect.Height >= S(12)) {
+                            float lip = Math.Max(1.5f, 1.5f * uiScale);
+                            face = new RectangleF(btn.Rect.X, btn.Rect.Y, btn.Rect.Width, btn.Rect.Height - lip);
+                            var lipRect = new RectangleF(btn.Rect.X, btn.Rect.Y + lip, btn.Rect.Width, face.Height);
+                            Color lipColor = btn.Primary
+                                ? ThemePalette.Blend(bg, Color.Black, dark ? 110 : 78)
+                                : (dark ? Color.FromArgb(16, 19, 22) : Color.FromArgb(168, 178, 177));
+                            CompactRenderer.Fill(g, lipRect, lipColor, btnRadius);
+                        }
+                        CompactRenderer.Fill(g, face, bg, btnRadius);
+                        if (!VisualDesign.HighContrast) {
+                            if ((themeKey == ThemeTokens6.Leica || themeKey == ThemeTokens6.Mica || themeKey == ThemeTokens6.Retro) && face.Width > btnRadius * 2f + 2f) {
+                                int hiAlpha = btn.Primary ? (dark ? 44 : 80) : (dark ? 28 : 185);
+                                using (var hiPen = new Pen(Color.FromArgb(hiAlpha, Color.White), 1f)) {
+                                    g.DrawLine(hiPen, face.X + btnRadius, face.Y + 1f, face.Right - btnRadius, face.Y + 1f);
                                 }
-                            } finally {
-                                g.Restore(btnClip);
                             }
-                        } else if (!btn.Primary || themeKey == ThemeTokens6.Nothing || themeKey == ThemeTokens6.Leica || themeKey == ThemeTokens6.Retro) {
-                            Color edge = btn.Primary
-                                ? ThemePalette.Blend(bg, themeKey == ThemeTokens6.Nothing ? palette.Foreground : Color.Black, dark ? 56 : 48)
-                                : (themeKey == ThemeTokens6.Nothing ? ToastBorderColor(palette, accent) : palette.Border);
-                            using (var p = VisualDesign.RoundRect(face.X + 0.5f, face.Y + 0.5f, face.Width - 1f, face.Height - 1f, Math.Max(0f, btnRadius - 0.5f)))
-                            using (var pen = new Pen(edge, 1f)) {
+                            if (themeKey == ThemeTokens6.Neumorphic) {
+                                var btnClip = g.Save();
+                                try {
+                                    using (var p = VisualDesign.RoundRect(face.X, face.Y, face.Width, face.Height, btnRadius)) {
+                                        g.SetClip(p, CombineMode.Intersect);
+                                        Color hiEdge = btn.Primary ? Color.FromArgb(dark ? 48 : 85, Color.White) : Color.FromArgb(dark ? 40 : 195, Color.White);
+                                        Color shEdge = btn.Primary ? Color.FromArgb(dark ? 90 : 58, Color.Black) : Color.FromArgb(dark ? 92 : 60, dark ? Color.Black : Color.FromArgb(148, 162, 182));
+                                        using (var pHi = new Pen(hiEdge, 1f))
+                                        using (var pSh = new Pen(shEdge, 1f)) {
+                                            g.DrawLine(pHi, face.X + 1f, face.Y + 0.5f, face.Right - 2f, face.Y + 0.5f);
+                                            g.DrawLine(pHi, face.X + 0.5f, face.Y + 1f, face.X + 0.5f, face.Bottom - 2f);
+                                            g.DrawLine(pSh, face.X + 2f, face.Bottom - 0.5f, face.Right - 1f, face.Bottom - 0.5f);
+                                            g.DrawLine(pSh, face.Right - 0.5f, face.Y + 2f, face.Right - 0.5f, face.Bottom - 1f);
+                                        }
+                                    }
+                                } finally {
+                                    g.Restore(btnClip);
+                                }
+                            } else if (!btn.Primary || themeKey == ThemeTokens6.Nothing || themeKey == ThemeTokens6.Leica || themeKey == ThemeTokens6.Retro) {
+                                Color edge = btn.Primary
+                                    ? ThemePalette.Blend(bg, themeKey == ThemeTokens6.Nothing ? palette.Foreground : Color.Black, dark ? 56 : 48)
+                                    : (themeKey == ThemeTokens6.Nothing ? ToastBorderColor(palette, accent) : palette.Border);
+                                using (var p = VisualDesign.RoundRect(face.X + 0.5f, face.Y + 0.5f, face.Width - 1f, face.Height - 1f, Math.Max(0f, btnRadius - 0.5f)))
+                                using (var pen = new Pen(edge, 1f)) {
+                                    g.DrawPath(pen, p);
+                                }
+                            }
+                        } else if (!btn.Primary) {
+                            using (var p = VisualDesign.RoundRect(face.X, face.Y, face.Width, face.Height, btnRadius))
+                            using (var pen = new Pen(palette.Foreground, 1f)) {
                                 g.DrawPath(pen, p);
                             }
                         }
-                    } else if (!btn.Primary) {
-                        using (var p = VisualDesign.RoundRect(face.X, face.Y, face.Width, face.Height, btnRadius))
-                        using (var pen = new Pen(palette.Foreground, 1f)) {
-                            g.DrawPath(pen, p);
-                        }
+                        CompactRenderer.DrawLabel(g, btn.Label, face, 12f * uiScale, false, fg, StringAlignment.Center, StringTrimming.None);
+                    } finally {
+                        if (btnState != null) g.Restore(btnState);
                     }
-                    CompactRenderer.DrawLabel(g, btn.Label, face, 12f * uiScale, false, fg, StringAlignment.Center, StringTrimming.None);
                 }
             }
 
@@ -766,11 +877,13 @@ namespace AtkBatteryTray {
         protected override void OnMouseLeave(EventArgs e) {
             base.OnMouseLeave(e);
             mouseInside = false;
+            bool hadInteraction = hoveredAction != -1 || pressedAction != -1;
             if (hoveredAction != -1) {
                 hoveredAction = -1;
                 Cursor = Cursors.Default;
-                Invalidate();
             }
+            pressedAction = -1;
+            if (hadInteraction) SyncMotionTargets();
         }
 
         protected override void OnMouseMove(MouseEventArgs e) {
@@ -789,8 +902,44 @@ namespace AtkBatteryTray {
             if (next != hoveredAction) {
                 hoveredAction = next;
                 Cursor = next >= 0 ? NativeCursors.Hand : Cursors.Default;
-                Invalidate();
+                SyncMotionTargets();
             }
+        }
+
+        protected override void OnMouseDown(MouseEventArgs e) {
+            base.OnMouseDown(e);
+            if (e.Button != MouseButtons.Left) return;
+            int hit = -1;
+            if (closeHitRect.Contains(e.Location)) hit = 99;
+            else {
+                for (int i = 0; i < buttonHits.Count; i++) {
+                    if (buttonHits[i].Rect.Contains(e.Location)) {
+                        hit = i;
+                        break;
+                    }
+                }
+            }
+            if (hit >= 0) {
+                pressedAction = hit;
+                hoveredAction = hit;
+                SyncMotionTargets();
+            }
+        }
+
+        protected override void OnMouseUp(MouseEventArgs e) {
+            base.OnMouseUp(e);
+            if (pressedAction != -1) {
+                pressedAction = -1;
+                SyncMotionTargets();
+            }
+        }
+
+        protected override void OnMouseCaptureChanged(EventArgs e) {
+            if (pressedAction != -1) {
+                pressedAction = -1;
+                SyncMotionTargets();
+            }
+            base.OnMouseCaptureChanged(e);
         }
 
         protected override void OnMouseClick(MouseEventArgs e) {
@@ -819,6 +968,10 @@ namespace AtkBatteryTray {
         protected override void OnFormClosed(FormClosedEventArgs e) {
             if (!disposed) {
                 autoCloseTimer.Stop();
+                if (motionHandle != null) {
+                    SharedMotionDriver.Unsubscribe(motionHandle);
+                    motionHandle = null;
+                }
             }
             base.OnFormClosed(e);
         }
@@ -829,6 +982,10 @@ namespace AtkBatteryTray {
                 if (disposing) {
                     autoCloseTimer.Stop();
                     autoCloseTimer.Dispose();
+                    if (motionHandle != null) {
+                        SharedMotionDriver.Unsubscribe(motionHandle);
+                        motionHandle = null;
+                    }
                     if (Region != null) {
                         Region.Dispose();
                         Region = null;
