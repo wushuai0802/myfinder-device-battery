@@ -20,6 +20,8 @@ outputs/plugins/
 *.zip
 
 # Build and IDE intermediates
+bin/
+obj/
 *.obj
 *.pdb
 *.suo

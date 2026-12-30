@@ -1,0 +1,13 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <AssemblyName>AtkBatteryProbe</AssemblyName>
+    <GenerateTargetFrameworkAttribute>false</GenerateTargetFrameworkAttribute>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <Compile Include="..\scripts\src\Devices\HidBattery.cs" />
+    <Compile Include="..\scripts\src\Devices\Probe.cs" />
+    <Compile Include="..\scripts\src\Devices\Tests.cs" />
+  </ItemGroup>
+</Project>

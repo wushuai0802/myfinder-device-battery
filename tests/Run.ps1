@@ -205,6 +205,15 @@ foreach($hostName in @('powershell.exe','pwsh.exe')){
         }
     }
 }
+$handleLeakTests=Join-Path $PSScriptRoot 'HandleLeakAnalyzerTests.ps1'
+foreach($hostName in @('powershell.exe','pwsh.exe')){
+    if(Get-Command $hostName -ErrorAction SilentlyContinue){
+        Invoke-TestGroup ('HandleLeakAnalyzerTests on '+$hostName) {
+            & $hostName -NoProfile -ExecutionPolicy Bypass -File $handleLeakTests -OutputDirectory $OutputDirectory
+            if($LASTEXITCODE -ne 0){throw ('Handle leak analyzer tests failed on '+$hostName)}
+        }
+    }
+}
 }
 } finally {
     Pop-Location

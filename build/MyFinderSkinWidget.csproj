@@ -1,0 +1,39 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <AssemblyName>MyFinderSkinWidget</AssemblyName>
+    <ApplicationIcon>..\assets\app-icon.ico</ApplicationIcon>
+    <ApplicationManifest>..\plugins\transparent-skin-widget\src\app.manifest</ApplicationManifest>
+    <GenerateTargetFrameworkAttribute>false</GenerateTargetFrameworkAttribute>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <Compile Include="..\plugins\transparent-skin-widget\src\*.cs" />
+    <Compile Include="..\scripts\src\Shared\*.cs" />
+    <Compile Include="$(GeneratedAssemblyInfoFile)" Condition="'$(GeneratedAssemblyInfoFile)' != '' and Exists('$(GeneratedAssemblyInfoFile)')" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <Reference Include="System.Windows.Forms" />
+    <Reference Include="System.Drawing" />
+    <Reference Include="System.Runtime.Serialization" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <EmbeddedResource Include="..\plugins\transparent-skin-widget\assets\defaults\default-mouse.png">
+      <LogicalName>DefaultStudio.mouse</LogicalName>
+    </EmbeddedResource>
+    <EmbeddedResource Include="..\plugins\transparent-skin-widget\assets\defaults\default-keyboard.png">
+      <LogicalName>DefaultStudio.keyboard</LogicalName>
+    </EmbeddedResource>
+    <EmbeddedResource Include="..\plugins\transparent-skin-widget\assets\defaults\default-headset.png">
+      <LogicalName>DefaultStudio.headset</LogicalName>
+    </EmbeddedResource>
+    <EmbeddedResource Include="..\plugins\transparent-skin-widget\assets\defaults\default-earbuds.png">
+      <LogicalName>DefaultStudio.earbuds</LogicalName>
+    </EmbeddedResource>
+    <EmbeddedResource Include="..\plugins\transparent-skin-widget\assets\defaults\default-gamepad.png">
+      <LogicalName>DefaultStudio.gamepad</LogicalName>
+    </EmbeddedResource>
+  </ItemGroup>
+</Project>

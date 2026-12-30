@@ -1,14 +1,26 @@
 param(
     [string]$OutputDirectory,
-    [switch]$SkipTests
+    [switch]$SkipTests,
+    [ValidateSet('auto', 'sdk', 'roslyn', 'legacy')][string]$BuildEngine = 'auto',
+    [string]$AnalyzerPath,
+    [switch]$RequireRoslyn
 )
 $ErrorActionPreference = 'Stop'
 $pluginRoot = $PSScriptRoot
+$repoRoot = [System.IO.Path]::GetFullPath((Join-Path $pluginRoot '..\..'))
+. (Join-Path $repoRoot 'scripts\Roslyn.Common.ps1')
 if (-not $OutputDirectory) { $OutputDirectory = Join-Path $pluginRoot 'dist' }
 New-Item -ItemType Directory -Path $OutputDirectory -Force | Out-Null
 
-$compiler = Join-Path $env:SystemRoot 'Microsoft.NET\Framework64\v4.0.30319\csc.exe'
-if (-not (Test-Path -LiteralPath $compiler)) { throw 'Windows .NET Framework 4.x csc.exe is unavailable.' }
+$toolchain = Resolve-DeviceBatteryRoslynToolchain -BuildEngine $BuildEngine -RequireRoslyn:$RequireRoslyn
+$compiler = $toolchain.Compiler
+$tempSkinRoot = Join-Path ([IO.Path]::GetTempPath()) ('myfinder-skin-build-' + [Guid]::NewGuid().ToString('N').Substring(0, 8))
+New-Item -ItemType Directory -Path $tempSkinRoot -Force | Out-Null
+try {
+$effectiveAnalyzer = $AnalyzerPath
+if (-not $effectiveAnalyzer -and $toolchain.Engine -in @('sdk', 'roslyn')) {
+    $effectiveAnalyzer = Build-DeviceBatteryHandleAnalyzer -ProjectRoot $repoRoot -Toolchain $toolchain -OutputDirectory (Join-Path $tempSkinRoot 'analyzer')
+}
 
 $sources = @(Get-ChildItem -LiteralPath (Join-Path $pluginRoot 'src') -Filter '*.cs' -File | Sort-Object Name | ForEach-Object { $_.FullName })
 # v2.3 shared zero-DLL UI foundation (ThemeTokens6, VectorIconRegistry, ThreeSlicePainter/ShellAssetCache,
@@ -34,7 +46,6 @@ $studio = @(foreach ($kind in 'mouse', 'keyboard', 'headset', 'earbuds', 'gamepa
     '/resource:' + $png + ',DefaultStudio.' + $kind
 })
 
-$repoRoot = [System.IO.Path]::GetFullPath((Join-Path $pluginRoot '..\..'))
 $release = Get-Content -LiteralPath (Join-Path $repoRoot 'release.json') -Raw -Encoding UTF8 | ConvertFrom-Json
 $iconPath = Join-Path $repoRoot 'assets\app-icon.ico'
 $assemblyInfo = Join-Path $OutputDirectory 'AssemblyInfo.plugin.generated.cs'
@@ -51,9 +62,21 @@ using System.Reflection;
 $exePath = Join-Path $OutputDirectory 'MyFinderSkinWidget.exe'
 if (-not (Test-Path -LiteralPath $iconPath -PathType Leaf)) { throw ('Missing widget icon: ' + $iconPath) }
 $iconArg = @('/win32icon:' + $iconPath)
-& $compiler /nologo /target:winexe /platform:x64 /optimize+ /debug:pdbonly $iconArg ("/win32manifest:" + $manifest) $refs $studio ("/out:" + $exePath) $sources $assemblyInfo
-if ($LASTEXITCODE -ne 0) { throw 'MyFinderSkinWidget.exe build failed.' }
+$skinCscArgs = @('/target:winexe', '/platform:x64', '/optimize+', '/debug:pdbonly') + $iconArg + @(('/win32manifest:' + $manifest)) + $refs + $studio + @(('/out:' + $exePath)) + $sources + @($assemblyInfo)
+Invoke-DeviceBatteryRoslynBuild -Toolchain $toolchain `
+    -ProjectPath (Join-Path $repoRoot 'build\MyFinderSkinWidget.csproj') `
+    -OutputDirectory $OutputDirectory `
+    -IntermediateDirectory (Join-Path $tempSkinRoot 'obj\MyFinderSkinWidget') `
+    -AnalyzerPath $effectiveAnalyzer `
+    -AssemblyInfoPath $assemblyInfo `
+    -TargetLabel 'MyFinderSkinWidget.exe' `
+    -CscArgs $skinCscArgs
 Remove-Item -LiteralPath $assemblyInfo -Force -ErrorAction SilentlyContinue
+} finally {
+    if (Test-Path -LiteralPath $tempSkinRoot) {
+        Remove-Item -LiteralPath $tempSkinRoot -Recurse -Force -ErrorAction SilentlyContinue
+    }
+}
 
 $destSkins = Join-Path $OutputDirectory 'skins'
 if (Test-Path -LiteralPath $destSkins) { Remove-Item -LiteralPath $destSkins -Recurse -Force }

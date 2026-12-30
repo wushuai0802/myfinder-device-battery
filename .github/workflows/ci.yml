@@ -34,7 +34,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1, Node 24
       - name: Build without full regression suite (run in parallel jobs)
         shell: powershell
-        run: ./scripts/Build.ps1 -SkipTests -OutputDirectory "$env:RUNNER_TEMP/device-battery-build"
+        run: ./scripts/Build.ps1 -SkipTests -BuildEngine sdk -OutputDirectory "$env:RUNNER_TEMP/device-battery-build"
       - name: Measure isolated rendering and repeated interaction lifecycle
         shell: powershell
         run: ./tests/Run-Performance.ps1 -OutputDirectory "$env:RUNNER_TEMP/device-battery-performance" -Animate

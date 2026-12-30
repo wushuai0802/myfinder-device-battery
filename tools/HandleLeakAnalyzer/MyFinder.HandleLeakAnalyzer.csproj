@@ -1,0 +1,42 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>netstandard2.0</TargetFramework>
+    <AssemblyName>MyFinder.HandleLeakAnalyzer</AssemblyName>
+    <RootNamespace>MyFinder.HandleLeakAnalyzer</RootNamespace>
+    <EnableDefaultItems>false</EnableDefaultItems>
+    <GenerateAssemblyInfo>false</GenerateAssemblyInfo>
+    <Deterministic>true</Deterministic>
+    <LangVersion>7.3</LangVersion>
+    <DisableImplicitNuGetFallbackFolder>true</DisableImplicitNuGetFallbackFolder>
+    <IncludeBuildOutput>false</IncludeBuildOutput>
+    <AppendTargetFrameworkToOutputPath>false</AppendTargetFrameworkToOutputPath>
+    <BaseIntermediateOutputPath Condition="'$(BaseIntermediateOutputPath)' == ''">$(MSBuildThisFileDirectory)..\..\tmp\obj\$(MSBuildProjectName)\</BaseIntermediateOutputPath>
+    <RoslynAssembliesDir Condition="'$(RoslynAssembliesDir)' == '' and Exists('$(MSBuildBinPath)\Roslyn\Microsoft.CodeAnalysis.dll')">$(MSBuildBinPath)\Roslyn</RoslynAssembliesDir>
+    <RoslynAssembliesDir Condition="'$(RoslynAssembliesDir)' == '' and Exists('$(MSBuildBinPath)\Roslyn\bincore\Microsoft.CodeAnalysis.dll')">$(MSBuildBinPath)\Roslyn\bincore</RoslynAssembliesDir>
+    <EnforceExtendedAnalyzerRules>false</EnforceExtendedAnalyzerRules>
+    <NoWarn>$(NoWarn);RS1024;RS1035;RS1036;RS2008;CS1701;CS1702</NoWarn>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <Compile Include="HandleLeakAnalyzer.cs" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <Reference Include="Microsoft.CodeAnalysis">
+      <HintPath>$(RoslynAssembliesDir)\Microsoft.CodeAnalysis.dll</HintPath>
+      <Private>false</Private>
+    </Reference>
+    <Reference Include="Microsoft.CodeAnalysis.CSharp">
+      <HintPath>$(RoslynAssembliesDir)\Microsoft.CodeAnalysis.CSharp.dll</HintPath>
+      <Private>false</Private>
+    </Reference>
+    <Reference Include="System.Collections.Immutable">
+      <HintPath>$(RoslynAssembliesDir)\System.Collections.Immutable.dll</HintPath>
+      <Private>false</Private>
+    </Reference>
+    <Reference Include="System.Memory">
+      <HintPath>$(RoslynAssembliesDir)\System.Memory.dll</HintPath>
+      <Private>false</Private>
+    </Reference>
+  </ItemGroup>
+</Project>

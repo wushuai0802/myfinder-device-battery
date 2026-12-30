@@ -1,0 +1,41 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <AssemblyName>AtkMouseBattery</AssemblyName>
+    <ApplicationIcon>..\assets\app-icon.ico</ApplicationIcon>
+    <ApplicationManifest>..\scripts\app.manifest</ApplicationManifest>
+    <GenerateTargetFrameworkAttribute>false</GenerateTargetFrameworkAttribute>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <Compile Include="..\scripts\src\**\*.cs" Exclude="..\scripts\src\Devices\Probe.cs;..\scripts\src\Devices\Tests.cs;..\scripts\src\**\AssemblyInfo.cs" />
+    <Compile Include="$(GeneratedAssemblyInfoFile)" Condition="'$(GeneratedAssemblyInfoFile)' != '' and Exists('$(GeneratedAssemblyInfoFile)')" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <Reference Include="System.Windows.Forms" />
+    <Reference Include="System.Drawing" />
+    <Reference Include="Accessibility" />
+    <Reference Include="System.Runtime.Serialization" />
+    <Reference Include="System.IO.Compression" />
+    <Reference Include="System.IO.Compression.FileSystem" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <EmbeddedResource Include="..\engine\device_pack_schema.json">
+      <LogicalName>DevicePackSchema</LogicalName>
+    </EmbeddedResource>
+    <EmbeddedResource Include="..\assets\donate\support-config.json" Condition="Exists('..\assets\donate\support-config.json')">
+      <LogicalName>SupportConfig</LogicalName>
+    </EmbeddedResource>
+    <EmbeddedResource Include="..\assets\donate\wechat-qr.png" Condition="Exists('..\assets\donate\wechat-qr.png')">
+      <LogicalName>SupportWeChatQr</LogicalName>
+    </EmbeddedResource>
+    <EmbeddedResource Include="..\assets\companions\*.png">
+      <LogicalName>CompanionPreview.%(Filename)%(Extension)</LogicalName>
+    </EmbeddedResource>
+    <EmbeddedResource Include="..\assets\themes\*.png">
+      <LogicalName>ThemePreview.%(Filename)%(Extension)</LogicalName>
+    </EmbeddedResource>
+  </ItemGroup>
+</Project>

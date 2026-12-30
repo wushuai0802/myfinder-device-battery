@@ -2046,8 +2046,8 @@ namespace MyFinderSkinWidget {
                 sf.Trimming = StringTrimming.None;
                 sf.FormatFlags = StringFormatFlags.NoWrap | StringFormatFlags.MeasureTrailingSpaces;
             }
-            using (var font = CreateFontSafe(fontFamily, safeFontPx, bold))
-            using (sf) {
+            using (sf)
+            using (var font = CreateFontSafe(fontFamily, safeFontPx, bold)) {
                 if (halo.A > 0 && SkinAnimationMath.IsFinite(haloWidth) && haloWidth > 0.1f) {
                     float d = Math.Min(SkinSecurity.MaxHaloWidth, Math.Max(0.8f, haloWidth));
                     float[] ox = { -d, d, 0f, 0f, 0f };
