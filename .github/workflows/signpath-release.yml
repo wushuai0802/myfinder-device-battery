@@ -1,0 +1,184 @@
+name: SignPath Authenticode Release Signing
+on:
+  workflow_dispatch:
+    inputs:
+      project_slug:
+        description: SignPath project slug
+        required: false
+        default: myfinder-device-battery
+        type: string
+      signing_policy_slug:
+        description: SignPath signing policy slug
+        required: false
+        default: release-signing
+        type: string
+      artifact_config_binaries:
+        description: SignPath artifact configuration slug for the 4 self-built executables
+        required: false
+        default: unsigned-binaries
+        type: string
+      artifact_config_installer:
+        description: SignPath artifact configuration slug for the Inno Setup installer
+        required: false
+        default: unsigned-installer
+        type: string
+      expected_subject:
+        description: Expected substring in the Authenticode signer subject
+        required: false
+        default: SignPath Foundation
+        type: string
+permissions:
+  contents: read
+jobs:
+  build-and-sign:
+    runs-on: windows-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1, Node 24
+
+      - name: Verify SignPath secrets are configured (fail-closed)
+        shell: pwsh
+        env:
+          SIGNPATH_ORGANIZATION_ID: ${{ secrets.SIGNPATH_ORGANIZATION_ID }}
+          SIGNPATH_API_TOKEN: ${{ secrets.SIGNPATH_API_TOKEN }}
+        run: |
+          if ([string]::IsNullOrWhiteSpace($env:SIGNPATH_ORGANIZATION_ID) -or [string]::IsNullOrWhiteSpace($env:SIGNPATH_API_TOKEN)) {
+            throw 'Missing required repository secrets: SIGNPATH_ORGANIZATION_ID and/or SIGNPATH_API_TOKEN. Complete SignPath onboarding first.'
+          }
+
+      - name: Build unsigned binaries and stage package
+        shell: powershell
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $buildDir = Join-Path $env:RUNNER_TEMP 'sp-build'
+          $unsignedRel = Join-Path $env:RUNNER_TEMP 'sp-unsigned-release'
+          ./scripts/Build.ps1 -SkipTests -OutputDirectory $buildDir
+          ./scripts/Build-Backend.ps1 -OutputDirectory ./engine/runtime
+          ./scripts/Package.ps1 -SkipBuild -BuildDirectory $buildDir -OutputDirectory $unsignedRel
+
+      - name: Collect the 4 self-built executables for SignPath
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $rel = Get-Content -LiteralPath './release.json' -Raw -Encoding UTF8 | ConvertFrom-Json
+          $stage = Join-Path $env:RUNNER_TEMP ("sp-unsigned-release\myfinder-device-battery-v$($rel.version)-windows-x64")
+          $out = Join-Path $env:RUNNER_TEMP 'unsigned-binaries'
+          if (Test-Path -LiteralPath $out) { Remove-Item -LiteralPath $out -Recurse -Force }
+          foreach ($item in @(
+            'MyFinder Device Battery.exe',
+            'outputs\AtkMouseBattery.exe',
+            'outputs\MyFinderBtBridge.exe',
+            'plugins\transparent-skin-widget\MyFinderSkinWidget.exe'
+          )) {
+            $src = Join-Path $stage $item
+            $dst = Join-Path $out $item
+            New-Item -ItemType Directory -Path (Split-Path -Parent $dst) -Force | Out-Null
+            Copy-Item -LiteralPath $src -Destination $dst -Force
+          }
+
+      - name: Upload unsigned self-built executables
+        id: upload-unsigned-binaries
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2, Node 24
+        with:
+          name: unsigned-binaries
+          path: ${{ runner.temp }}/unsigned-binaries/**
+          if-no-files-found: error
+
+      - name: Sign 4 self-built executables via SignPath
+        uses: SignPath/github-action-submit-signing-request@f6fab66967157cd0cb21458b70a4dcf0d0c273eb # v3.3, Node 24
+        with:
+          api-token: ${{ secrets.SIGNPATH_API_TOKEN }}
+          organization-id: ${{ secrets.SIGNPATH_ORGANIZATION_ID }}
+          project-slug: ${{ inputs.project_slug }}
+          signing-policy-slug: ${{ inputs.signing_policy_slug }}
+          artifact-configuration-slug: ${{ inputs.artifact_config_binaries }}
+          github-artifact-id: ${{ steps.upload-unsigned-binaries.outputs.artifact-id }}
+          wait-for-completion: true
+          output-artifact-directory: ${{ runner.temp }}/signed-binaries
+
+      - name: Import signed binaries and rebuild online ZIP + build-lock.json
+        shell: pwsh
+        env:
+          EXPECTED_SUBJECT: ${{ inputs.expected_subject }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $rel = Get-Content -LiteralPath './release.json' -Raw -Encoding UTF8 | ConvertFrom-Json
+          $stage = Join-Path $env:RUNNER_TEMP ("sp-unsigned-release\myfinder-device-battery-v$($rel.version)-windows-x64")
+          $signedBins = Join-Path $env:RUNNER_TEMP 'signed-binaries'
+          $signedRel = Join-Path $env:RUNNER_TEMP 'signed-release'
+          ./scripts/Import-SignedBinaries.ps1 `
+            -StageDirectory $stage `
+            -SignedDirectory $signedBins `
+            -OutputReleaseDirectory $signedRel `
+            -ExpectedSubjectContains $env:EXPECTED_SUBJECT `
+            -RequireTimestamp
+
+      - name: Ensure Inno Setup 6 and build installer from signed stage
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $iscc = Get-Command ISCC.exe -ErrorAction SilentlyContinue
+          if (-not $iscc -and -not (Test-Path 'C:\Program Files (x86)\Inno Setup 6\ISCC.exe')) {
+            choco install innosetup -y --no-progress
+            if ($LASTEXITCODE -ne 0) { throw 'Failed to install Inno Setup 6.' }
+          }
+          $rel = Get-Content -LiteralPath './release.json' -Raw -Encoding UTF8 | ConvertFrom-Json
+          $stage = Join-Path $env:RUNNER_TEMP ("sp-unsigned-release\myfinder-device-battery-v$($rel.version)-windows-x64")
+          $signedRel = Join-Path $env:RUNNER_TEMP 'signed-release'
+          $unsignedInst = Join-Path $env:RUNNER_TEMP 'unsigned-installer'
+          ./scripts/Build-Installer.ps1 `
+            -LockPath (Join-Path $signedRel 'build-lock.json') `
+            -StageDirectory $stage `
+            -OutputDirectory $unsignedInst
+
+      - name: Upload unsigned installer
+        id: upload-unsigned-installer
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2, Node 24
+        with:
+          name: unsigned-installer
+          path: ${{ runner.temp }}/unsigned-installer/*.exe
+          if-no-files-found: error
+
+      - name: Sign Inno Setup installer via SignPath
+        uses: SignPath/github-action-submit-signing-request@f6fab66967157cd0cb21458b70a4dcf0d0c273eb # v3.3, Node 24
+        with:
+          api-token: ${{ secrets.SIGNPATH_API_TOKEN }}
+          organization-id: ${{ secrets.SIGNPATH_ORGANIZATION_ID }}
+          project-slug: ${{ inputs.project_slug }}
+          signing-policy-slug: ${{ inputs.signing_policy_slug }}
+          artifact-configuration-slug: ${{ inputs.artifact_config_installer }}
+          github-artifact-id: ${{ steps.upload-unsigned-installer.outputs.artifact-id }}
+          wait-for-completion: true
+          output-artifact-directory: ${{ runner.temp }}/signed-installer
+
+      - name: Verify all 5 Authenticode-signed executables and stage final artifact
+        shell: pwsh
+        env:
+          EXPECTED_SUBJECT: ${{ inputs.expected_subject }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $rel = Get-Content -LiteralPath './release.json' -Raw -Encoding UTF8 | ConvertFrom-Json
+          $stage = Join-Path $env:RUNNER_TEMP ("sp-unsigned-release\myfinder-device-battery-v$($rel.version)-windows-x64")
+          $signedRel = Join-Path $env:RUNNER_TEMP 'signed-release'
+          $signedInstDir = Join-Path $env:RUNNER_TEMP 'signed-installer'
+          $instName = "MyFinderDeviceBattery-Setup-v$($rel.version)-x64.exe"
+          $instSrc = Get-ChildItem -LiteralPath $signedInstDir -Recurse -Filter $instName -File | Select-Object -First 1
+          if (-not $instSrc) { throw "Signed installer $instName not found." }
+          $instDst = Join-Path $signedRel $instName
+          Copy-Item -LiteralPath $instSrc.FullName -Destination $instDst -Force
+          ./scripts/Verify-Authenticode.ps1 `
+            -StageDirectory $stage `
+            -InstallerPath $instDst `
+            -ExpectedSubjectContains $env:EXPECTED_SUBJECT `
+            -RequireTimestamp
+
+      - name: Upload Authenticode-signed release package (for offline RSA-3072 overlay)
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2, Node 24
+        with:
+          name: windows-x64-authenticode-signed
+          path: |
+            ${{ runner.temp }}/signed-release/*.zip
+            ${{ runner.temp }}/signed-release/*.exe
+            ${{ runner.temp }}/signed-release/SHA256SUMS.txt
+            ${{ runner.temp }}/signed-release/build-lock.json
+          if-no-files-found: error

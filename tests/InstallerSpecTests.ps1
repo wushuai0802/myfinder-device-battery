@@ -110,6 +110,29 @@ Assert ($iss -match 'UTF8Decode\s*\(\s*CompatContent\s*\)') 'ISS decodes compat 
 Assert ($iss -notmatch '(?im)^\[UninstallDelete\]') 'ISS avoids [UninstallDelete] so user data is never wiped automatically'
 $builderText = [IO.File]::ReadAllText($builderPath, [Text.Encoding]::UTF8)
 Assert ($builderText -match 'Inno Setup 6_is1') 'Build-Installer.ps1 probes Inno Setup 6 registry keys'
+Assert ($builderText -match 'DriveType\s*-eq\s*\[IO\.DriveType\]::Fixed' -and $builderText -notmatch '(?i)D:\\Program Files') 'Build-Installer.ps1 probes fixed drives without hardcoding D:'
+# R-03 Authenticode / SignPath static contract checks
+foreach ($rel in @(
+    'scripts\Verify-Authenticode.ps1',
+    'scripts\Import-SignedBinaries.ps1',
+    'docs\code-signing-policy.md',
+    '.github\workflows\signpath-release.yml'
+)) {
+    $full = Join-Path $root $rel
+    Assert (Test-Path -LiteralPath $full -PathType Leaf) ('R-03 file exists: ' + $rel)
+    $content = [IO.File]::ReadAllText($full, [Text.Encoding]::UTF8)
+    Assert ($content -notmatch '(?i)D:\\AIWorkspace|E:\\AIArchive|C:\\Users\\') ('R-03 file has no hardcoded local paths: ' + $rel)
+    Assert ($content -notmatch '(?i)BEGIN [A-Z0-9 ]*PRIVATE KEY|ghp_[A-Za-z0-9]{10,}|github_pat_') ('R-03 file has no hardcoded secrets: ' + $rel)
+}
+$spWorkflow = [IO.File]::ReadAllText((Join-Path $root '.github\workflows\signpath-release.yml'), [Text.Encoding]::UTF8)
+Assert ($spWorkflow -match '(?m)^  workflow_dispatch:\s*$' -and $spWorkflow -notmatch '(?m)^  (?:push|pull_request|release):') 'signpath-release.yml runs only via workflow_dispatch'
+Assert ($spWorkflow -match 'runs-on:\s*windows-latest' -and $spWorkflow -notmatch 'self-hosted') 'signpath-release.yml uses GitHub-hosted windows-latest runner only'
+Assert ($spWorkflow -notmatch '(?i)gh\s+release\s+upload|action-gh-release') 'signpath-release.yml never uploads binary assets to GitHub Releases'
+$usesLines = @([regex]::Matches($spWorkflow, '(?m)^\s*(?:-\s*)?uses:\s*([^\s#]+)'))
+Assert ($usesLines.Count -ge 6) 'signpath-release.yml declares expected GitHub Actions'
+foreach ($m in $usesLines) {
+    Assert ($m.Groups[1].Value -match '@[0-9a-f]{40}$') ('signpath-release.yml pins action to 40-hex commit SHA: ' + $m.Groups[1].Value)
+}
 Assert ($iss -match 'MB_DEFBUTTON2' -and $iss -match 'IDNO') 'ISS uninstall data cleanup defaults safely to No'
 Assert ($iss -match '\{localappdata\}\\MyFinderDeviceBattery') 'ISS preserves/references standard user data directory'
 

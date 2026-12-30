@@ -10,8 +10,12 @@ param(
     # Writes a separate offline ZIP (online ZIP + embedded package-manifest.json.sig) under
     # <ReleaseDirectory>\offline-signed\. The online ZIP and SHA256SUMS.txt stay byte-identical,
     # because v2.0.x online clients reject any unlisted entry such as an embedded signature.
+    # offline-signed ZIP may carry package-manifest.json.sig; online ZIP stays clean.
     [switch]$CreateOfflineSignedZip,
-    [string]$InstallerPath
+    [string]$InstallerPath,
+    [switch]$RequireAuthenticode,
+    [string]$ExpectedAuthenticodeSubject='',
+    [switch]$RequireAuthenticodeTimestamp
 )
 $ErrorActionPreference='Stop'
 $release=[IO.Path]::GetFullPath($ReleaseDirectory)
@@ -365,6 +369,53 @@ try {
             throw 'On-disk installer differs from release-lock.json; no signature was written.'
         }
     }
+    $authenticodeAudit=$null
+    $verifyAuthScript=Join-Path $PSScriptRoot 'Verify-Authenticode.ps1'
+    if($RequireAuthenticode -or $authenticodeRebuild){
+        if(-not (Test-Path -LiteralPath $verifyAuthScript -PathType Leaf)){
+            throw 'Verify-Authenticode.ps1 is required next to Sign-Release.ps1 when Authenticode verification is enabled.'
+        }
+        $authParams=@{}
+        if($RequireAuthenticode){
+            if(-not $unpacked -and $null -eq $installerFull){
+                throw 'RequireAuthenticode requires an unpacked package directory or InstallerPath.'
+            }
+            if($unpacked){$authParams['StageDirectory']=$unpacked}
+            if($null -ne $installerFull){$authParams['InstallerPath']=$installerFull}
+        }else{
+            $authFiles=New-Object 'System.Collections.Generic.List[string]'
+            foreach($rel in @($launcherName,'AtkMouseBattery.exe','MyFinderBtBridge.exe','MyFinderSkinWidget.exe','outputs/AtkMouseBattery.exe','outputs/MyFinderBtBridge.exe','outputs/MyFinderSkinWidget.exe','plugins/transparent-skin-widget/MyFinderSkinWidget.exe','outputs/plugins/transparent-skin-widget/MyFinderSkinWidget.exe')){
+                $cand=Join-Path $authTarget ($rel.Replace('/',[IO.Path]::DirectorySeparatorChar))
+                if(Test-Path -LiteralPath $cand -PathType Leaf){$authFiles.Add($cand)}
+            }
+            if($authFiles.Count -gt 0){$authParams['FilePaths']=$authFiles.ToArray()}
+            if($null -ne $installerFull){$authParams['InstallerPath']=$installerFull}
+        }
+        if(-not [string]::IsNullOrWhiteSpace($ExpectedAuthenticodeSubject)){$authParams['ExpectedSubjectContains']=$ExpectedAuthenticodeSubject}
+        if($RequireAuthenticodeTimestamp){$authParams['RequireTimestamp']=$true}
+        $authResult=& $verifyAuthScript @authParams
+        $authenticodeAudit=[ordered]@{
+            verified=$true
+            files=@($authResult.Files | ForEach-Object {[ordered]@{path=$_.path;status=$_.status;subject=$_.subject;thumbprint=$_.thumbprint;timestamped=$_.timestamped}})
+        }
+    }elseif((Test-Path -LiteralPath $verifyAuthScript -PathType Leaf) -and ($unpacked -or $null -ne $installerFull)){
+        try{
+            $probeParams=@{}
+            if($unpacked){$probeParams['StageDirectory']=$unpacked}
+            if($null -ne $installerFull){$probeParams['InstallerPath']=$installerFull}
+            if(-not [string]::IsNullOrWhiteSpace($ExpectedAuthenticodeSubject)){$probeParams['ExpectedSubjectContains']=$ExpectedAuthenticodeSubject}
+            if($RequireAuthenticodeTimestamp){$probeParams['RequireTimestamp']=$true}
+            $probeResult=& $verifyAuthScript @probeParams
+            if($probeResult -and $probeResult.Verified){
+                $authenticodeAudit=[ordered]@{
+                    verified=$true
+                    files=@($probeResult.Files | ForEach-Object {[ordered]@{path=$_.path;status=$_.status;subject=$_.subject;thumbprint=$_.thumbprint;timestamped=$_.timestamped}})
+                }
+            }
+        }catch{
+            $authenticodeAudit=$null
+        }
+    }
     # Read checksums only after Authenticode and optional installer checksum upsert.
     $bytes=[IO.File]::ReadAllBytes($sums)
     $signature=$private.SignData($bytes,$oid)
@@ -427,6 +478,7 @@ try {
                 timestampUtc=[DateTime]::UtcNow.ToString('yyyy-MM-ddTHH:mm:ssZ',[Globalization.CultureInfo]::InvariantCulture)
             }
             if($null -ne $installerLock){$releaseLock['installer']=$installerLock}
+            if($null -ne $authenticodeAudit){$releaseLock['authenticode']=$authenticodeAudit}
             $null=Write-DeviceBatteryLockFile $releaseLockPath $releaseLock
             Write-Output ('Release lock written: '+$releaseLockPath)
         }

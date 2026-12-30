@@ -66,6 +66,10 @@ function Find-InnoSetupCompiler([string]$ExplicitPath) {
     if (-not [string]::IsNullOrWhiteSpace($pf86)) { $candidates += (Join-Path $pf86 'Inno Setup 6\ISCC.exe') }
     if (-not [string]::IsNullOrWhiteSpace($pf)) { $candidates += (Join-Path $pf 'Inno Setup 6\ISCC.exe') }
     if (-not [string]::IsNullOrWhiteSpace($localApp)) { $candidates += (Join-Path $localApp 'Programs\Inno Setup 6\ISCC.exe') }
+    foreach ($drive in @([IO.DriveInfo]::GetDrives() | Where-Object { $_.DriveType -eq [IO.DriveType]::Fixed -and $_.IsReady })) {
+        $candidates += (Join-Path $drive.RootDirectory.FullName 'Program Files (x86)\Inno Setup 6\ISCC.exe')
+        $candidates += (Join-Path $drive.RootDirectory.FullName 'Program Files\Inno Setup 6\ISCC.exe')
+    }
     foreach ($regPath in @(
         'HKCU:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\Inno Setup 6_is1',
         'HKLM:\SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall\Inno Setup 6_is1',

@@ -1328,6 +1328,135 @@ function Install-DeviceBattery {
             elseif(Test-Path Function:\Start-Process){Remove-Item Function:\Start-Process}
         }
     }
+    function Test-AuthenticodeImportAndVerifyTools {
+        $authRoot=Join-Path $fixture ('auth-tools-'+[Guid]::NewGuid().ToString('N').Substring(0,8))
+        $stageDir=Join-Path $authRoot 'stage-1.3.6'
+        $signedDir=Join-Path $authRoot 'signed-1.3.6'
+        $wrongVerDir=Join-Path $authRoot 'signed-9.9.9'
+        $relOut=Join-Path $authRoot 'rel-out'
+        $unsignedRel=Join-Path $authRoot 'unsigned-rel'
+        $scriptsCopy=Join-Path $authRoot 'scripts'
+        New-Item -ItemType Directory -Path $authRoot,$unsignedRel,$scriptsCopy -Force | Out-Null
+        $launcherName=Get-DeviceBatteryLauncherName
+        New-Package $stageDir '1.3.6'
+        New-Item -ItemType Directory -Path (Join-Path $stageDir 'plugins\transparent-skin-widget') -Force | Out-Null
+        Copy-Item -LiteralPath (Join-Path $stageDir 'outputs\AtkMouseBattery.exe') -Destination (Join-Path $stageDir 'outputs\MyFinderBtBridge.exe') -Force
+        Copy-Item -LiteralPath (Join-Path $stageDir 'outputs\AtkMouseBattery.exe') -Destination (Join-Path $stageDir 'plugins\transparent-skin-widget\MyFinderSkinWidget.exe') -Force
+        $null=New-DeviceBatteryPackageManifest $stageDir
+
+        $verifyScript=Join-Path $project 'scripts\Verify-Authenticode.ps1'
+        $importScript=Join-Path $project 'scripts\Import-SignedBinaries.ps1'
+
+        # 1) Unsigned stage must be rejected by Verify-Authenticode.ps1
+        $unsignedRejected=$false
+        try { $null=& $verifyScript -StageDirectory $stageDir } catch { $unsignedRejected=$true }
+        Assert $unsignedRejected 'Verify-Authenticode rejects unsigned stage directory'
+
+        # 2) Sign-Release.ps1 -RequireAuthenticode fails closed on unsigned package without writing .sig or lock
+        foreach($name in @('Sign-Release.ps1','Verify-Authenticode.ps1','Update.Common.ps1','Install.Common.ps1','Manifest.Common.ps1')){
+            Copy-Item -LiteralPath (Join-Path $project ('scripts\'+$name)) -Destination $scriptsCopy -Force
+        }
+        $rsaKey=New-Object Security.Cryptography.RSACryptoServiceProvider -ArgumentList 2048
+        $rsaKey.PersistKeyInCsp=$false
+        $rsaKeyPath=Join-Path $authRoot 'ephemeral-rsa.xml'
+        $cert=$null;$pfxPath=Join-Path $authRoot 'ephemeral-cs.pfx'
+        try {
+            $validation=[IO.File]::ReadAllText((Join-Path $project 'scripts\src\Updates\UpdateValidation.cs'))
+            $validation=[regex]::Replace($validation,'internal const string PublicKeyXml = @"[^"]+";',('internal const string PublicKeyXml = @"'+$rsaKey.ToXmlString($false)+'";'))
+            $valDir=Join-Path $scriptsCopy 'src\Updates'
+            New-Item -ItemType Directory -Path $valDir -Force | Out-Null
+            [IO.File]::WriteAllText((Join-Path $valDir 'UpdateValidation.cs'),$validation,(New-Object Text.UTF8Encoding($false)))
+            [IO.File]::WriteAllText($rsaKeyPath,$rsaKey.ToXmlString($true),(New-Object Text.UTF8Encoding($false)))
+
+            $uUnpacked=Join-Path $unsignedRel 'myfinder-device-battery-v1.3.6'
+            Copy-Item -LiteralPath $stageDir -Destination $uUnpacked -Recurse -Force
+            Add-Type -AssemblyName System.IO.Compression.FileSystem
+            $uZip=Join-Path $unsignedRel 'myfinder-device-battery-v1.3.6-windows-x64.zip'
+            [IO.Compression.ZipFile]::CreateFromDirectory($uUnpacked,$uZip)
+            [IO.File]::WriteAllText((Join-Path $unsignedRel 'SHA256SUMS.txt'),((Get-DeviceBatteryFileHash $uZip).ToLowerInvariant()+'  myfinder-device-battery-v1.3.6-windows-x64.zip'+[Environment]::NewLine),(New-Object Text.UTF8Encoding($false)))
+            $reqAuthRejected=$false
+            try { & (Join-Path $scriptsCopy 'Sign-Release.ps1') -ReleaseDirectory $unsignedRel -PrivateKeyPath $rsaKeyPath -RequireAuthenticode | Out-Null } catch { $reqAuthRejected=$true }
+            Assert ($reqAuthRejected -and -not (Test-Path -LiteralPath (Join-Path $unsignedRel 'SHA256SUMS.txt.sig')) -and -not (Test-Path -LiteralPath (Join-Path $unsignedRel 'release-lock.json'))) 'Sign-Release -RequireAuthenticode fails closed on unsigned binaries'
+
+            # 3) Real signtool.exe ephemeral self-signed test (NEVER installed into Root or TrustedPublisher)
+            $toolCmd=Get-Command signtool.exe -ErrorAction SilentlyContinue | Select-Object -First 1
+            $signtoolPath=if($toolCmd){$toolCmd.Source}else{$null}
+            if(-not $signtoolPath){
+                $sdk=Join-Path ([Environment]::GetEnvironmentVariable('ProgramFiles(x86)')) 'Windows Kits\10\bin'
+                if(Test-Path -LiteralPath $sdk){
+                    $found=@(Get-ChildItem -Path (Join-Path $sdk '*\x64\signtool.exe') -ErrorAction SilentlyContinue | Sort-Object FullName -Descending)
+                    if($found.Count -gt 0){$signtoolPath=$found[0].FullName}
+                }
+            }
+            if($signtoolPath -and (Get-Command New-SelfSignedCertificate -ErrorAction SilentlyContinue)){
+                $pfxPwdPlain='Tmp'+[Guid]::NewGuid().ToString('N')
+                $pfxPwd=ConvertTo-SecureString -String $pfxPwdPlain -Force -AsPlainText
+                $cert=New-SelfSignedCertificate -Type CodeSigningCert -Subject 'CN=MyFinder Test Only' -CertStoreLocation 'Cert:\CurrentUser\My' -KeyExportPolicy Exportable -NotAfter (Get-Date).AddHours(1) -HashAlgorithm SHA256
+                $thumb=$cert.Thumbprint.ToUpperInvariant()
+                $null=Export-PfxCertificate -Cert $cert -FilePath $pfxPath -Password $pfxPwd
+                # Immediately delete from CurrentUser\My so only the temporary PFX exists during this test.
+                Remove-Item -LiteralPath ('Cert:\CurrentUser\My\'+$thumb) -Force -ErrorAction SilentlyContinue
+                $cert=$null
+
+                $fourTargets=@($launcherName,'outputs\AtkMouseBattery.exe','outputs\MyFinderBtBridge.exe','plugins\transparent-skin-widget\MyFinderSkinWidget.exe')
+                foreach($rel in $fourTargets){
+                    $dst=Join-Path $signedDir $rel
+                    New-Item -ItemType Directory -Path (Split-Path -Parent $dst) -Force | Out-Null
+                    Copy-Item -LiteralPath (Join-Path $stageDir $rel) -Destination $dst -Force
+                    $signOut=& $signtoolPath sign /fd SHA256 /f $pfxPath /p $pfxPwdPlain $dst 2>&1
+                    if($LASTEXITCODE -ne 0){throw ('signtool failed for '+$rel+': '+($signOut -join ' '))}
+                }
+                $untrustedRejected=$false
+                try { $null=& $verifyScript -StageDirectory $signedDir } catch { $untrustedRejected=$true }
+                Assert $untrustedRejected 'Verify-Authenticode default mode rejects untrusted self-signed chain'
+
+                $okTest=& $verifyScript -StageDirectory $signedDir -AllowUntrustedTestChain -ExpectedThumbprint $thumb
+                Assert ($okTest.Verified -eq $true -and $okTest.Count -eq 4) 'Verify-Authenticode test-chain mode accepts matching thumbprint for all 4 EXEs'
+
+                $wrongThumbRejected=$false
+                try { $null=& $verifyScript -StageDirectory $signedDir -AllowUntrustedTestChain -ExpectedThumbprint ('0'*40) } catch { $wrongThumbRejected=$true }
+                Assert $wrongThumbRejected 'Verify-Authenticode rejects wrong thumbprint'
+
+                $imp=& $importScript -StageDirectory $stageDir -SignedDirectory $signedDir -OutputReleaseDirectory $relOut -AllowUntrustedTestChain -ExpectedThumbprint $thumb
+                Assert ($imp.ImportedCount -eq 4 -and (Test-Path -LiteralPath $imp.Zip -PathType Leaf) -and (Test-Path -LiteralPath $imp.BuildLock -PathType Leaf)) 'Import-SignedBinaries imports 4 EXEs, refreshes manifest, and builds ZIP + build-lock.json'
+                $null=Assert-StagedRelease -ZipPath $imp.Zip -StageDirectory $stageDir -ChecksumsPath $imp.Checksums -Label 'Imported signed ZIP'
+                $null=Read-DeviceBatteryPackageManifest $stageDir
+
+                # Tamper 1 byte inside the signed PE payload (.text region) -> HashMismatch rejected
+                $tamperedExe=Join-Path $signedDir 'outputs\AtkMouseBattery.exe'
+                $peBytes=[IO.File]::ReadAllBytes($tamperedExe)
+                $flipOffset=[Math]::Min(512,$peBytes.Length-1)
+                $peBytes[$flipOffset]=$peBytes[$flipOffset] -bxor 0xFF
+                [IO.File]::WriteAllBytes($tamperedExe,$peBytes)
+                $tamperRejected=$false
+                $tamperMsg=''
+                try { $null=& $verifyScript -StageDirectory $signedDir -AllowUntrustedTestChain -ExpectedThumbprint $thumb } catch { $tamperMsg=$_.Exception.Message; $tamperRejected=($tamperMsg -match 'HashMismatch') }
+                Assert $tamperRejected ('Verify-Authenticode rejects tampered signed binary (HashMismatch): '+$tamperMsg)
+
+                # Version mismatch (9.9.9) rejected by Import-SignedBinaries
+                $pkg999=Join-Path $authRoot 'pkg-9.9.9'
+                New-Package $pkg999 '9.9.9'
+                foreach($rel in $fourTargets){
+                    $dst=Join-Path $wrongVerDir $rel
+                    New-Item -ItemType Directory -Path (Split-Path -Parent $dst) -Force | Out-Null
+                    $src999=if($rel -ceq 'outputs\AtkMouseBattery.exe'){Join-Path $pkg999 'outputs\AtkMouseBattery.exe'}else{Join-Path $stageDir $rel}
+                    Copy-Item -LiteralPath $src999 -Destination $dst -Force
+                    $null=& $signtoolPath sign /fd SHA256 /f $pfxPath /p $pfxPwdPlain $dst 2>&1
+                    if($LASTEXITCODE -ne 0){throw 'signtool failed on 9.9.9 mismatch fixture'}
+                }
+                $verMismatchRejected=$false
+                try { $null=& $importScript -StageDirectory $stageDir -SignedDirectory $wrongVerDir -AllowUntrustedTestChain -ExpectedThumbprint $thumb } catch { $verMismatchRejected=($_.Exception.Message -match 'ProductVersion') }
+                Assert $verMismatchRejected 'Import-SignedBinaries rejects mismatched ProductVersion binary'
+            } else {
+                Write-Output 'SKIP ephemeral signtool sub-checks: signtool.exe or New-SelfSignedCertificate unavailable'
+            }
+        } finally {
+            if($cert){ Remove-Item -LiteralPath ('Cert:\CurrentUser\My\'+$cert.Thumbprint) -Force -ErrorAction SilentlyContinue }
+            if(Test-Path -LiteralPath $pfxPath){ Remove-Item -LiteralPath $pfxPath -Force -ErrorAction SilentlyContinue }
+            $rsaKey.Dispose()
+            if(Test-Path -LiteralPath $rsaKeyPath){ Remove-Item -LiteralPath $rsaKeyPath -Force -ErrorAction SilentlyContinue }
+        }
+    }
     $regressionFailures=@()
     foreach($regression in @(
         {Test-ModuleIndependentHashes},
@@ -1347,7 +1476,8 @@ function Install-DeviceBattery {
         {Test-HealthHandshakeAndAutoRollback},
         {Test-InnoSchema1InPlaceUpdateAndRollback},
         {Test-SignUpdateManifestRolloutAndRevoked},
-        {Test-ParallelSlotLifecycleAndDrills}
+        {Test-ParallelSlotLifecycleAndDrills},
+        {Test-AuthenticodeImportAndVerifyTools}
     )) {
         try {& $regression}catch{$regressionFailures+=,$_.Exception.Message;Write-Output $_.Exception.Message}
     }

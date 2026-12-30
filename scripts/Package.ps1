@@ -196,7 +196,7 @@ foreach($file in (Get-DeviceBatteryEngineFiles (Join-Path $root 'engine'))) {
 }
 Get-ChildItem -LiteralPath $root -Filter '*.bat' -File | Copy-Item -Destination $stage
 # Every docs/*.md link in README.md must resolve inside the shipped ZIP (privacy and antivirus included).
-foreach($document in @('compatibility.md','verification.md','privacy.md','antivirus.md','antivirus-faq.md','cherry-mx2-pro.md','lingbao-m1pro.md','zhuaudio-zg4.md','rog-omni-ghelper.md')) {
+foreach($document in @('compatibility.md','verification.md','privacy.md','antivirus.md','antivirus-faq.md','code-signing-policy.md','cherry-mx2-pro.md','lingbao-m1pro.md','zhuaudio-zg4.md','rog-omni-ghelper.md')) {
     if(Test-Path -LiteralPath (Join-Path $root ('docs\'+$document))){
         New-Item -ItemType Directory -Path (Join-Path $stage 'docs') -Force | Out-Null
         Copy-Item -LiteralPath (Join-Path $root ('docs\'+$document)) -Destination (Join-Path $stage ('docs\'+$document))

@@ -168,7 +168,7 @@ python -I -B .\tools\check_code_hygiene.py
 .\engine\runtime\python.exe -I -B -m unittest discover -s engine/tests -p 'test_*.py'
 ```
 
-打包与签名验证详情见 [验证范围与复验方法](docs/verification.md) 与 [防误报与验签说明](docs/antivirus.md)。 常见问题见 [杀软误报 FAQ](docs/antivirus-faq.md)。
+打包与签名验证详情见 [验证范围与复验方法](docs/verification.md)、[防误报与验签说明](docs/antivirus.md) 与 [代码签名策略](docs/code-signing-policy.md)。 常见问题见 [杀软误报 FAQ](docs/antivirus-faq.md)。
 
 ---
 
