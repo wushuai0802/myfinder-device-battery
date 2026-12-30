@@ -1014,6 +1014,13 @@ class BluetoothProvider(Provider):
 STALL_TIMEOUT = 180.0
 STALL_LIMIT = 2
 _BRIDGE_UNAVAILABLE = object()
+# The native loop re-reads the PnP snapshot every heartbeat because the roots (paired
+# devices, their LE/Classic kind and whether Windows holds a battery value) can change.
+# A single failed cfgmgr32 read - typical while Windows is rearranging device nodes as
+# an adapter, dock or headset arrives or leaves - must not discard the native bridge for
+# the rest of the session: keep the last good snapshot and retry on the next heartbeat,
+# and only yield to the PowerShell watcher when the read keeps failing.
+PNP_RETRY_LIMIT = 5
 
 
 def _monotonic_now() -> float:
@@ -1119,14 +1126,24 @@ class BluetoothWatcher:
         previous = None
         followups = []
         next_check = next_full = _monotonic_now()
+        last_pnp = pnp                # last snapshot cfgmgr32 returned; survives a failed re-read
+        pnp_misses = 0
         try:
             while not self._stop.is_set():
                 now = _monotonic_now()
                 if pnp is None:
-                    pnp = _read_pnp_cfgmgr32(os.environ.get("SystemRoot", ""))
-                    if pnp is None:
-                        q.put(_BRIDGE_UNAVAILABLE)
-                        return
+                    fresh = _read_pnp_cfgmgr32(os.environ.get("SystemRoot", ""))
+                    if fresh is None:
+                        pnp_misses += 1
+                        if last_pnp is None or pnp_misses >= PNP_RETRY_LIMIT:
+                            q.put(_BRIDGE_UNAVAILABLE)
+                            return
+                        pnp = last_pnp
+                    else:
+                        pnp = last_pnp = fresh
+                        pnp_misses = 0
+                else:
+                    last_pnp = pnp
                 full = now >= next_full or bool(followups and now >= followups[0])
                 response = self._request(proc, pnp["roots"], full)
                 # Schedule from the moment the blocking pipe exchange finished: a slow
