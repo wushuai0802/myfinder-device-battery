@@ -334,6 +334,25 @@ static class MotionTactileTests {
                 Check(toggle.KnobStretchPixels < 0.01f, "ControlCenterToggle stretch snaps to 0 on release in minimal mode");
             }
 
+            // 2b. ControlCenterSegments: hover pill and ink fade together and snap without a live handle
+            DeviceSettings.UseTransientConfiguration(pref);
+            using (var seg = new ControlCenterSegments(new[] { "A", "B", "C" }, 0, null, pal, SystemFonts.MessageBoxFont, SystemFonts.MessageBoxFont, 1f)) {
+                var segRects = (RectangleF[])typeof(ControlCenterSegments).GetField("rects", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic).GetValue(seg);
+                var segOnMove = typeof(ControlCenterSegments).GetMethod("OnMouseMove", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic);
+                var segOnLeave = typeof(ControlCenterSegments).GetMethod("OnMouseLeave", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic);
+                Check(seg.HoverProgressForTest(0) == 0f && seg.HoverProgressForTest(1) == 0f, "segmented hover starts at rest");
+                int cx = (int)Math.Round(segRects[1].X + segRects[1].Width / 2f);
+                int cy = (int)Math.Round(segRects[1].Y + segRects[1].Height / 2f);
+                segOnMove.Invoke(seg, new object[] { new MouseEventArgs(MouseButtons.None, 0, cx, cy, 0) });
+                Check(Math.Abs(seg.HoverProgressForTest(1) - 1f) < 0.001f && seg.HoverProgressForTest(0) == 0f, "segment hover snaps to the discrete state without a live handle");
+                Check(seg.SelectedIndex == 0, "hovering a segment never changes selection");
+                segOnLeave.Invoke(seg, new object[] { EventArgs.Empty });
+                Check(seg.HoverProgressForTest(1) == 0f, "segment hover clears on leave");
+                segOnMove.Invoke(seg, new object[] { new MouseEventArgs(MouseButtons.None, 0, cx, cy, 0) });
+                seg.Enabled = false;
+                Check(seg.HoverProgressForTest(1) == 0f, "disabling segments clears hover progress");
+            }
+
             // 3. 28-volume-braun: damped mute sink & recovery + P1-6 non-optimistic click & readback update
             DeviceSettings.UseTransientConfiguration(pref);
             using (var muteBtn = new BraunTactileMuteButton("麦克风开", false, pal, true, 1f)) {
