@@ -211,6 +211,7 @@ V9 PRO / V9 Turbo+ 的接电状态由读取器输出（Turbo+ 的充电和关机
 | 漫步者 HECATE G2 无线版（35BB:A209） | headset | D | 已发现但未取得电量，不列为兼容 |
 | 漫步者 HECATE G5 无线版（35BB:A008） | headset | D | 已发现但未取得电量，不列为兼容 |
 | ZhuAudio ZG2（4C4A:4155） | headset | D | 已发现但未取得电量，不列为兼容 |
+| 狼途 LANGTU L98 三模键盘 USB/2.4G（1A2C:484A / 1A2C:7FFF；蓝牙模式可用） | keyboard | D | 已发现但未取得电量，不列为兼容 |
 
 通用读取器基础来源为 HaloBattery `2251f0534a8e886c9692ead42056059b4f69d8c0`；标准HID字段及 MCHOSE V9 PRO / V9 Turbo+、G98 V3、G87 V2、G3M PRO、EWEADN S9、Flydigi APEX5 读取为本项目实现，协议来源与许可证见 engine/upstream-protocols.md。
 <!-- END GENERATED COMPATIBILITY CATALOG -->
