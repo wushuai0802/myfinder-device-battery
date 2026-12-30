@@ -685,6 +685,51 @@ static class ThemeTests {
                 onPaint.Invoke(toast,new object[]{new PaintEventArgs(tinyG,new Rectangle(0,0,1,1))});
                 Check(true,"ThemedToastPopup.OnPaint skips degenerate 1x1 ClientSize cleanly");
             }
+
+            // ThemedToastPopup hover/press motion: reduced motion snaps, a live handle eases
+            bool? prevReduced=PopupPages.ReducedOverride;
+            try {
+                var motionReq=new ThemedToastRequest {Severity=BatteryAlertSeverity.Warning,Title="T",Body="B",Percent=15};
+                PopupPages.ReducedOverride=true;
+                using(var motionToast=new ThemedToastPopup(motionReq,true,1f,null)) {
+                    int lastAction=motionToast.ButtonsForTest.Count-1;
+                    Check(lastAction>=1,"toast exposes action buttons for hover motion");
+                    var hit=motionToast.ButtonsForTest[lastAction];
+                    int hx=(int)Math.Round(hit.Rect.X+hit.Rect.Width/2f);
+                    int hy=(int)Math.Round(hit.Rect.Y+hit.Rect.Height/2f);
+                    Check(motionToast.PressForTest==0f&&motionToast.ActionHoverForTest(lastAction)==0f&&motionToast.CloseHoverForTest==0f,"toast motion starts at rest");
+                    Call(motionToast,"OnMouseMove",new MouseEventArgs(MouseButtons.None,0,hx,hy,0));
+                    Check(Math.Abs(motionToast.ActionHoverForTest(lastAction)-1f)<0.001f,"reduced motion snaps toast action hover");
+                    Check(motionToast.ActionHoverForTest(0)==0f,"unhovered toast action stays at rest");
+                    Call(motionToast,"OnMouseDown",new MouseEventArgs(MouseButtons.Left,1,hx,hy,0));
+                    Check(Math.Abs(motionToast.PressForTest-1f)<0.001f,"reduced motion snaps toast press");
+                    Call(motionToast,"OnMouseUp",new MouseEventArgs(MouseButtons.Left,1,hx,hy,0));
+                    Check(motionToast.PressForTest==0f,"toast press releases on mouse up");
+                    var closeRect=motionToast.CloseButtonRectForTest;
+                    Call(motionToast,"OnMouseMove",new MouseEventArgs(MouseButtons.None,0,(int)Math.Round(closeRect.X+closeRect.Width/2f),(int)Math.Round(closeRect.Y+closeRect.Height/2f),0));
+                    Check(Math.Abs(motionToast.CloseHoverForTest-1f)<0.001f&&motionToast.ActionHoverForTest(lastAction)==0f,"toast close hover snaps while cleared actions rest");
+                    Call(motionToast,"OnMouseLeave",EventArgs.Empty);
+                    Check(motionToast.CloseHoverForTest==0f,"toast hover clears on leave");
+                    using(var bmp=new Bitmap(Math.Max(1,motionToast.ClientSize.Width),Math.Max(1,motionToast.ClientSize.Height)))
+                    using(var g=Graphics.FromImage(bmp))
+                        Call(motionToast,"OnPaint",new PaintEventArgs(g,new Rectangle(Point.Empty,motionToast.ClientSize)));
+                }
+                DeviceSettings.UseTransientConfiguration(new AudioBindings {VisualTactileMode="standard",EnableMicroAnimations=true,ReducedMotion=false});
+                PopupPages.ReducedOverride=false;
+                using(var easedToast=new ThemedToastPopup(motionReq,true,1f,null)) {
+                    IntPtr toastHandle=easedToast.Handle;
+                    Check(toastHandle!=IntPtr.Zero&&easedToast.IsHandleCreated,"toast test window handle created for eased hover");
+                    var hit=easedToast.ButtonsForTest[easedToast.ButtonsForTest.Count-1];
+                    int hx=(int)Math.Round(hit.Rect.X+hit.Rect.Width/2f);
+                    int hy=(int)Math.Round(hit.Rect.Y+hit.Rect.Height/2f);
+                    Call(easedToast,"OnMouseMove",new MouseEventArgs(MouseButtons.None,0,hx,hy,0));
+                    float eased=easedToast.ActionHoverForTest(easedToast.ButtonsForTest.Count-1);
+                    if(SharedMotionDriver.MotionEnabled)
+                        Check(eased>=0f&&eased<1f,"live toast hover eases from rest instead of snapping (value="+eased+")");
+                    else
+                        Check(Math.Abs(eased-1f)<0.001f,"motion disabled by environment snaps toast hover to target");
+                }
+            } finally { PopupPages.ReducedOverride=prevReduced; }
         } finally {
             DeviceSettings.UseTransientConfiguration(prev);
         }
