@@ -124,18 +124,19 @@ function Build-DeviceBatteryHandleAnalyzer {
         if (-not (Test-Path -LiteralPath $netstandard -PathType Leaf)) {
             throw ('Missing netstandard facade assembly: ' + $netstandard)
         }
-        & $csc /nologo /target:library /langversion:7.3 /deterministic `
+        $compileOutput = & $csc /nologo /target:library /langversion:7.3 /deterministic /nowarn:1701,1702 `
             ("/r:" + $netstandard) `
             ("/r:" + (Join-Path $Toolchain.RoslynDir 'Microsoft.CodeAnalysis.dll')) `
             ("/r:" + (Join-Path $Toolchain.RoslynDir 'Microsoft.CodeAnalysis.CSharp.dll')) `
             ("/r:" + (Join-Path $Toolchain.RoslynDir 'System.Collections.Immutable.dll')) `
             ("/r:" + (Join-Path $Toolchain.RoslynDir 'System.Memory.dll')) `
             ("/out:" + $analyzerDll) `
-            $analyzerSrc
+            $analyzerSrc 2>&1
         if ($LASTEXITCODE -ne 0 -or -not (Test-Path -LiteralPath $analyzerDll -PathType Leaf)) {
+            if ($compileOutput) { Write-Host ($compileOutput | Out-String) }
             throw 'MyFinder.HandleLeakAnalyzer compilation failed.'
         }
-        return $analyzerDll
+        return [string]$analyzerDll
     }
 
     if ($Toolchain.Engine -eq 'sdk' -and $Toolchain.Dotnet) {
@@ -144,11 +145,12 @@ function Build-DeviceBatteryHandleAnalyzer {
         $outDir = $OutputDirectory.TrimEnd('\', '/') + '\'
         $emptySrc = Join-Path $OutputDirectory 'empty-nuget-analyzer'
         New-Item -ItemType Directory -Path $emptySrc -Force | Out-Null
-        & $Toolchain.Dotnet build $proj -c Release -nologo --source $emptySrc ("-p:OutDir=" + $outDir) ("-p:BaseIntermediateOutputPath=" + $objDir)
+        $sdkOutput = & $Toolchain.Dotnet build $proj -c Release -nologo --source $emptySrc ("-p:OutDir=" + $outDir) ("-p:BaseIntermediateOutputPath=" + $objDir) 2>&1
         if ($LASTEXITCODE -ne 0 -or -not (Test-Path -LiteralPath $analyzerDll -PathType Leaf)) {
+            if ($sdkOutput) { Write-Host ($sdkOutput | Out-String) }
             throw 'MyFinder.HandleLeakAnalyzer SDK compilation failed.'
         }
-        return $analyzerDll
+        return [string]$analyzerDll
     }
 
     throw 'Cannot compile MyFinder.HandleLeakAnalyzer without MSBuild Roslyn or .NET SDK.'

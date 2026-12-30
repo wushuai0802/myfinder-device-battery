@@ -23,7 +23,7 @@ def referenced_sources(script: Path, repo_root: Path):
         norm = literal.replace("\\", "/")
         if "/" not in norm or Path(norm).name in GENERATED:
             continue
-        if norm.startswith("scripts/"):
+        if norm.startswith(("scripts/", "tools/")):
             yield literal, repo_root / norm
         else:
             yield literal, script.parent / norm
