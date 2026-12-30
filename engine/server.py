@@ -399,7 +399,11 @@ def _secret_redaction(secrets):
     pass instead of one per secret, and the placeholder produced by an earlier
     secret is never rescanned (a short secret can no longer corrupt "[redacted]").
     The cache is bounded; secrets are passed as a pre-sorted tuple.
+
+    Falsy entries are dropped before compiling: an empty branch in the
+    alternation matches at every position and would replace every character.
     """
+    secrets = tuple(secret for secret in secrets if secret)
     if not secrets:
         return None
     return re.compile("|".join(re.escape(secret) for secret in secrets), re.IGNORECASE)
@@ -778,11 +782,14 @@ def suppress_old_connections(devices):
             [{"name": d["name"], "kind": d["kind"]} for d in devices if d["id"] in hidden][:16])
 
 
-def inventory_safe_name(name, inventory, redaction=None):
+def inventory_safe_name(name, inventory, redaction=_UNSET):
     # Strip known private strings before clean_name truncates them. A product
     # can echo its serial/path; these are never useful in a public report.
+    # _UNSET is the default sentinel: an explicit redaction=None means "already
+    # computed: this group has no secrets", so callers that precompute per group
+    # (server._accept) do not re-derive the secrets for every status.
     name = str(name or "Wireless device")
-    if redaction is None:
+    if redaction is _UNSET:
         redaction = _secret_redaction(_redaction_secrets(inventory))
     if redaction is not None:
         name = redaction.sub("[redacted]", name)
