@@ -60,13 +60,12 @@ class FamiliesProvider(Provider):
         self._force_poll = False
 
     def _inventory(self):
-        rows = []
-        for vid in families.vendor_ids():
-            try:
-                rows.extend(hidlist.enumerate(vid))
-            except OSError:
-                self._diag.append(f"enumeration failed for {vid:04x}: nothing sent")
-        return rows
+        # One configuration-manager listing and path parse for all families' vendor ids;
+        # each vendor keeps its own hidapi cache/short-retry accounting.
+        return hidlist.enumerate_many(families.vendor_ids(), on_error=self._enumeration_failed)
+
+    def _enumeration_failed(self, vid, _error):
+        self._diag.append(f"enumeration failed for {vid:04x}: nothing sent")
 
     def poll(self, force=False):
         use_force = bool(force or self._force_poll)
