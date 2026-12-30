@@ -569,6 +569,29 @@ static class ThemedDialogTests {
             for(int y=0;y<80;y++)for(int x=0;x<200;x++)Check(actual.GetPixel(x,y)==expected.GetPixel(x,y),"layout regions are flat without a card outline");
         }
     }
+    static void ThemedButtonMotion(){
+        bool? previousReduced=PopupPages.ReducedOverride;
+        PopupPages.ReducedOverride=true;
+        try{
+            SelectTheme("ocean",false);var theme=new DialogTheme(false);
+            foreach(var kind in new[]{ThemedButtonKind.Primary,ThemedButtonKind.Secondary}){
+                using(var button=new ThemedButton(theme,kind) {Text="OK",Size=new Size(120,30)}){
+                    var hover=(SpringChannel)Field(button,"hoverT");var press=(SpringChannel)Field(button,"pressT");
+                    Check(hover!=null&&press!=null&&Math.Abs(hover.Value)<0.001f&&Math.Abs(press.Value)<0.001f,"dialog button motion starts at rest");
+                    Check(button.FillForMotion(0f,0f)==button.FillFor(false,false)&&button.FillForMotion(1f,0f)==button.FillFor(true,false)&&button.FillForMotion(1f,1f)==button.FillFor(true,true),"dialog button motion endpoints match the discrete fills");
+                    Call(button,"OnMouseEnter",EventArgs.Empty);
+                    Check(hover.Target==1f&&Math.Abs(hover.Value-1f)<0.001f,"reduced motion snaps dialog button hover immediately");
+                    Call(button,"OnMouseDown",new MouseEventArgs(MouseButtons.Left,1,10,10,0));
+                    Check(press.Target==1f&&Math.Abs(press.Value-1f)<0.001f,"reduced motion snaps dialog button press immediately");
+                    Call(button,"OnMouseUp",new MouseEventArgs(MouseButtons.Left,1,10,10,0));
+                    Call(button,"OnMouseLeave",EventArgs.Empty);
+                    Check(hover.Target==0f&&press.Target==0f&&Math.Abs(hover.Value)<0.001f&&Math.Abs(press.Value)<0.001f,"dialog button returns to rest after leave");
+                    button.Softened=kind==ThemedButtonKind.Primary;
+                    Check(button.FillForMotion(0f,0f)==button.FillFor(false,false),"softened primary keeps its rest fill");
+                }
+            }
+        }finally{PopupPages.ReducedOverride=previousReduced;}
+    }
     static void DialogBackground(){
         foreach(string style in ThemePalette.Keys)foreach(bool dark in new[]{true,false}){
             SelectTheme(style,dark);var palette=ThemePalette.Current(dark);Check(typeof(ThemePalette).GetField("Background",Members)==null,"unused palette background removed");
@@ -1665,7 +1688,7 @@ static class Host {
             Run("injected work areas",InjectedWorkAreas);Run("monitor and DPI changes",WorkAreaAndDpiChanges);
             Run("automatic PerMonitorV2 DPI scaling without manual Scale()",AutoPerMonitorDpiScaling);
             if(args.Length==1&&args[0]=="--fit-only")return failures==0?0:1;
-            Run("shared controls and flat regions",delegate{WithDpi(96,SharedPanelGeometry);});Run("unified surface and rounded native chrome",DialogBackground);Run("accessible segments and switch",delegate{WithDpi(96,SegmentsAndSwitch);});Run("content-sized release notes",delegate{WithDpi(96,AdaptiveReleaseNotes);});Run("shared button, switch and progress painting",SharedControlPainting);Run("region spacing and panel typography",delegate{WithDpi(96,CardsAndTypography);});Run("native high contrast controls",SystemControlsInHighContrast);Run("themed dialog safety guards",ThemedDialogSafetyGuards);Run("six-theme buttons, titlebar and toast popup",SixThemeButtonsTitleBarAndToast);Run("ControlCenterWidgets DPI, bounds, null, lifecycle and a11y guards",ControlCenterWidgetsHardening);
+            Run("shared controls and flat regions",delegate{WithDpi(96,SharedPanelGeometry);});Run("unified surface and rounded native chrome",DialogBackground);Run("accessible segments and switch",delegate{WithDpi(96,SegmentsAndSwitch);});Run("content-sized release notes",delegate{WithDpi(96,AdaptiveReleaseNotes);});Run("shared button, switch and progress painting",SharedControlPainting);Run("dialog button hover and press motion",delegate{WithDpi(96,ThemedButtonMotion);});Run("region spacing and panel typography",delegate{WithDpi(96,CardsAndTypography);});Run("native high contrast controls",SystemControlsInHighContrast);Run("themed dialog safety guards",ThemedDialogSafetyGuards);Run("six-theme buttons, titlebar and toast popup",SixThemeButtonsTitleBarAndToast);Run("ControlCenterWidgets DPI, bounds, null, lifecycle and a11y guards",ControlCenterWidgetsHardening);
             if(args.Length==1&&args[0]=="--soft-only")return failures==0?0:1;
             Run("window scrollbar themes and handle recreation",ScrollbarThemes);Run("scrollbars follow text and viewport",ConditionalScrollbars);Run("update progress adds only one row",UpdateProgressVisibility);Run("plain wrapped messages and bounded overflow",PlainMessageLayout);Run("update states and keyboard in all themes",delegate{foreach(string style in ThemePalette.Keys)foreach(bool dark in new[]{true,false}){SelectTheme(style,dark);StateAndKeyboard();}});Run("components and all theme contrasts",ComponentsAndContrast);Run("system-only high contrast and chrome",HighContrast);Run("progress motion and byte boundaries",ProgressMotion);Run("modal message return values",MessageResults);Run("message close and actual feedback repeat confirmation",MessageCloseAndRepeat);Run("alias and diagnostic dialogs",AliasAndDiagnostic);Run("dialog layout from 100 to 200 percent",LayoutBounds);Run("disabled button bitmap state",RenderedDisabledButtons);Run("themed toast popup GDI paint and single-fire action",ThemedToastPopupLifecycleAndPaint);Console.WriteLine(checks+" themed-dialog checks, "+failures+" failed groups");return failures==0?0:1;}
         finally{ThemedDialog.WorkingAreaProvider=previousArea;DeviceSettings.UseTransientConfiguration(previous);VisualDesign.HighContrastOverride=null;}

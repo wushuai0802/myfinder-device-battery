@@ -493,6 +493,9 @@ namespace AtkBatteryTray {
     internal sealed class ThemedButton:Button {
         readonly DialogTheme theme;readonly ThemedButtonKind baseKind;
         bool hovered,pressed,softened;
+        object motionHandle;
+        readonly SpringChannel hoverT=new SpringChannel(0f,SpringParams.Gentle);
+        readonly SpringChannel pressT=new SpringChannel(0f,SpringParams.Snappy);
         // A softened primary stays clickable but paints like a secondary until its input is ready.
         internal bool Softened {get{return softened;}set{if(softened==value)return;softened=value;Invalidate();}}
         ThemedButtonKind kind {get{return softened&&baseKind==ThemedButtonKind.Primary?ThemedButtonKind.Secondary:baseKind;}}
@@ -518,6 +521,36 @@ namespace AtkBatteryTray {
                 return ThemePalette.Blend(fill,lightInk?Color.Black:Color.White,down?38:22);
             }
             return Enabled&&(hover||down)?theme.Interaction(fill,down):fill;
+        }
+        // Continuous fill between the discrete rest, hover and pressed colours. At 0/1 the
+        // endpoints return FillFor() verbatim, so reduced-motion and settled paints stay exact.
+        internal Color FillForMotion(float hover,float down){
+            Color rest=FillFor(false,false);Color hot=FillFor(true,false);Color downFill=FillFor(true,true);
+            Color fill=hover<=0f?rest:hover>=1f?hot:SharedMotionDriver.LerpColor(rest,hot,hover);
+            if(down<=0f)return fill;
+            return down>=1f?downFill:SharedMotionDriver.LerpColor(fill,downFill,down);
+        }
+        bool MotionAllowed {get{return SharedMotionDriver.MotionEnabled&&IsHandleCreated&&Visible;}}
+        void SyncMotion(){
+            bool allow=MotionAllowed;
+            hoverT.SetTarget(hovered?1f:0f,allow);
+            pressT.SetTarget(pressed?1f:0f,allow);
+            if(!hoverT.Settled||!pressT.Settled)EnsureMotion();
+            Invalidate();
+        }
+        void EnsureMotion(){
+            if(motionHandle!=null||IsDisposed)return;
+            motionHandle=SharedMotionDriver.Subscribe(delegate(float dt){
+                if(IsDisposed||Disposing){motionHandle=null;return false;}
+                bool active=hoverT.Step(dt)|pressT.Step(dt);
+                Invalidate();
+                if(!active)motionHandle=null;
+                return active;
+            });
+        }
+        protected override void Dispose(bool disposing){
+            if(disposing&&motionHandle!=null){SharedMotionDriver.Unsubscribe(motionHandle);motionHandle=null;}
+            base.Dispose(disposing);
         }
         internal static Color OutlineColor(DialogTheme theme){return ThemePalette.Blend(theme.Track,theme.Foreground,theme.Dark?96:84);}
         internal Color TextFor(bool hover,bool down){
@@ -611,15 +644,24 @@ namespace AtkBatteryTray {
             float scale=ScaleFactor;var state=e.Graphics.Save();e.Graphics.ScaleTransform(scale,scale);e.Graphics.SmoothingMode=SmoothingMode.AntiAlias;e.Graphics.TextRenderingHint=System.Drawing.Text.TextRenderingHint.ClearTypeGridFit;
             var rect=new RectangleF(0,0,Width/scale,Height/scale);
             float radius=theme.Palette!=null?theme.Palette.ButtonRadius:VisualDesign.SelectionRadius;
+            float ht=Math.Max(0f,Math.Min(1f,hoverT.Value));
+            float pt=Math.Max(0f,Math.Min(1f,pressT.Value));
+            if(kind!=ThemedButtonKind.Text&&pt>0.005f&&Enabled){
+                // Subtle press scale, matching the Control Center swatch cards.
+                float sc=1f-0.018f*pt;
+                e.Graphics.TranslateTransform(rect.Width/2f,rect.Height/2f);
+                e.Graphics.ScaleTransform(sc,sc);
+                e.Graphics.TranslateTransform(-rect.Width/2f,-rect.Height/2f);
+            }
             if(kind==ThemedButtonKind.Primary){
                 // Solid accent call-to-action: Selected fill with SelectedForeground text; hover/pressed tint the fill, disabled falls back to the track.
                 RectangleF face;
-                DrawStyledButtonFace(e.Graphics,rect,FillFor(hovered,pressed),true,radius,out face);
+                DrawStyledButtonFace(e.Graphics,rect,FillForMotion(ht,pt),true,radius,out face);
                 if(face.Width>=12f&&face.Height>4f)InteractionLayout.Paint(e.Graphics,DialogInteraction.Card(this,scale,rect),face,0,Enabled?new PanelFeedback {HoverAction=hovered?0:-1,PressedAction=pressed?0:-1,KeyboardFocus=Focused&&ShowFocusCues?0:-1}:null,theme.Dark,true,delegate{CompactRenderer.DrawLabel(e.Graphics,Text,VisualDesign.SelectionTextRect(face),VisualDesign.DeviceNameFontSize,true,TextFor(hovered,pressed),StringAlignment.Center);},false,1,2,VisualDesign.SelectionFocusRect(face));
             }else if(kind==ThemedButtonKind.Secondary&&Enabled){
                 // Enabled: theme-styled surface/edge with full-strength text. Disabled falls through to the flat, muted track below.
                 RectangleF face;
-                DrawStyledButtonFace(e.Graphics,rect,FillFor(hovered,pressed),false,radius,out face);
+                DrawStyledButtonFace(e.Graphics,rect,FillForMotion(ht,pt),false,radius,out face);
                 if(face.Width>=12f&&face.Height>4f)InteractionLayout.Paint(e.Graphics,DialogInteraction.Card(this,scale,rect),face,0,new PanelFeedback {HoverAction=-1,PressedAction=-1,KeyboardFocus=Focused&&ShowFocusCues?0:-1},theme.Dark,false,delegate{CompactRenderer.DrawLabel(e.Graphics,Text,VisualDesign.SelectionTextRect(face),VisualDesign.DeviceNameFontSize,false,TextFor(hovered,pressed),StringAlignment.Center);},false,1,2,VisualDesign.SelectionFocusRect(face));
             }else if(kind!=ThemedButtonKind.Text){
                 CompactRenderer.Fill(e.Graphics,rect,theme.Track,radius);
@@ -633,16 +675,16 @@ namespace AtkBatteryTray {
         protected override void OnParentBackColorChanged(EventArgs e){base.OnParentBackColorChanged(e);if(!theme.HighContrast)DialogPaint.InheritBackground(this);}
         protected override void OnPaintBackground(PaintEventArgs e){if(theme.HighContrast)base.OnPaintBackground(e);else DialogPaint.Background(this,e,BackColor);}
         public override void NotifyDefault(bool value){base.NotifyDefault(value);Invalidate();}
-        protected override void OnMouseEnter(EventArgs e){hovered=true;Invalidate();base.OnMouseEnter(e);}
-        protected override void OnMouseLeave(EventArgs e){hovered=false;Invalidate();base.OnMouseLeave(e);}
-        protected override void OnMouseDown(MouseEventArgs e){if(e.Button==MouseButtons.Left)pressed=true;Invalidate();base.OnMouseDown(e);}
-        protected override void OnMouseUp(MouseEventArgs e){pressed=false;Invalidate();base.OnMouseUp(e);}
-        protected override void OnMouseCaptureChanged(EventArgs e){pressed=false;Invalidate();base.OnMouseCaptureChanged(e);}
-        protected override void OnKeyDown(KeyEventArgs e){if(e.KeyCode==Keys.Space)pressed=true;Invalidate();base.OnKeyDown(e);}
-        protected override void OnKeyUp(KeyEventArgs e){pressed=false;Invalidate();base.OnKeyUp(e);}
+        protected override void OnMouseEnter(EventArgs e){hovered=true;SyncMotion();base.OnMouseEnter(e);}
+        protected override void OnMouseLeave(EventArgs e){hovered=false;SyncMotion();base.OnMouseLeave(e);}
+        protected override void OnMouseDown(MouseEventArgs e){if(e.Button==MouseButtons.Left)pressed=true;SyncMotion();base.OnMouseDown(e);}
+        protected override void OnMouseUp(MouseEventArgs e){pressed=false;SyncMotion();base.OnMouseUp(e);}
+        protected override void OnMouseCaptureChanged(EventArgs e){pressed=false;SyncMotion();base.OnMouseCaptureChanged(e);}
+        protected override void OnKeyDown(KeyEventArgs e){if(e.KeyCode==Keys.Space)pressed=true;SyncMotion();base.OnKeyDown(e);}
+        protected override void OnKeyUp(KeyEventArgs e){pressed=false;SyncMotion();base.OnKeyUp(e);}
         protected override void OnGotFocus(EventArgs e){Invalidate();base.OnGotFocus(e);}
-        protected override void OnLostFocus(EventArgs e){pressed=false;Invalidate();base.OnLostFocus(e);}
-        protected override void OnEnabledChanged(EventArgs e){hovered=pressed=false;Invalidate();base.OnEnabledChanged(e);}
+        protected override void OnLostFocus(EventArgs e){pressed=false;SyncMotion();base.OnLostFocus(e);}
+        protected override void OnEnabledChanged(EventArgs e){hovered=pressed=false;SyncMotion();base.OnEnabledChanged(e);}
     }
 
     internal class ThemedSection:Panel {
