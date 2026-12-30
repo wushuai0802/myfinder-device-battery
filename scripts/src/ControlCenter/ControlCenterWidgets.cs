@@ -5879,6 +5879,7 @@ namespace AtkBatteryTray {
         int naturalTotalWidth;
         readonly SpringChannel thumbX = new SpringChannel(0f, SpringParams.Smooth);
         readonly SpringChannel thumbW = new SpringChannel(0f, SpringParams.Smooth);
+        readonly SpringChannel[] hoverT;
         float layoutScale;
         bool thumbSeeded;
         object motionHandle;
@@ -5896,6 +5897,10 @@ namespace AtkBatteryTray {
             this.dpi = ControlCenterTokens.ScaleFor(null, dpi);
             this.rects = new RectangleF[this.labels.Length];
             this.naturalWidths = new float[this.labels.Length];
+            this.hoverT = new SpringChannel[this.labels.Length];
+            for (int i = 0; i < this.hoverT.Length; i++) {
+                this.hoverT[i] = new SpringChannel(0f, SpringParams.Gentle);
+            }
             TabStop = true;
             AccessibleRole = AccessibleRole.Grouping;
             AccessibleName = this.labels.Length > 0 ? String.Join(" / ", this.labels) : "";
@@ -5940,11 +5945,38 @@ namespace AtkBatteryTray {
                 if (IsDisposed || Disposing) { motionHandle = null; return false; }
                 bool a1 = thumbX.Step(dt);
                 bool a2 = thumbW.Step(dt);
+                bool hoverMoving = false;
+                for (int i = 0; i < hoverT.Length; i++) {
+                    if (hoverT[i].Step(dt)) hoverMoving = true;
+                }
                 Invalidate();
-                bool keep = a1 || a2;
+                bool keep = a1 || a2 || hoverMoving;
                 if (!keep) motionHandle = null;
                 return keep;
             });
+        }
+
+        static float Clamp01(float value) {
+            return Single.IsNaN(value) ? 0f : (value < 0f ? 0f : (value > 1f ? 1f : value));
+        }
+
+        internal float HoverProgressForTest(int index) {
+            if (index < 0 || index >= hoverT.Length) return 0f;
+            return Clamp01(hoverT[index].Value);
+        }
+
+        // Hover pill and ink ease on the shared driver only for a live handle; reduced
+        // motion, high contrast and standalone handles snap to the discrete state.
+        void SyncHoverTargets() {
+            if (IsDisposed || Disposing) return;
+            bool animate = SharedMotionDriver.MotionEnabled && IsHandleCreated && Visible;
+            bool moving = false;
+            for (int i = 0; i < hoverT.Length; i++) {
+                hoverT[i].SetTarget(Enabled && i == hovered ? 1f : 0f, animate);
+                if (!hoverT[i].Settled) moving = true;
+            }
+            if (moving) EnsureMotion();
+            Invalidate();
         }
 
         void RememberCurrentThumb() {
@@ -6102,17 +6134,22 @@ namespace AtkBatteryTray {
         protected override void OnEnabledChanged(EventArgs e) {
             base.OnEnabledChanged(e);
             if (!Enabled) hovered = -1;
-            Invalidate();
+            SyncHoverTargets();
         }
 
         protected override void OnMouseMove(MouseEventArgs e) {
             if (!Enabled) return;
             int next = Hit(e.Location);
-            if (next != hovered) { hovered = next; Invalidate(); }
+            if (next != hovered) { hovered = next; SyncHoverTargets(); }
             base.OnMouseMove(e);
         }
 
-        protected override void OnMouseLeave(EventArgs e) { hovered = -1; Invalidate(); base.OnMouseLeave(e); }
+        protected override void OnMouseLeave(EventArgs e) {
+            bool wasHovered = hovered != -1;
+            hovered = -1;
+            if (wasHovered) SyncHoverTargets();
+            base.OnMouseLeave(e);
+        }
 
         protected override void OnMouseDown(MouseEventArgs e) {
             if (!Enabled) return;
@@ -6140,12 +6177,14 @@ namespace AtkBatteryTray {
                 var outer = new RectangleF(1f, 1f, lw - 2f, lh - 2f);
                 ThemeSurfaceRenderer.DrawWell(g, outer, palette);
 
-                // Hover pill underneath the sliding active thumb
+                // Hover pill underneath the sliding active thumb (eased per segment)
                 for (int i = 0; i < labels.Length; i++) {
-                    if (Enabled && i == hovered && i != selectedIndex && rects[i].Width > 1f && rects[i].Height > 1f) {
-                        var overlay = palette.Interaction(false);
-                        CompactRenderer.Fill(g, rects[i], overlay, VisualDesign.HighContrast ? 4f : palette.SegmentButtonRadius);
-                    }
+                    if (!Enabled || i == selectedIndex || rects[i].Width <= 1f || rects[i].Height <= 1f) continue;
+                    float hv = Clamp01(hoverT[i].Value);
+                    if (hv <= 0.001f) continue;
+                    Color overlay = palette.Interaction(false);
+                    Color pill = hv >= 1f ? overlay : SharedMotionDriver.LerpColor(Color.FromArgb(0, overlay), overlay, hv);
+                    CompactRenderer.Fill(g, rects[i], pill, VisualDesign.HighContrast ? 4f : palette.SegmentButtonRadius);
                 }
 
                 // Sliding elastic active thumb
@@ -6162,8 +6201,9 @@ namespace AtkBatteryTray {
                 using (CompactRenderer.BeginControlTextSurface(g)) {
                     for (int i = 0; i < labels.Length; i++) {
                         bool active = i == selectedIndex;
-                        bool hov = Enabled && i == hovered && !active;
-                        Color normalFg = hov ? (VisualDesign.HighContrast ? SystemColors.HighlightText : palette.Foreground) : palette.Muted;
+                        float hv = Enabled && !active ? Clamp01(hoverT[i].Value) : 0f;
+                        Color hoverInk = VisualDesign.HighContrast ? SystemColors.HighlightText : palette.Foreground;
+                        Color normalFg = hv <= 0.001f ? palette.Muted : hv >= 1f ? hoverInk : SharedMotionDriver.LerpColor(palette.Muted, hoverInk, hv);
                         Color fg;
                         if (!Enabled) {
                             fg = VisualDesign.HighContrast ? SystemColors.GrayText : Color.FromArgb(135, palette.Muted);
