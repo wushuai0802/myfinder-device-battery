@@ -1,6 +1,7 @@
 using System;
 using System.Drawing;
 using System.Runtime.InteropServices;
+using System.Text;
 using AtkBattery;
 using Microsoft.Win32;
 
@@ -143,7 +144,68 @@ namespace AtkBatteryTray {
         [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
         static extern int GetDIBits(IntPtr hdc, IntPtr hbmp, uint uStartScan, uint cScanLines, byte[] lpvBits, ref BITMAPINFO lpbi, uint uUsage);
 
+        [DllImport("user32.dll")]
+        [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+        static extern IntPtr WindowFromPoint(POINT pt);
+
+        [DllImport("user32.dll")]
+        [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+        static extern IntPtr GetAncestor(IntPtr hwnd, uint gaFlags);
+
+        [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+        [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+        static extern int GetClassName(IntPtr hWnd, StringBuilder lpClassName, int nMaxCount);
+
+        const uint GA_ROOT = 2;
         const int SRCCOPY = 0x00CC0020;
+
+        [StructLayout(LayoutKind.Sequential)]
+        struct POINT {
+            internal int X;
+            internal int Y;
+        }
+
+        // Test hook for deterministic occlusion verification without moving desktop windows.
+        internal static Func<Rectangle, bool> StripOwnerCheckOverride;
+
+        internal static bool IsTaskbarOrShellClassName(string className) {
+            return DesktopDisplayWatch.IsTaskbarClassName(className)
+                || DesktopDisplayWatch.IsShellClassName(className);
+        }
+
+        internal static bool IsStripCoveredByTaskbar(Rectangle strip) {
+            if (strip.Width <= 0 || strip.Height <= 0) return false;
+            var hook = StripOwnerCheckOverride;
+            if (hook != null) return hook(strip);
+            int y = strip.Top + strip.Height / 2;
+            int[] xs = {
+                strip.Left + Math.Min(2, Math.Max(0, strip.Width - 1)),
+                strip.Left + strip.Width / 2,
+                strip.Right - Math.Min(3, Math.Max(1, strip.Width))
+            };
+            var sb = new StringBuilder(128);
+            for (int i = 0; i < xs.Length; i++) {
+                IntPtr hit = WindowFromPoint(new POINT { X = xs[i], Y = y });
+                if (hit == IntPtr.Zero) return false;
+                IntPtr root = GetAncestor(hit, GA_ROOT);
+                if (root == IntPtr.Zero) root = hit;
+                sb.Length = 0;
+                int len = GetClassName(root, sb, sb.Capacity);
+                if (len <= 0) return false;
+                if (!IsTaskbarOrShellClassName(sb.ToString())) return false;
+            }
+            return true;
+        }
+
+        // Defers a sudden polarity flip away from the OS taskbar theme when neither the system
+        // theme nor DWM accent mode changed, preventing transient popup/fade frames from sticking.
+        internal static bool ShouldDeferPolarityFlip(BackdropSample previous, BackdropSample candidate, bool systemTaskbarDark, bool lastSystemTaskbarDark) {
+            if (previous == null || candidate == null || !candidate.FromScreenSample) return false;
+            if (previous.IsDarkBackdrop == candidate.IsDarkBackdrop) return false;
+            if (systemTaskbarDark != lastSystemTaskbarDark) return false;
+            if (previous.AccentColorized != candidate.AccentColorized) return false;
+            return candidate.IsDarkBackdrop != systemTaskbarDark;
+        }
 
         [StructLayout(LayoutKind.Sequential)]
         struct BITMAPINFOHEADER {
@@ -449,21 +511,40 @@ namespace AtkBatteryTray {
             return Rectangle.Empty;
         }
 
-        internal static BackdropSample SampleAdjacentStrip(Rectangle targetPhysicalRect, Rectangle bounds, bool taskbarMode, bool taskbarDark, bool? previousIsDark = null) {
+        internal static bool TrySampleAdjacentStrip(Rectangle targetPhysicalRect, Rectangle bounds, bool taskbarMode, bool taskbarDark, bool? previousIsDark, out BackdropSample sample, out bool occluded) {
+            occluded = false;
             if (VisualDesign.HighContrast || System.Windows.Forms.SystemInformation.TerminalServerSession) {
-                return ReadSystemBackdropFallback(taskbarDark, previousIsDark);
+                sample = ReadSystemBackdropFallback(taskbarDark, previousIsDark);
+                return true;
             }
             Rectangle strip = ComputeAdjacentStripRect(targetPhysicalRect, bounds, taskbarMode);
             if (strip.Width <= 0 || strip.Height <= 0) {
-                return ReadSystemBackdropFallback(taskbarDark, previousIsDark);
+                sample = ReadSystemBackdropFallback(taskbarDark, previousIsDark);
+                return true;
+            }
+            if (taskbarMode && !IsStripCoveredByTaskbar(strip)) {
+                sample = null;
+                occluded = true;
+                return false;
             }
             Color accent;
             bool colorized = ReadDwmTaskbarAccent(out accent);
             Color[] pixels = CaptureDesktopRect(strip);
             if (pixels == null || pixels.Length == 0) {
+                sample = ReadSystemBackdropFallback(taskbarDark, previousIsDark);
+                return true;
+            }
+            sample = AnalyzePixels(pixels, colorized, true, previousIsDark);
+            return true;
+        }
+
+        internal static BackdropSample SampleAdjacentStrip(Rectangle targetPhysicalRect, Rectangle bounds, bool taskbarMode, bool taskbarDark, bool? previousIsDark = null) {
+            BackdropSample sample;
+            bool occluded;
+            if (!TrySampleAdjacentStrip(targetPhysicalRect, bounds, taskbarMode, taskbarDark, previousIsDark, out sample, out occluded) || sample == null) {
                 return ReadSystemBackdropFallback(taskbarDark, previousIsDark);
             }
-            return AnalyzePixels(pixels, colorized, true, previousIsDark);
+            return sample;
         }
 
         static Color[] CaptureDesktopRect(Rectangle rect) {

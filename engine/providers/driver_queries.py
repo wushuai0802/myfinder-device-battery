@@ -721,7 +721,7 @@ class DriverQueriesProvider(Provider):
                 self._diag.append("Battery query failed")
                 continue
             if reading is None:
-                self._diag.append("No valid battery response")
+                self._diag.append("Headset: no valid battery response" if kind == "headset" else "No valid battery response")
                 continue
             level, charging = reading
             physical = info["physical_id"]

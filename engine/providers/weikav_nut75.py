@@ -168,15 +168,24 @@ class Nut75Provider(BatteryHidProvider):
             return None
         raw = self._read_matching(dev, 64)
         if raw is not None:
-            return self.parse_reply(raw)
-        if not isinstance(info, dict) or info.get("product_string") != GENERIC_PRODUCT:
+            parsed = self.parse_reply(raw)
+            if parsed is not None:
+                return parsed
+            if not isinstance(info, dict) or info.get("product_string") != GENERIC_PRODUCT:
+                self._diag.append("Sonix 65B 电量字段为空或设备休眠")
+                return None
+        elif not isinstance(info, dict) or info.get("product_string") != GENERIC_PRODUCT:
             self._diag.append("Sonix AA 10 30 无有效回复")
             return None
-        # Fallback to AA 10 38 only when AA 10 30 timed out with no reply.
+        # Fallback to AA 10 38 when AA 10 30 timed out or returned no valid percentage.
         if not self._write_ok(dev.write(REQUEST_65_LONG), 65):
             self._diag.append("Sonix 65B 回退查询未完整发送")
             return None
         raw2 = self._read_matching(dev, 64)
         if raw2 is None:
             self._diag.append("Sonix AA 10 30 和 AA 10 38 均无有效回复")
-        return self.parse_reply(raw2) if raw2 is not None else None
+            return None
+        parsed2 = self.parse_reply(raw2)
+        if parsed2 is None:
+            self._diag.append("Sonix 65B 电量字段为空或设备休眠")
+        return parsed2

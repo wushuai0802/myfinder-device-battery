@@ -158,7 +158,7 @@ V9 PRO / V9 Turbo+ 的接电状态由读取器输出（Turbo+ 的充电和关机
 | HyperX Cloud III S | headset | C | 协议已接入，待本项目实机验证；限代码内既有匹配表 |
 | NZXT Lift Elite Wireless | mouse | C | 协议已接入，待本项目实机验证；限代码内既有匹配表 |
 | Xiaomi 无线鼠标 4 Pro（2.4G 接收器） | mouse | C | 协议已接入，待本项目实机验证；仅2717:50FC、MI_02 / FF03:0000，须解析到匹配VID/PID的原生pnp:usb父设备与唯一目标集合，并由运行时HidP caps或严格原始Report Descriptor证明输入/输出均为单一无编号报告0、33字节（含ID槽）；单次发送00 00 16补零33字节只读查询，回复须32字节且00 16 02 01 <1..100>，拒绝请求回显，电量0视为关机/休眠无新读数，充电未知，不含蓝牙模式；协议取自官方网页驱动（PR #91，贡献者实测85%与官网一致），待本项目实机复核 |
-| Lunafury LUNA33 / TYPE33EVO / 由刃 破荒零 PONG ZERO 8K | mouse | C | 协议已接入，待本项目实机验证；仅373E:0084（TYPE33EVO，用户实机验证，#1176：v1.4.1-beta.4实测日常电量69%与充电电量显示均正常，保持C级）、373E:0054（TYPE33EVO 有线）、373E:0033/0032（LUNA33 8K / 有线，#1432，官方 mouse.lunafury.games app.e66f70ae.js 同为 IsNewProtocol=1 XVI 协议，C级待实机验证）与373E:0086（由刃 破荒零 PONG ZERO 8K，#1445，同族 TYPE33_54H 协议，C级待实机验证），须解析到匹配VID/PID的原生pnp:usb父设备与HID路径，校验FFA0:0001 / FFFF:0000 / FFFF:0001中唯一经运行时描述符证明含无编号Feature报告0恰65字节（含ID槽）的集合（任一候选未完成证明即拒绝）；只发送65字节00 00 00 02 02 00 83补零Feature查询并轮询Feature 0读取充电标志(0/1)与1..100%电量（0%视为休眠无新读数）；绝不发送Bootloader(0xB0)/DPI/灯效/配置/固件指令；协议取自Lunafury官方网页驱动（mouse.lunafury.games） |
+| Lunafury LUNA33 / TYPE33EVO / 由刃 破荒零 PONG ZERO 8K | mouse | C | 协议已接入，待本项目实机验证；仅373E:0084（TYPE33EVO，#1176/#4564/#4647 多位用户实机确认与官方一致，解除 unconfirmed 以便正常触发低电量提醒）、373E:0054（TYPE33EVO 有线，同款解除 unconfirmed）、373E:0033/0032（LUNA33 8K / 有线，#1432，官方 mouse.lunafury.games app.e66f70ae.js 同为 IsNewProtocol=1 XVI 协议，仍保持 unconfirmed=True / C级待实机验证）与373E:0086（由刃 破荒零 PONG ZERO 8K，#1445，同族 TYPE33_54H 协议，仍保持 unconfirmed=True / C级待实机验证）；目录级别统一保持 C 级，须解析到匹配VID/PID的原生pnp:usb父设备与HID路径，校验FFA0:0001 / FFFF:0000 / FFFF:0001中唯一经运行时描述符证明含无编号Feature报告0恰65字节（含ID槽）的集合（任一候选未完成证明即拒绝）；只发送65字节00 00 00 02 02 00 83补零Feature查询并轮询Feature 0读取充电标志(0/1)与1..100%电量（0%视为休眠无新读数）；绝不发送Bootloader(0xB0)/DPI/灯效/配置/固件指令；协议取自Lunafury官方网页驱动（mouse.lunafury.games） |
 | Windows 系统蓝牙电量属性 | mouse, keyboard, headset, gamepad, device | C | 协议已接入，待本项目实机验证；Windows提供电量属性的已连接设备，含蓝牙手柄；Xbox系统百分比优先于XInput四档估算 |
 | Xbox 及兼容 XInput 手柄 | gamepad | C | 协议已接入，待本项目实机验证；Windows XInput公开接口，只加载系统xinput1_4.dll，slot 0–3；四档约略电量5/30/65/100%，有线或未知类型不显示百分比，充电未知；维护者曾测Xbox无线适配器slot 0为NIMH/FULL，完整提供者仍待实机复验；蓝牙Xbox优先，按slot升序跳过等量无线档位，启发式不能可靠对应实体手柄 |
 | 描述符声明的标准HID电量Feature字段 | mouse, keyboard, device | C | 协议已接入，待本项目实机验证；限代码内既有匹配表 |
@@ -211,6 +211,7 @@ V9 PRO / V9 Turbo+ 的接电状态由读取器输出（Turbo+ 的充电和关机
 | 漫步者 HECATE G2 无线版（35BB:A209） | headset | D | 已发现但未取得电量，不列为兼容 |
 | 漫步者 HECATE G5 无线版（35BB:A008） | headset | D | 已发现但未取得电量，不列为兼容 |
 | ZhuAudio ZG2（4C4A:4155） | headset | D | 已发现但未取得电量，不列为兼容 |
+| ZhuAudio ZG2 2.0（040B:F779） | headset | D | 已发现但未取得电量，不列为兼容 |
 | 狼途 LANGTU L98 三模键盘 USB/2.4G（1A2C:484A / 1A2C:7FFF；蓝牙模式可用） | keyboard | D | 已发现但未取得电量，不列为兼容 |
 
 通用读取器基础来源为 HaloBattery `2251f0534a8e886c9692ead42056059b4f69d8c0`；标准HID字段及 MCHOSE V9 PRO / V9 Turbo+、G98 V3、G87 V2、G3M PRO、EWEADN S9、Flydigi APEX5 读取为本项目实现，协议来源与许可证见 engine/upstream-protocols.md。

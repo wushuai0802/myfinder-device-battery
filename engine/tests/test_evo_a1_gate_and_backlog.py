@@ -383,7 +383,7 @@ class BacklogProtocolWaveA1Tests(unittest.TestCase):
         self.assertEqual([c.args[0] for c in dev33.write.call_args_list], list(NUT75.REQUESTS_33_INFO))
         self.assertEqual(p.device_name(info33), "2.4G 无线键盘（0C45:FEF9）")
 
-        # 65-byte "2.4G Dongle" falls back to AA 10 38 if AA 10 30 is silent
+        # 65-byte "2.4G Dongle" falls back to AA 10 38 if AA 10 30 is silent or reports level=0 (#4689)
         info65 = make_info("2.4G Dongle", 65, iface=3)
         rep64 = bytearray(64)
         rep64[:4] = bytes((0x55, 0x10, 0x38, 0x00))
@@ -394,6 +394,23 @@ class BacklogProtocolWaveA1Tests(unittest.TestCase):
         self.assertEqual(p._query(dev65, info65), (81, False, ""))
         self.assertEqual(dev65.write.call_args_list[0].args[0], NUT75.REQUEST_65_PRIMARY)
         self.assertEqual(dev65.write.call_args_list[1].args[0], NUT75.REQUEST_65_LONG)
+
+        rep64_zero = bytearray(64)
+        rep64_zero[:4] = bytes((0x55, 0x10, 0x30, 0x00))
+        rep64_zero[25] = 0
+        dev65_zero = MagicMock()
+        dev65_zero.write.return_value = 65
+        dev65_zero.read.side_effect = [list(rep64_zero), list(rep64)]
+        p._diag = []
+        self.assertEqual(p._query(dev65_zero, info65), (81, False, ""))
+        self.assertEqual(dev65_zero.write.call_args_list[1].args[0], NUT75.REQUEST_65_LONG)
+
+        dev65_both_zero = MagicMock()
+        dev65_both_zero.write.return_value = 65
+        dev65_both_zero.read.side_effect = [list(rep64_zero), list(rep64_zero)]
+        p._diag = []
+        self.assertIsNone(p._query(dev65_both_zero, info65))
+        self.assertIn("Sonix 65B 电量字段为空或设备休眠", p._diag)
 
         # JZ990 Pro stays on exact 65B primary path (never sends AA 10 38)
         info_jz = make_info("JZ990 Pro", 65, iface=3)

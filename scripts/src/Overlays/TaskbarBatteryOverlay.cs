@@ -1826,6 +1826,7 @@ namespace AtkBatteryTray {
             string semMode = MicroAnimationEngine.NormalizeSemanticMode(semanticColorMode);
             Color customFg = Color.Empty;
             bool hasCustomFg = !VisualDesign.HighContrast && BackdropColorSampler.TryParseHexColor(customTextHex, out customFg);
+            if (!shell && blend.PlateFill.A == 0) MicroAnimationEngine.PaintTransparentHitBacking(g, pill, 7f);
             if (!shell) MicroAnimationEngine.DrawPrecisionSurface(g, pill.X, pill.Y, pill.Width, pill.Height, 7f, blend.PlateFill, blend.PlateBorder, blend.TopRim, true);
 
             if (items == null || items.Count == 0) {
@@ -2262,6 +2263,15 @@ namespace AtkBatteryTray {
         readonly System.Diagnostics.Stopwatch animClock = System.Diagnostics.Stopwatch.StartNew();
         readonly MicroAnimationController microAnim = new MicroAnimationController();
         readonly BackdropSampleDebouncer backdropDebouncer = new BackdropSampleDebouncer();
+        readonly System.Windows.Forms.Timer backdropConfirmTimer = new System.Windows.Forms.Timer { Interval = PolarityConfirmDelayMs };
+        const int PolarityConfirmDelayMs = 600;
+        const int MaxOccludedSampleRetries = 3;
+        bool lastSampledSystemDark;
+        bool hasSampledSystemDark;
+        bool pendingPolarityFlip;
+        bool pendingPolarityTargetDark;
+        DateTime pendingPolarityAtUtc;
+        int occludedSampleRetries;
         readonly Func<TaskbarEnvironmentSnapshot> probeFunc;
         readonly TaskbarOverlayCommitFunc commitFunc;
         readonly TaskbarOverlayRecoveryPolicy recoveryPolicy;
@@ -2353,7 +2363,17 @@ namespace AtkBatteryTray {
                 if (!IsDisposed && !Disposing && overlayVisible && !dragging && flyoutSettleStep < intervals.Length) {
                     flyoutSettleTimer.Interval = intervals[flyoutSettleStep];
                     flyoutSettleTimer.Start();
+                } else if (!IsDisposed && !Disposing && overlayVisible && !dragging) {
+                    backdropDebouncer.Request(DateTime.UtcNow);
+                    ScheduleEventRefresh();
                 }
+            };
+            backdropConfirmTimer.Tick += delegate {
+                if (IsDisposed || Disposing) return;
+                backdropConfirmTimer.Stop();
+                if (dragging || !overlayVisible) return;
+                backdropDebouncer.Request(DateTime.UtcNow);
+                EvaluateAndRender();
             };
             fullscreenSettleTimer.Tick += delegate {
                 if (IsDisposed || Disposing) return;
@@ -2492,8 +2512,11 @@ namespace AtkBatteryTray {
             if (startupVerifyTimer.Enabled) startupVerifyTimer.Stop();
             if (flyoutSettleTimer.Enabled) flyoutSettleTimer.Stop();
             if (fullscreenSettleTimer.Enabled) fullscreenSettleTimer.Stop();
+            if (backdropConfirmTimer.Enabled) backdropConfirmTimer.Stop();
             UninstallForegroundHook();
             backdropDebouncer.Cancel();
+            pendingPolarityFlip = false;
+            occludedSampleRetries = 0;
             lastCommittedHandle = IntPtr.Zero;
             lastRenderKey = null;
             overlayVisible = false;
@@ -2510,7 +2533,10 @@ namespace AtkBatteryTray {
             if (!Visible) {
                 StopMicroAnimMotion();
                 if (flyoutSettleTimer.Enabled) flyoutSettleTimer.Stop();
+                if (backdropConfirmTimer.Enabled) backdropConfirmTimer.Stop();
                 backdropDebouncer.Cancel();
+                pendingPolarityFlip = false;
+                occludedSampleRetries = 0;
             }
         }
 
@@ -2734,6 +2760,12 @@ namespace AtkBatteryTray {
         }
 
         protected override void WndProc(ref Message m) {
+            const int WM_NCHITTEST = 0x0084;
+            const int HTCLIENT = 1;
+            if (m.Msg == WM_NCHITTEST) {
+                m.Result = (IntPtr)HTCLIENT;
+                return;
+            }
             if (m.Msg == WM_MOUSEACTIVATE) {
                 m.Result = (IntPtr)MA_NOACTIVATE;
                 return;
@@ -2806,9 +2838,9 @@ namespace AtkBatteryTray {
                 openSettings.Click += delegate { if (owner != null) owner.ShowControlCenter(ControlCenterPage.Taskbar); };
                 var exitItem = new ToolStripMenuItem(Localization.T("tray.exit", "退出")) { Name = "TaskbarMenuExit" };
                 exitItem.Click += delegate { if (owner != null) owner.ExitThread(); };
-                contextMenu.Items.Add(refreshNow);
                 contextMenu.Items.Add(openCc);
                 contextMenu.Items.Add(openSettings);
+                contextMenu.Items.Add(refreshNow);
                 contextMenu.Items.Add(new ToolStripSeparator());
                 contextMenu.Items.Add(exitItem);
                 ThemedContextMenu.SyncMenuTheme(contextMenu);
@@ -2958,6 +2990,10 @@ namespace AtkBatteryTray {
         internal void InvalidateBackdrop() {
             currentBackdrop = null;
             backdropDebouncer.Reset();
+            backdropConfirmTimer.Stop();
+            pendingPolarityFlip = false;
+            occludedSampleRetries = 0;
+            hasSampledSystemDark = false;
             lastRenderKey = null;
         }
 
@@ -3271,8 +3307,48 @@ namespace AtkBatteryTray {
                 Rectangle targetRect = new Rectangle(physicalLocation, physicalSize);
                 Rectangle barBounds = snap != null && snap.TaskbarRect.Width > 0 ? snap.TaskbarRect : Screen.PrimaryScreen.Bounds;
                 bool? prevDark = currentBackdrop != null ? (bool?)currentBackdrop.IsDarkBackdrop : null;
-                currentBackdrop = BackdropColorSampler.SampleAdjacentStrip(targetRect, barBounds, true, dark, prevDark);
-                BackdropColorSampler.PublishTaskbarSample(currentBackdrop);
+                BackdropSample sampled;
+                bool occluded;
+                bool gotSample = BackdropColorSampler.TrySampleAdjacentStrip(targetRect, barBounds, true, dark, prevDark, out sampled, out occluded);
+                if (occluded) {
+                    if (currentBackdrop == null) {
+                        currentBackdrop = BackdropColorSampler.ReadSystemBackdropFallback(dark, null);
+                        lastSampledSystemDark = dark;
+                        hasSampledSystemDark = true;
+                        BackdropColorSampler.PublishTaskbarSample(currentBackdrop);
+                    }
+                    if (occludedSampleRetries < MaxOccludedSampleRetries) {
+                        occludedSampleRetries++;
+                        backdropConfirmTimer.Stop();
+                        backdropConfirmTimer.Interval = PolarityConfirmDelayMs;
+                        backdropConfirmTimer.Start();
+                    }
+                } else if (gotSample && sampled != null) {
+                    occludedSampleRetries = 0;
+                    if (hasSampledSystemDark && BackdropColorSampler.ShouldDeferPolarityFlip(currentBackdrop, sampled, dark, lastSampledSystemDark)) {
+                        if (pendingPolarityFlip && pendingPolarityTargetDark == sampled.IsDarkBackdrop
+                            && (nowUtc - pendingPolarityAtUtc).TotalMilliseconds >= PolarityConfirmDelayMs) {
+                            pendingPolarityFlip = false;
+                            currentBackdrop = sampled;
+                            lastSampledSystemDark = dark;
+                            hasSampledSystemDark = true;
+                            BackdropColorSampler.PublishTaskbarSample(currentBackdrop);
+                        } else if (!pendingPolarityFlip || pendingPolarityTargetDark != sampled.IsDarkBackdrop) {
+                            pendingPolarityFlip = true;
+                            pendingPolarityTargetDark = sampled.IsDarkBackdrop;
+                            pendingPolarityAtUtc = nowUtc;
+                            backdropConfirmTimer.Stop();
+                            backdropConfirmTimer.Interval = PolarityConfirmDelayMs;
+                            backdropConfirmTimer.Start();
+                        }
+                    } else {
+                        pendingPolarityFlip = false;
+                        currentBackdrop = sampled;
+                        lastSampledSystemDark = dark;
+                        hasSampledSystemDark = true;
+                        BackdropColorSampler.PublishTaskbarSample(currentBackdrop);
+                    }
+                }
             }
 
             string flatStyle = effectiveStyle;
@@ -3439,6 +3515,7 @@ namespace AtkBatteryTray {
                 startupVerifyTimer.Stop();
                 flyoutSettleTimer.Stop();
                 fullscreenSettleTimer.Stop();
+                backdropConfirmTimer.Stop();
                 StopMicroAnimMotion();
             }
             base.Dispose(disposing);
@@ -3448,6 +3525,7 @@ namespace AtkBatteryTray {
                 startupVerifyTimer.Dispose();
                 flyoutSettleTimer.Dispose();
                 fullscreenSettleTimer.Dispose();
+                backdropConfirmTimer.Dispose();
                 ClearAndDisposeMenuItems(contextMenu.Items);
                 contextMenu.Dispose();
                 surface.Dispose();

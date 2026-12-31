@@ -103,10 +103,25 @@ class LunafuryTests(unittest.TestCase):
         s = statuses[0]
         self.assertEqual((s.name, s.level, s.charging, s.charging_known, s.verification_level, s.kind),
                          ("Lunafury TYPE33EVO", 68, True, True, "C", "mouse"))
-        self.assertTrue(s.unconfirmed)
+        self.assertFalse(s.unconfirmed)
         self.assertEqual(bus.opened, [inv[2]["path"]])
         self.assertEqual(bus.sent, [LF.make_request()])
         self.assertEqual(bus.closed, 1)
+
+        # Unverified sibling PID (0x0032 LUNA33) remains Grade C / unconfirmed.
+        col_32 = dict(
+            _col(0xFFA0, 0x0001, 65, {"0": 65}, suffix="mi_01&col04"),
+            product_id=0x0032,
+            physical_id=r"pnp:usb\vid_373e&pid_0032\5&1234&0&2",
+            path=r"\\?\hid#vid_373e&pid_0032&mi_01&col04#7&abcd&0&0000",
+        )
+        bus32 = _FakeBus(feature_replies=[_reply(55, 0)])
+        with patch.object(LF.hidlist, "enumerate", return_value=[col_32]), \
+             patch.object(LF.hid, "device", bus32), \
+             patch.object(LF.time, "sleep"):
+            [s32] = LF.LunafuryProvider().poll()
+        self.assertEqual((s32.name, s32.verification_level, s32.unconfirmed),
+                         ("Lunafury LUNA33", "C", True))
 
     def test_fail_closed_on_unproven_sibling_or_ambiguous_feature_or_unresolved_parent(self):
         col_ok = _col(0xFFA0, 0x0001, 65, {"0": 65}, suffix="mi_01&col04")

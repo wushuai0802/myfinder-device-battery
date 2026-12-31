@@ -2329,7 +2329,6 @@ namespace AtkBatteryTray {
             var rescueSkinPluginItem=new ToolStripMenuItem(Localization.T("tray.rescue_skin","归位并解锁桌面插件")){Visible=false};
             rescueSkinPluginItem.Click+=delegate {if(SkinPluginLauncher.IsRunning())SkinPluginLauncher.SendRescue();};
             menu.Items.Add(rescueSkinPluginItem);
-            var update=new ToolStripMenuItem(Localization.T("tray.refresh","刷新"));update.Click+=delegate {RefreshBattery();};menu.Items.Add(update);
             var scenesMenu=new ToolStripMenuItem("场景联动"){Name="TrayScenesMenu"};
             menu.Items.Add(scenesMenu);
             audioSettingsMenu.Text=Localization.T("tray.audio_settings","音源设置");
@@ -2339,6 +2338,7 @@ namespace AtkBatteryTray {
             var localZipUpgradeItem=new ToolStripMenuItem(Localization.T("tray.local_zip_upgrade","从本地安装包更新…")) {Name="TrayLocalZipUpgradeMenuItem"};localZipUpgradeItem.Click+=delegate{if(updates!=null)updates.OpenLocalZipUpgrade();};menu.Items.Add(localZipUpgradeItem);
             var pinInstallItem=new ToolStripMenuItem(Localization.T("tray.pin_install","固定安装到本机程序目录…")) {Name="TrayPinInstallMenuItem",Visible=false};pinInstallItem.Click+=delegate{PromptOneClickFixedInstall();};menu.Items.Add(pinInstallItem);
             var myFeedback=new ToolStripMenuItem(Localization.T("tray.my_feedback","我的反馈"));myFeedback.Click+=delegate{OpenMyFeedback();};menu.Items.Add(myFeedback);
+            var update=new ToolStripMenuItem(Localization.T("tray.refresh","刷新"));update.Click+=delegate {RefreshBattery();};menu.Items.Add(update);
             menu.Items.Add(new ToolStripSeparator());
             var exit=new ToolStripMenuItem(Localization.T("tray.exit","退出"));exit.Click+=delegate {ExitThread();};menu.Items.Add(exit);
             menu.Opening+=delegate {
@@ -2396,7 +2396,12 @@ namespace AtkBatteryTray {
             ConfigureTrayIcon(tray,menu);
             trayIcons=new TrayIconSet(new NativeTrayIcon(tray,diagnostics),delegate(string id){var extra=new NotifyIcon();ConfigureTrayIcon(extra,menu);return new NativeTrayIcon(extra,diagnostics);});
             if(diagnostics&&DeviceSettings.Current.RememberReadings)ReadingCache.Load(Path.Combine(DeviceSettings.DataDirectory,"readings-cache.json"),out LastGood,out lastKnownHeadset);
-            if((diagnostics||dataDirectory!=null)&&DeviceSettings.Current.RememberReadings)foreach(var device in ReadingCache.LoadWireless(wirelessCachePath))wirelessCache[device.Id]=device;
+            if((diagnostics||dataDirectory!=null)&&DeviceSettings.Current.RememberReadings){
+                foreach(var device in ReadingCache.LoadWireless(wirelessCachePath)){
+                    wirelessCache[device.Id]=device;
+                    if(device!=null&&String.Equals(device.Kind,"headset",StringComparison.OrdinalIgnoreCase)&&!String.IsNullOrEmpty(device.PhysicalId)&&headsetPhysicalIds.Count<64)headsetPhysicalIds.Add(device.PhysicalId);
+                }
+            }
             UpdateIcon();
             RecordCurrentAppearanceState();
             if(desktopWidget!=null)desktopWidget.ApplySettings();
@@ -4276,14 +4281,19 @@ namespace AtkBatteryTray {
             "darkrim_headset", "barracuda_x", "dareu_headset", "ikf_headset", "edifier_audio",
             "sony_inzone", "sony_inzone_h9", "razer_kraken_v3pro", "vgn_siren_v2",
             "moondrop", "asus_headset", "vgn_zhou",
-            // #4241: readers that serve headsets AND mice/keyboards (see MixedKindHeadsetProviders).
-            "families", "logitech", "razer", "steelseries", "corsair"
+            // #4701: additional registered headset/earbuds readers.
+            "astro", "atk_mercury", "atk_n9_serial", "audeze", "barracuda",
+            "blackshark_joybuds_ble", "dareu_hs", "hyperx", "hyperx_alpha2",
+            "hyperx_cloud3s", "jbl", "logitech_centurion", "logitech_f2",
+            "mchose_v9pro2", "misiom_scorpio", "steelseries_elite", "airpods_ble",
+            // #4241 / #4701: readers that serve headsets AND mice/keyboards (see MixedKindHeadsetProviders).
+            "families", "logitech", "razer", "steelseries", "corsair", "driver_queries"
         };
         // These providers also read mice/keyboards, so their receiver health only stands for a
         // headset when that receiver was seen carrying one; otherwise a sleeping mouse receiver
         // would hide a real USB headset from the fallback below.
         internal static readonly HashSet<string> MixedKindHeadsetProviders = new HashSet<string>(StringComparer.OrdinalIgnoreCase) {
-            "families", "logitech", "razer", "steelseries", "corsair"
+            "families", "logitech", "razer", "steelseries", "corsair", "driver_queries"
         };
         static bool IsWirelessHeadsetProviderHealth(ReaderHealth h, ICollection<string> knownHeadsetPhysicalIds) {
             if (h == null) return false;

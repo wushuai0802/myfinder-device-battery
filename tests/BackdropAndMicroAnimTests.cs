@@ -116,7 +116,7 @@ static class BackdropAndMicroAnimTests {
             Check(sp != null && sp.Paths == System.Runtime.InteropServices.DllImportSearchPath.System32,
                 "BackdropColorSampler P/Invoke " + samplerPInvokes[i].Name + " restricts DLL search order to System32");
         }
-        Check(checkedPInvokes == 9, "BackdropColorSampler has all 9 expected Win32 P/Invokes hardened");
+        Check(checkedPInvokes == 12, "BackdropColorSampler has all 12 expected Win32 P/Invokes hardened");
 
         var blendCard50 = BackdropColorSampler.ComputeBlendedPlate(darkSample, "card", 50, false);
         var blendCard100 = BackdropColorSampler.ComputeBlendedPlate(darkSample, "card", 100, false);
@@ -934,8 +934,16 @@ static class BackdropAndMicroAnimTests {
         var okNoCard = new[] { new ReaderHealth { Provider = "zhuaudio", State = "no_devices", DeviceCount = 0 } };
         Check(TrayContext.IsTrackedHeadsetConnected(null, t0, new WirelessDevice[0], okNoCard, alwaysOnAudio),
             "#4241 no receiver at all still falls back to the audio endpoint");
-        foreach (string prov in new[] { "families", "logitech", "razer", "vgn_zhou", "steelseries", "corsair" })
-            Check(TrayContext.WirelessHeadsetProviders.Contains(prov), "#4241 wireless headset providers include " + prov);
+        foreach (string prov in new[] { "families", "logitech", "razer", "vgn_zhou", "steelseries", "corsair", "driver_queries", "astro", "hyperx_cloud3s", "mchose_v9pro2", "logitech_centurion", "airpods_ble" })
+            Check(TrayContext.WirelessHeadsetProviders.Contains(prov), "#4241/#4701 wireless headset providers include " + prov);
+        var dailingOffline = new[] { new ReaderHealth { Provider = "driver_queries", PhysicalId = "rx-dailing", State = "unavailable", ErrorCode = "Headset: no valid battery response", DeviceCount = 0 } };
+        Check(!TrayContext.IsTrackedHeadsetConnected(null, t0, new WirelessDevice[0], dailingOffline, alwaysOnAudio, new HashSet<string>()),
+            "#4701 driver_queries headset-tagged offline diagnostic overrides always-present audio endpoint");
+        var dailingMouseOffline = new[] { new ReaderHealth { Provider = "driver_queries", PhysicalId = "rx-mouse", State = "unavailable", ErrorCode = "No valid battery response", DeviceCount = 0 } };
+        Check(TrayContext.IsTrackedHeadsetConnected(null, t0, new WirelessDevice[0], dailingMouseOffline, alwaysOnAudio, new HashSet<string>()),
+            "#4701 driver_queries mouse offline diagnostic does not hide a USB headset");
+        Check(!TrayContext.IsTrackedHeadsetConnected(null, t0, new WirelessDevice[0], dailingMouseOffline, alwaysOnAudio, new HashSet<string> { "rx-mouse" }),
+            "#4701 driver_queries cached headset physicalId reports headset offline");
         var mixedOffline = new[] { new ReaderHealth { Provider = "logitech", PhysicalId = "rx-g", State = "unavailable", DeviceCount = 0 } };
         Check(TrayContext.IsTrackedHeadsetConnected(null, t0, new WirelessDevice[0], mixedOffline, alwaysOnAudio, new HashSet<string>()),
             "#4241 mixed-kind receiver never seen with a headset does not hide a USB headset");
@@ -1223,6 +1231,7 @@ static class BackdropAndMicroAnimTests {
             ShowcaseAmbientGlowAndFinishBoundsRegression();
             TestPopupDeviceVisualModeScopeRegression(workDir);
             TestPartialScrollClipTextRegression();
+            TestBackdropOcclusionAndPolarityGuard4683();
         } catch (Exception ex) {
             failures++;
             Console.WriteLine("UNHANDLED EXCEPTION: " + ex);
@@ -1935,6 +1944,41 @@ static class BackdropAndMicroAnimTests {
                     Check(whitePixels > 40, "#3760 partial scroll clip renders button text (scale=" + sc + ", r.Y=" + r.Y + ", white=" + whitePixels + ")");
                 }
             }
+        }
+    }
+
+    static void TestBackdropOcclusionAndPolarityGuard4683() {
+        var prevHook = BackdropColorSampler.StripOwnerCheckOverride;
+        bool prevHc = VisualDesign.HighContrastOverride ?? false;
+        bool hadHc = VisualDesign.HighContrastOverride.HasValue;
+        try {
+            VisualDesign.HighContrastOverride = false;
+            BackdropColorSampler.StripOwnerCheckOverride = delegate { return false; };
+            BackdropSample sample;
+            bool occluded;
+            bool ok = BackdropColorSampler.TrySampleAdjacentStrip(
+                new Rectangle(1200, 1032, 180, 40),
+                new Rectangle(0, 1032, 1920, 48),
+                true, true, true, out sample, out occluded);
+            if (!SystemInformation.TerminalServerSession) {
+                Check(!ok && occluded && sample == null, "#4683 occluded taskbar strip returns occluded=true and null sample");
+            }
+            var darkPrev = BackdropColorSampler.FromSolidColor(Color.FromArgb(24, 25, 29), false, true, true);
+            var lightFlip = BackdropColorSampler.FromSolidColor(Color.FromArgb(242, 244, 248), false, true, false);
+            Check(BackdropColorSampler.ShouldDeferPolarityFlip(darkPrev, lightFlip, true, true),
+                "#4683 sudden flip away from dark OS taskbar theme is deferred for confirmation");
+            Check(!BackdropColorSampler.ShouldDeferPolarityFlip(darkPrev, lightFlip, false, true),
+                "#4683 polarity flip accompanied by OS theme change applies immediately");
+            var fallbackLight = BackdropColorSampler.FromSolidColor(Color.FromArgb(242, 244, 248), false, false, false);
+            Check(!BackdropColorSampler.ShouldDeferPolarityFlip(darkPrev, fallbackLight, true, true),
+                "#4683 non-screen fallback sample is never deferred");
+            Check(BackdropColorSampler.IsTaskbarOrShellClassName("Shell_TrayWnd"),
+                "#4683 Shell_TrayWnd counts as taskbar owner");
+            Check(!BackdropColorSampler.IsTaskbarOrShellClassName("Chrome_WidgetWin_1"),
+                "#4683 foreign app window is rejected as taskbar strip owner");
+        } finally {
+            BackdropColorSampler.StripOwnerCheckOverride = prevHook;
+            VisualDesign.HighContrastOverride = hadHc ? (bool?)prevHc : null;
         }
     }
 }

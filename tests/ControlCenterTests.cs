@@ -3225,6 +3225,10 @@ static class ControlCenterTests {
                 foreach (ToolStripItem mi in tray.ContextMenuStrip.Items) zhMenuTexts.Add(mi.Text ?? "");
                 Check(zhMenuTexts.Contains("设备电量与音频") && zhMenuTexts.Contains("控制中心") && zhMenuTexts.Contains("刷新") && zhMenuTexts.Contains("设置") && zhMenuTexts.Contains("退出"),
                     "tray menu reverts dynamically to zh-CN on Opening");
+                int refreshIdx = zhMenuTexts.IndexOf("刷新");
+                int exitIdx = zhMenuTexts.IndexOf("退出");
+                Check(refreshIdx >= 0 && exitIdx == zhMenuTexts.Count - 1 && refreshIdx == exitIdx - 2,
+                    "#4708 tray menu places 刷新 right before separator + 退出 (refreshIdx=" + refreshIdx + ", exitIdx=" + exitIdx + ")");
             }
         } finally {
             Localization.SetLanguage(origLang);

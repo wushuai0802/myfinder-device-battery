@@ -117,8 +117,12 @@ class PortLengthTests(unittest.TestCase):
 class NinjutsoSoraV3NameTests(unittest.TestCase):
     def test_only_the_exact_product_name_matches_093a_eb02(self):
         family = families.load()["ninjutso_sora_v3"]
-        for name in ("Ninjutso Sora V3", "ninjutso sora v3", " Ninjutso Sora V3 "):
+        for name in ("Ninjutso Sora V3", "ninjutso sora v3", " Ninjutso Sora V3 ",
+                     "ã9ã9ã9ã9ã9ã9ã9ã9Ninjutso Sora V3"):
             self.assertIsNotNone(family.device_for(0x093A, 0xEB02, name), name)
+        from families.spec import strip_corrupted_product_prefix
+        self.assertEqual(strip_corrupted_product_prefix("ã9ã9ã9ã9ã9ã9ã9ã9Ninjutso Sora V3"), "Ninjutso Sora V3")
+        self.assertEqual(strip_corrupted_product_prefix("哈哈哈哈键盘"), "哈哈哈哈键盘")
         for name in ("", None, "2.4G Wireless Mouse", "Ninjutso Sora V2", "Ninjutso Sora V3 Pro", "Sora V3"):
             self.assertIsNone(family.device_for(0x093A, 0xEB02, name), name)
         self.assertIsNone(family.device_for(0x093A, 0x522C, "Ninjutso Sora V3"))

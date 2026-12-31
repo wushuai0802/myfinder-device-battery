@@ -358,6 +358,25 @@ namespace AtkBatteryTray {
             return Math.Max(minEmpty, padX * 2f + widthSum + continuousGaps);
         }
 
+        internal static void PaintTransparentHitBacking(Graphics g, RectangleF bounds, float radius) {
+            if (g == null || bounds.Width <= 0f || bounds.Height <= 0f) return;
+            var prevComp = g.CompositingMode;
+            var prevSmooth = g.SmoothingMode;
+            try {
+                // Alpha=1/255 premultiplied (0,0,0,1) is invisible on screen while preventing Win32
+                // WS_EX_LAYERED/ULW_ALPHA click-through inside the interactive pill bounds (#4685).
+                g.CompositingMode = CompositingMode.SourceCopy;
+                g.SmoothingMode = SmoothingMode.None;
+                using (var path = VisualDesign.RoundRect(bounds.X, bounds.Y, bounds.Width, bounds.Height, Math.Max(0f, radius)))
+                using (var brush = new SolidBrush(Color.FromArgb(1, 0, 0, 0))) {
+                    g.FillPath(brush, path);
+                }
+            } finally {
+                g.SmoothingMode = prevSmooth;
+                g.CompositingMode = prevComp;
+            }
+        }
+
         // Pure flat precision surface: zero shadows, zero glows; pixel-snapped when settled.
         internal static void DrawPrecisionSurface(Graphics g, float x, float y, float w, float h, float r, Color fill, Color border, Color topRim, bool settled) {
             if (g == null || !IsFinite(x) || !IsFinite(y) || !IsFinite(w) || !IsFinite(h) || w < 4f || h < 4f) return;
@@ -926,6 +945,8 @@ namespace AtkBatteryTray {
                 ? MicroAnimationEngine.LerpColor(baseBorder, targetBorder, spotP)
                 : baseBorder;
 
+            if (!shell && blend.PlateFill.A == 0)
+                MicroAnimationEngine.PaintTransparentHitBacking(g, bounds, rad);
             if (!shell)
                 MicroAnimationEngine.DrawPrecisionSurface(g, bounds.X, bounds.Y, bounds.Width, bounds.Height, rad, blend.PlateFill, pillBorder, blend.TopRim, settled);
             else if (activeEvent != MicroAnimEventType.None && spotP > 0f)

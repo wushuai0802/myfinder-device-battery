@@ -35,6 +35,8 @@ PIDS = {
     0x0084: "Lunafury TYPE33EVO",
     0x0086: "由刃 破荒零 PONG ZERO 8K",
 }
+# Hardware-confirmed matching official driver readings (#4564, #4647).
+CONFIRMED_PIDS = frozenset((0x0054, 0x0084))
 COLLECTIONS = ((0xFFA0, 0x0001), (0xFFFF, 0x0000), (0xFFFF, 0x0001))
 FEATURE_ID = 0x00
 FEATURE_BYTES = 65      # Report ID 0 + 64-byte payload
@@ -201,6 +203,7 @@ class LunafuryProvider(Provider):
                 reading = self._query(dev)
                 if reading is not None:
                     level, charging = reading
+                    confirmed = info["product_id"] in CONFIRMED_PIDS
                     result.append(DeviceStatus(
                         f"{self.name}:{physical}",
                         self.pids[info["product_id"]],
@@ -213,7 +216,7 @@ class LunafuryProvider(Provider):
                         connection_known=True,
                         charging_known=True,
                         verification_level="C",
-                        unconfirmed=True,
+                        unconfirmed=not confirmed,
                     ))
             except (OSError, ValueError):
                 self._diag.append("battery I/O failed; connection unknown")

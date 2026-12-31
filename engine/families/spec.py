@@ -40,6 +40,20 @@ _HEX_WORD_RE = re.compile(r"\A[0-9A-Fa-f]{4}\Z")
 _HEX_BYTE_RE = re.compile(r"\A[0-9A-Fa-f]{2}\Z")
 _FAMILY_ID_RE = re.compile(r"\A[a-z0-9_]+\Z")
 _FORBIDDEN_TEXT_RE = re.compile(r"[\x00-\x1f\x7f-\x9f\u061c\u200e\u200f\u2028\u2029\u202a-\u202e\u2066-\u2069]")
+_CORRUPTED_PREFIX_RE = re.compile(r"\A([\x80-\xFF][\x00-\xFF]?)\1{2,}(.+)\Z")
+
+
+def strip_corrupted_product_prefix(text: object) -> str:
+    """Strip repeated Latin-1 firmware garbage prefix (e.g. 'ã9ã9...Ninjutso Sora V3')."""
+    cleaned = text.strip() if isinstance(text, str) else ""
+    if not cleaned:
+        return ""
+    match = _CORRUPTED_PREFIX_RE.match(cleaned)
+    if match:
+        tail = match.group(2).strip()
+        if tail:
+            return tail
+    return cleaned
 
 
 class SpecError(ValueError):
@@ -296,7 +310,7 @@ class Family:
             return None
         if product_id in self.exclude_product_ids:
             return None   # bootloader/IAP/DFU: never matched, so never opened
-        text = product_string.strip() if isinstance(product_string, str) else ""
+        text = strip_corrupted_product_prefix(product_string)
         actual = text.casefold()
         pair_listed = False
         for device in self.devices:

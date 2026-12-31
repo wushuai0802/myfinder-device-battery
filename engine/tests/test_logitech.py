@@ -384,7 +384,42 @@ class HeadsetTests(LogitechTestCase):
 
     def test_g935_charging(self):
         [st] = self.headset(0x0A87, [0x0F, 0x7B, 0x03]).poll()
-        self.assertEqual((st.name, st.level, st.charging, st.kind), ("Logitech G935", 76, True, "headset"))
+        self.assertEqual((st.name, st.level, st.charging, st.kind), ("Logitech G935", 82, True, "headset"))
+
+    def test_g933s_calibration_and_charge_spike_hold(self):
+        # #4679: 3730 mV unplugged -> 36% on G633/G933/G935 curve (vs 24% on Solaar mouse curve).
+        self.assertEqual(L.parse_battery(L.F_ADC, [0x0E, 0x92, 0x01], pid=0x0A87), (36, False, "estimated from voltage"))
+        self.assertEqual(L.parse_battery(L.F_ADC, [0x0E, 0x92, 0x01]), (24, False, "estimated from voltage"))
+        # Model-specific headset curves and unchanged mouse F_VOLTAGE curve.
+        self.assertEqual(L.parse_battery(L.F_ADC, [0x0F, 0x0A, 0x01], pid=0x0A66)[0], 50)  # G533 3850 mV
+        self.assertEqual(L.parse_battery(L.F_ADC, [0x0E, 0xF6, 0x01], pid=0x0ABA)[0], 50)  # G PRO X 3830 mV
+        self.assertEqual(L.parse_battery(L.F_VOLTAGE, [0x0E, 0x92, 0x00], pid=0x0A87)[0], 24)
+
+        now = [100.0]
+        orig_mono = L._monotonic_now
+        L._monotonic_now = lambda: now[0]
+        try:
+            bus = self.use([entry(0x0A87, 0xFF43, 0x0202, b"hs")],
+                           {b"hs": ({0xFF: FakeHidpp(adc([0x0E, 0x92, 0x01]))}, None)})
+            p = L.LogitechProvider()
+            [st0] = p.poll()
+            self.assertEqual((st0.level, st0.charging), (36, False))
+            # Plugged in: terminal voltage jumps to 4045 mV (raw curve 93%), held at 36% then ramps slowly.
+            now[0] = 130.0
+            bus.slots[b"hs"][0xFF] = FakeHidpp(adc([0x0F, 0xCD, 0x03]))
+            [st1] = p.poll()
+            self.assertEqual((st1.level, st1.charging, st1.approx),
+                             (36, True, "estimated from voltage (charging)"))
+            now[0] = 280.0  # +150s -> +2%
+            [st2] = p.poll()
+            self.assertEqual((st2.level, st2.charging), (38, True))
+            # Unplugged: hold cleared immediately and real OCV reading returned.
+            now[0] = 300.0
+            bus.slots[b"hs"][0xFF] = FakeHidpp(adc([0x0E, 0x9C, 0x01]))  # 3740 mV -> 38%
+            [st3] = p.poll()
+            self.assertEqual((st3.level, st3.charging, st3.approx), (38, False, "estimated from voltage"))
+        finally:
+            L._monotonic_now = orig_mono
 
     def test_headset_off(self):
         self.assertEqual(self.headset(0x0ABA, [0x0F, 0x7B, 0x00]).poll(), [])
@@ -398,7 +433,7 @@ class HeadsetTests(LogitechTestCase):
 
     def test_g535_uses_consumer_collection(self):
         [st] = self.headset(0x0AC4, [0x0E, 0xA0, 0x01], page=0x000C, usage=0x0001).poll()
-        self.assertEqual((st.level, st.charging), (28, False))
+        self.assertEqual((st.level, st.charging), (24, False))
 
 
 # ------------------------------------------------------------------ safety

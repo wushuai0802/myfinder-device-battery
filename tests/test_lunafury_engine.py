@@ -37,6 +37,7 @@ class LunafuryEngineTests(unittest.TestCase):
         dev = snapshot["devices"][0]
         self.assertEqual((dev["name"], dev["percent"], dev["charging"], dev["chargingKnown"], dev["verificationLevel"]),
                          ("Lunafury TYPE33EVO", 81, True, True, "C"))
+        self.assertNotIn("unconfirmed", dev)
         self.assertNotIn("SECRET-SERIAL-1176", json.dumps(snapshot))
 
     def test_am_infinity_97_seen_projection_stays_bounded(self):

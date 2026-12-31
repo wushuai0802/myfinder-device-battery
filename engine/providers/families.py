@@ -15,6 +15,7 @@ import time
 import families
 from families import dpi as dpi_framework, processes, runner
 from families.memory import ReadMemory
+from families.spec import strip_corrupted_product_prefix
 import hid_guard
 import vendor_coexist
 
@@ -251,7 +252,7 @@ class FamiliesProvider(Provider):
                     from_pack = (device.vendor_id, device.product_id) in family.pack_device_pairs
                     status = DeviceStatus(
                         f"{NAME}:{family.id}:{physical}",
-                        ((info.get("product_string") or "").strip() or device.name) if family.prefer_product_name else device.name, outcome.level, outcome.charging, True, NAME,
+                        (strip_corrupted_product_prefix(info.get("product_string")) or device.name) if family.prefer_product_name else device.name, outcome.level, outcome.charging, True, NAME,
                         kind=device.kind or family.kind, physical_id=physical, connection_known=True,
                         charging_known=outcome.charging_known, verification_level="C" if from_pack else family.level,
                         model_reference="family:" + family.id if from_pack else "",

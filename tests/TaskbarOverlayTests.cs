@@ -1862,6 +1862,7 @@ static class TaskbarOverlayTests {
         Run("Showcase devices strictly excluded from taskbar overlay", ShowcaseIsolationFromTaskbarOverlay);
         Run("RC8-C studio shell toggle and TWS vector bolt rendering", StudioShellToggleAndTwsVectorBoltRendering);
         Run("v2.3.1 issue triage: startupVerifyTimer, display-off gate, and taskbar feedback diagnostic", IssueTriageV231Hardening);
+        Run("#4685 transparent taskbar pill hit backing prevents click-through", TransparentHitBacking4685);
         Run("Taskbar overlay visual showcase render", RenderShowcasePng);
 
         Console.WriteLine(checks + " checks, " + failures + " failed groups");
@@ -2376,8 +2377,8 @@ static class TaskbarOverlayTests {
             var texts = new List<string>();
             foreach (ToolStripItem item in menu.Items) texts.Add(item is ToolStripSeparator ? "-" : item.Text);
             string actual = String.Join("|", texts.ToArray());
-            Check(actual == "立即刷新电量|打开控制中心|任务栏样式与显示设置|-|退出",
-                "#3994 taskbar right-click menu keeps only the everyday actions: " + actual);
+            Check(actual == "打开控制中心|任务栏样式与显示设置|立即刷新电量|-|退出",
+                "#3994/#4708 taskbar right-click menu places refresh second-to-last: " + actual);
         }
     }
 
@@ -3036,6 +3037,43 @@ static class TaskbarOverlayTests {
             wd.Stop("host_exit"); Check(!HasCjk(wd.Status), "en-US watchdog host_exit status has no CJK");
         } finally {
             Localization.SetLanguage("zh-CN");
+        }
+    }
+
+    static void TransparentHitBacking4685() {
+        var items = new List<TaskbarOverlayRenderer.Item> {
+            new TaskbarOverlayRenderer.Item { Id = "m1", Name = "Mouse", Kind = "mouse", Percent = 90, Fresh = true },
+            new TaskbarOverlayRenderer.Item { Id = "k1", Name = "Keyboard", Kind = "keyboard", Percent = 80, Fresh = true }
+        };
+        var sample = BackdropColorSampler.FromSolidColor(Color.FromArgb(24, 26, 30), false, true, true);
+        var pal = ThemePalette.For("nordic", true);
+
+        // MicroAnimationController horizontal pill in transparent mode (with outer margin to check no bleed)
+        var ctrl = new MicroAnimationController();
+        ctrl.ResetImmediate(items, "ring", true, "standard");
+        Size hSz = new Size(180, 32);
+        using (var bmp = LayeredSurface.RenderToBitmap(new Size(hSz.Width + 8, hSz.Height + 8), 1f, delegate(Graphics g, SizeF sz) {
+            ctrl.PaintHorizontalTaskbarPill(g, new RectangleF(4f, 4f, hSz.Width, hSz.Height), "ring", "tricolor", true, sample, "transparent", 0, 0.0, 0f, 0f);
+        })) {
+            Color hitCorner = bmp.GetPixel(14, 14);
+            Color hitCenter = bmp.GetPixel(4 + hSz.Width / 2, 4 + hSz.Height / 2);
+            Check(hitCorner.A >= 1, "#4685 horizontal transparent pill empty interior has alpha >= 1 (got " + hitCorner.A + ")");
+            Check(hitCenter.A >= 1, "#4685 horizontal transparent pill center gap has alpha >= 1 (got " + hitCenter.A + ")");
+            Check(bmp.GetPixel(0, 0).A == 0 && bmp.GetPixel(bmp.Width - 1, bmp.Height - 1).A == 0,
+                "#4685 transparent hit backing never bleeds outside pill bounds");
+        }
+
+        // TaskbarOverlayRenderer.Paint horizontal & vertical transparent modes
+        foreach (bool vertical in new[] { false, true }) {
+            Size sz = vertical ? new Size(48, 100) : new Size(160, 32);
+            using (var bmp = LayeredSurface.RenderToBitmap(sz, 1f, delegate(Graphics g, SizeF s) {
+                TaskbarOverlayRenderer.Paint(g, s, items, true, pal, true, vertical, sample, "transparent", 0, "tricolor", null, null, "sleep_label", "native", false);
+            })) {
+                Color interior = vertical ? bmp.GetPixel(6, 50) : bmp.GetPixel(sz.Width / 2, 6);
+                Check(interior.A >= 1, "#4685 TaskbarOverlayRenderer.Paint transparent (vertical=" + vertical + ") interior alpha >= 1 (got " + interior.A + ")");
+                Color edgeBg = bmp.GetPixel(0, 0);
+                Check(edgeBg.A == 0, "#4685 TaskbarOverlayRenderer.Paint leaves outer corner transparent");
+            }
         }
     }
 }

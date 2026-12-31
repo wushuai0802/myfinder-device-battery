@@ -1040,7 +1040,7 @@
       ],
       "verificationLevel": "C",
       "source": "engine/providers/lunafury.py",
-      "matchScope": "仅373E:0084（TYPE33EVO，用户实机验证，#1176：v1.4.1-beta.4实测日常电量69%与充电电量显示均正常，保持C级）、373E:0054（TYPE33EVO 有线）、373E:0033/0032（LUNA33 8K / 有线，#1432，官方 mouse.lunafury.games app.e66f70ae.js 同为 IsNewProtocol=1 XVI 协议，C级待实机验证）与373E:0086（由刃 破荒零 PONG ZERO 8K，#1445，同族 TYPE33_54H 协议，C级待实机验证），须解析到匹配VID/PID的原生pnp:usb父设备与HID路径，校验FFA0:0001 / FFFF:0000 / FFFF:0001中唯一经运行时描述符证明含无编号Feature报告0恰65字节（含ID槽）的集合（任一候选未完成证明即拒绝）；只发送65字节00 00 00 02 02 00 83补零Feature查询并轮询Feature 0读取充电标志(0/1)与1..100%电量（0%视为休眠无新读数）；绝不发送Bootloader(0xB0)/DPI/灯效/配置/固件指令；协议取自Lunafury官方网页驱动（mouse.lunafury.games）",
+      "matchScope": "仅373E:0084（TYPE33EVO，#1176/#4564/#4647 多位用户实机确认与官方一致，解除 unconfirmed 以便正常触发低电量提醒）、373E:0054（TYPE33EVO 有线，同款解除 unconfirmed）、373E:0033/0032（LUNA33 8K / 有线，#1432，官方 mouse.lunafury.games app.e66f70ae.js 同为 IsNewProtocol=1 XVI 协议，仍保持 unconfirmed=True / C级待实机验证）与373E:0086（由刃 破荒零 PONG ZERO 8K，#1445，同族 TYPE33_54H 协议，仍保持 unconfirmed=True / C级待实机验证）；目录级别统一保持 C 级，须解析到匹配VID/PID的原生pnp:usb父设备与HID路径，校验FFA0:0001 / FFFF:0000 / FFFF:0001中唯一经运行时描述符证明含无编号Feature报告0恰65字节（含ID槽）的集合（任一候选未完成证明即拒绝）；只发送65字节00 00 00 02 02 00 83补零Feature查询并轮询Feature 0读取充电标志(0/1)与1..100%电量（0%视为休眠无新读数）；绝不发送Bootloader(0xB0)/DPI/灯效/配置/固件指令；协议取自Lunafury官方网页驱动（mouse.lunafury.games）",
       "reference": "engine/upstream-protocols.md#lunafury-type33evo-373e0084"
     },
     {
@@ -1786,7 +1786,32 @@
         }
       ],
       "reference": "engine/upstream-protocols.md#zhuaudio-zg2-4c4a4155",
-      "notes": "#2890 / #2891：MI_03 仅暴露媒体键输入 i:01=3B，无厂商 HID 集合或已知电量通道。仅限该产品名。"
+      "notes": "#2890 / #2891 / #4690：MI_03 仅暴露媒体键输入 i:01=3B，无厂商 HID 集合或已知电量通道。仅限该产品名。"
+    },
+    {
+      "id": "zhuaudio_zg2_040b_f779_observed",
+      "name": "ZhuAudio ZG2 2.0（040B:F779）",
+      "kind": "headset",
+      "verificationLevel": "D",
+      "compatible": false,
+      "match": {
+        "vendorId": "040B",
+        "productId": "F779",
+        "productName": "ZhuAudio ZG2 2.0"
+      },
+      "transport": "2.4G 接收器（000C:0001 / 008C:0001 / FFAB:0000）无公开读电协议",
+      "capabilities": [],
+      "observations": [
+        {
+          "connection": "2.4G",
+          "productName": "ZhuAudio ZG2 2.0",
+          "usagePage": "FFAB",
+          "usage": "0000",
+          "standardBatteryCandidates": 0
+        }
+      ],
+      "reference": "engine/upstream-protocols.md#zhuaudio-zg2-4c4a4155",
+      "notes": "#4533 / #4571 / #4572 / #4662 / #4676 / #4677 / #4700：多位用户确认与 ZG4（3654:5055）协议完全不同，且官方软件无法读电；维持 D 级零发送，待有确凿官方抓包后再评估。"
     },
     {
       "id": "langtu_l98_observed",

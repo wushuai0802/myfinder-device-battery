@@ -733,13 +733,21 @@ class DriverQueryTests(unittest.TestCase):
         self.assertEqual(len(cards), 1)
         self.assertTrue(any("046a" in line for line in prov.diagnostics()))
 
-        # 3) None reply returns clean no-response diagnostic, and dev.close() error preserves valid reading
+        # 3) None reply returns clean no-response diagnostic, and headset emits headset-tagged diagnostic (#4701)
         fake_none = Fake([None])
         prov_none = q.DriverQueriesProvider()
         with patch.object(q.hidlist, "enumerate", side_effect=lambda vid=0: [good_info] if vid == 0x395A else []), \
              patch.object(hid, "device", return_value=fake_none):
             self.assertEqual(prov_none.poll(), [])
         self.assertIn("No valid battery response", prov_none.diagnostics())
+
+        hs_rows = list(layout(sample((0x3654, 0x4255))))
+        fake_hs_none = Fake([None])
+        prov_hs_none = q.DriverQueriesProvider()
+        with patch.object(q.hidlist, "enumerate", side_effect=lambda vid=0: hs_rows if vid == 0x3654 else []), \
+             patch.object(hid, "device", return_value=fake_hs_none):
+            self.assertEqual(prov_hs_none.poll(), [])
+        self.assertIn("Headset: no valid battery response", prov_hs_none.diagnostics())
 
         fake_close_err = Fake([good_reply])
         fake_close_err.close = lambda: (_ for _ in ()).throw(OSError("close failed"))

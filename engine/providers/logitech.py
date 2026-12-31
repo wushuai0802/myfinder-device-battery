@@ -189,6 +189,34 @@ KINDS = {0: "keyboard", 2: "keyboard", 3: "mouse", 4: "mouse", 5: "mouse"}
 VOLTAGE_CURVE = ((4186, 100), (4067, 90), (3989, 80), (3922, 70), (3859, 60), (3811, 50),
                  (3778, 40), (3751, 30), (3717, 20), (3671, 10), (3646, 5), (3579, 2), (3500, 0))
 
+# Per-headset Li-ion discharge curves independently restated from HeadsetControl
+# (lib/devices/protocols/logitech_calibrations.hpp, #4679).
+HEADSET_CURVE_G633 = ((4100, 100), (3950, 80), (3850, 60), (3750, 40),
+                      (3650, 20), (3500, 10), (3300, 5), (3150, 0))
+HEADSET_CURVE_G533 = ((4200, 100), (3850, 50), (3790, 30), (3750, 20), (3680, 5), (3330, 0))
+HEADSET_CURVE_G535 = ((4175, 100), (3817, 50), (3766, 30), (3730, 20), (3664, 5), (3310, 0))
+HEADSET_CURVE_GPRO = ((4150, 100), (3830, 50), (3780, 30), (3740, 20), (3670, 5), (3320, 0))
+HEADSET_CURVE_DEFAULT = ((4100, 100), (3850, 50), (3780, 30), (3730, 20), (3650, 5), (3300, 0))
+HEADSET_VOLTAGE_CURVES = {
+    0x0A5C: HEADSET_CURVE_G633,  # G633
+    0x0A89: HEADSET_CURVE_G633,  # G635
+    0x0A5B: HEADSET_CURVE_G633,  # G933
+    0x0A87: HEADSET_CURVE_G633,  # G935 / G933s
+    0x0AB5: HEADSET_CURVE_G633,  # G733
+    0x0AFE: HEADSET_CURVE_G633,  # G733
+    0x0B1F: HEADSET_CURVE_G633,  # G733
+    0x0A66: HEADSET_CURVE_G533,  # G533
+    0x0AC4: HEADSET_CURVE_G535,  # G535
+    0x0AA7: HEADSET_CURVE_GPRO,  # G PRO
+    0x0AAA: HEADSET_CURVE_GPRO,  # G PRO X
+    0x0ABA: HEADSET_CURVE_GPRO,  # G PRO X
+    0x0AFB: HEADSET_CURVE_GPRO,  # G PRO X 2
+    0x0AFC: HEADSET_CURVE_GPRO,  # G PRO X 2
+}
+ADC_CHARGE_HOLD_JUMP = 15
+ADC_CHARGE_HOLD_MAX_AGE_S = 600.0
+ADC_CHARGE_RATE_S_PER_PCT = 75.0
+
 # battery status values that mean "on the charger" for 0x1000 BATTERY_STATUS
 ON_CHARGER = (1, 2, 3, 4)
 # 0x1004 UNIFIED_BATTERY chargingStatus: 0 discharging, 1 charging, 2 slow charging,
@@ -206,16 +234,16 @@ def _monotonic_now() -> float:
     return fn() if fn is not None else time.time()
 
 
-def voltage_to_percent(mv: int) -> int:
-    if mv >= VOLTAGE_CURVE[0][0]:
+def voltage_to_percent(mv: int, curve=VOLTAGE_CURVE) -> int:
+    if mv >= curve[0][0]:
         return 100
-    for (hi_mv, hi_p), (lo_mv, lo_p) in zip(VOLTAGE_CURVE, VOLTAGE_CURVE[1:]):
+    for (hi_mv, hi_p), (lo_mv, lo_p) in zip(curve, curve[1:]):
         if mv >= lo_mv:
             return round(lo_p + (mv - lo_mv) * (hi_p - lo_p) / (hi_mv - lo_mv))
     return 0
 
 
-def parse_battery(feature: int, p) -> Tuple[Optional[int], bool, str]:
+def parse_battery(feature: int, p, pid: Optional[int] = None) -> Tuple[Optional[int], bool, str]:
     """(level, on the charger, approximate text) from the params of a battery reply.
     A full battery that is still on the charger counts as charging.
     Level None: no valid reading (for 0x1F20 also: the headset is off).
@@ -260,7 +288,8 @@ def parse_battery(feature: int, p) -> Tuple[Optional[int], bool, str]:
                 return min(voltage_to_percent(mv), 99), True, "estimated from voltage"
             return voltage_to_percent(mv), False, "estimated from voltage"
         charging = bool(p[2] & 0x02)
-        level = voltage_to_percent(mv)
+        curve = HEADSET_VOLTAGE_CURVES.get(pid, HEADSET_CURVE_DEFAULT) if pid is not None else VOLTAGE_CURVE
+        level = voltage_to_percent(mv, curve)
         return (min(level, 99) if charging else level), charging, "estimated from voltage"
     return None, False, ""
 
@@ -1791,6 +1820,7 @@ class LogitechProvider(Provider):
         self._last: Dict[str, Tuple[DeviceStatus, float]] = {}
         self._slot_key: Dict[Tuple[int, str, int], str] = {}   # slot -> last icon key
         self._onboard: Dict[Tuple[int, str, int], tuple] = {}  # slot -> decoded 0x8100 profile
+        self._adc_charge_hold: Dict[str, Tuple[int, float]] = {}  # headset key -> (ocv %, start mono s)
 
     def _ping(self, ch: _Channel, slot: Tuple[int, str, int]) -> bool:
         """True if a device in this slot answers. Also records why a slot did not answer."""
@@ -1867,7 +1897,7 @@ class LogitechProvider(Provider):
             if actual < 3:
                 self._diag.append(f"  idx={idx} '{name}' feature {feature:04x}: short reply ({actual}B)")
                 continue
-            level, chg, approx = parse_battery(feature, r[:actual])
+            level, chg, approx = parse_battery(feature, r[:actual], pid=pid)
             self._diag.append(f"  idx={idx} '{name}' unit={unit or '?'} feature {feature:04x}: "
                               f"{hexdump(r, 4)} -> {approx or f'{level}%'}{' (charging)' if chg else ''}")
             if level is not None:
@@ -1885,7 +1915,29 @@ class LogitechProvider(Provider):
                 old = self._slot_key.get(slot)
                 if old and old != key:
                     self._last.pop(old, None)
+                    self._adc_charge_hold.pop(old, None)
                 self._slot_key[slot] = key
+                if feature == F_ADC:
+                    # Headset terminal voltage jumps immediately on USB plug-in (#4679);
+                    # anchor to the recent discharging OCV reading and ramp smoothly (~2h full).
+                    if not chg:
+                        self._adc_charge_hold.pop(key, None)
+                    else:
+                        now_m = _monotonic_now()
+                        if key not in self._adc_charge_hold:
+                            prev = self._last.get(key)
+                            if (prev is not None and not prev[0].charging
+                                    and 0 <= now_m - prev[1] <= ADC_CHARGE_HOLD_MAX_AGE_S
+                                    and level - prev[0].level >= ADC_CHARGE_HOLD_JUMP):
+                                self._adc_charge_hold[key] = (prev[0].level, now_m)
+                        if key in self._adc_charge_hold:
+                            base_level, started = self._adc_charge_hold[key]
+                            if level < base_level:
+                                self._adc_charge_hold.pop(key, None)
+                            else:
+                                elapsed = max(0.0, now_m - started)
+                                level = min(level, 99, base_level + int(elapsed // ADC_CHARGE_RATE_S_PER_PCT))
+                                approx = "estimated from voltage (charging)"
                 dpi, target = None, None
                 if getattr(self, "_read_dpi_enabled", True) and kind == "mouse" and _dpi_slot_allowed(pid, idx):
                     dpi, target = _capture_dpi(ch, pid, idx, instance, paths, name, kind, unit, identity_live,
@@ -2079,6 +2131,7 @@ class LogitechProvider(Provider):
                                         charging_known=False))
             else:
                 del self._last[key]
+                self._adc_charge_hold.pop(key, None)
         return out
 
     def set_control(self, target, op, value) -> dict:
