@@ -1,5 +1,17 @@
 {
   "entries": [],
   "disabled": [],
-  "families": []
+  "families": [
+    {
+      "familyRef": "raigor_1ea7",
+      "familyRevision": "ddf69bd518a4",
+      "devices": [
+        {
+          "vendorId": "32C2",
+          "productId": "0018",
+          "name": "2.4G 无线鼠标（32C2:0018）"
+        }
+      ]
+    }
+  ]
 }

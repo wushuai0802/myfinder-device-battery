@@ -33,6 +33,19 @@ class PublishValidationTests(unittest.TestCase):
         self.assertEqual(pack.loader, 2)
         self.assertEqual((pack.diagnostic()["accepted"], pack.rejected), (0, ()))
 
+    def test_repo_source_contains_raigor_32c2_0018(self):
+        raw = publish.build(ROOT / "devices/pack/source.json", 2026123102)
+        pack = publish.parse_pack(raw)
+        self.assertTrue(pack.loaded)
+        self.assertEqual(pack.loader, 2)
+        self.assertEqual(pack.rejected, ())
+        self.assertTrue(
+            any(
+                ref.family_id == "raigor_1ea7" and (0x32C2, 0x0018) in ref.pairs
+                for ref in pack.family_refs
+            )
+        )
+
     @staticmethod
     def source():
         return {"entries": [{"provider": "razer", "profile": "hyperspeed-mouse-1f", "profileRev": 1,
