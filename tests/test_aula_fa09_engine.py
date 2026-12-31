@@ -136,7 +136,7 @@ class AulaFa09BridgeTests(unittest.TestCase):
         diagnostics = ["report IDs/lengths unknown or incompatible: nothing sent"]
         engine._accept("r", P.name, [], server.utcnow(), "p", 1, diagnostics)
         self.assertEqual(engine.health["r"]["diagnosticSummary"], "report sizes unproven")
-        for name, lines in ((P.name, ["private-device-path"]), ("vgn_keyboard", diagnostics),
+        for name, lines in ((P.name, ["private-device-path"]), ("eweadn", diagnostics),
                             (P.name, [])):
             engine._accept("r", name, [], server.utcnow(), "p", 1, lines)
             self.assertNotIn("diagnosticSummary", engine.health["r"])

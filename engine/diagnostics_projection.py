@@ -208,6 +208,43 @@ _BATTERY_HID_RULES = (
     ("HID handle close failed", "HID handle close failed"),
 )
 
+_XIAOMI_MOUSE_RULES = (
+    ("unexpected interface number; expected MI_02: nothing sent", "unexpected interface (expected MI_02)"),
+    ("Xiaomi 4 Pro USB parent or path unproven: nothing sent", "USB parent or path unproven"),
+) + _BATTERY_HID_RULES
+
+_VGN_KEYBOARD_WIRED_RULES = (
+    ("unlisted keyboard product name: nothing sent", "unlisted keyboard product name"),
+    ("single report 04/64 not proven: nothing sent", "report 04/64 unproven"),
+) + _BATTERY_HID_RULES
+
+_DELUX_RULES = (
+    ("physical parent unresolved; nothing sent", "physical parent unresolved"),
+    ("report-8 input/output length unproven or incompatible: nothing sent", "report 08 lengths unproven"),
+) + _BATTERY_HID_RULES
+
+_BIGBIGWON_RULES = (
+    ("ambiguous target collection: nothing sent", "collection ambiguous"),
+    ("no valid BIGBIG WON power reply", "no valid battery reply"),
+) + _BATTERY_HID_RULES
+
+_BIGBIGWON_MISSING_RE = re.compile(r"^[0-9A-F]{4}:[0-9A-F]{4} unnumbered 64/65B collection missing: nothing sent$")
+_BIGBIGWON_UNPROVEN_RE = re.compile(r"^[0-9A-F]{4}:[0-9A-F]{4} unnumbered 64/65B collection not proven: nothing sent\b")
+_BIGBIGWON_SHORT_MODEL_RE = re.compile(r"^short model write ")
+_BIGBIGWON_SHORT_WRITE_RE = re.compile(r"^short write ")
+_BIGBIGWON_ENUM_RE = re.compile(r"^enumeration [0-9a-f]{4} failed: nothing sent$")
+
+_VALKYRIE_RULES = (
+    ("no eligible Valkyrie collection or HID backend; not opened; nothing sent", "collection missing or HID unavailable"),
+    ("missing or ambiguous proven Feature 03 collection; not opened; nothing sent", "Feature 03 collection missing or ambiguous"),
+    ("collection path/USB physical parent unresolved; not opened; nothing sent", "USB parent or path unproven"),
+    ("short/failed battery read request; no retry", "battery query write short/failed"),
+    ("device answered a status frame instead of the battery block; no valid battery reply; no new reading; connection unknown", "status frame received instead of battery"),
+    ("no valid battery reply; no new reading; connection unknown", "no valid battery reply"),
+) + _BATTERY_HID_RULES
+
+_VALKYRIE_UNPROVEN_RE = re.compile(r"^[0-9A-F]{4}:0001 Feature 03 length unproven\b")
+
 _AULA_KEYBOARD_RULES = (
     ("unverified AULA keyboard interface/product: nothing sent", "AULA interface/product unverified"),
     ("single unnumbered report 0/33 not proven: nothing sent", "report 0/33 unproven"),
@@ -589,8 +626,52 @@ def apply_reader_diagnostics(health_entry, name, measured, diagnostics, statuses
                        for message in messages for line in diagnostics if isinstance(line, str)):
                     health_entry["diagnosticSummary"] = summary
                     break
-        elif name in ("atk_headset", "vgn_kc2", "mchose_k99v3") and not measured:
+        elif name in ("atk_headset", "vgn_kc2", "mchose_k99v3", "vgn_keyboard") and not measured:
             summary = _match_prefix_rules(diagnostics, _BATTERY_HID_RULES)
+            if summary:
+                health_entry["diagnosticSummary"] = summary
+        elif name == "xiaomi_mouse" and not measured:
+            summary = _match_prefix_rules(diagnostics, _XIAOMI_MOUSE_RULES)
+            if summary:
+                health_entry["diagnosticSummary"] = summary
+        elif name == "vgn_keyboard_wired" and not measured:
+            summary = _match_prefix_rules(diagnostics, _VGN_KEYBOARD_WIRED_RULES)
+            if summary:
+                health_entry["diagnosticSummary"] = summary
+        elif name == "delux" and not measured:
+            summary = _match_prefix_rules(diagnostics, _DELUX_RULES)
+            if summary:
+                health_entry["diagnosticSummary"] = summary
+        elif name == "bigbigwon" and not measured:
+            summary = _match_prefix_rules(diagnostics, _BIGBIGWON_RULES)
+            if not summary:
+                for line in diagnostics:
+                    if not isinstance(line, str):
+                        continue
+                    if _BIGBIGWON_MISSING_RE.match(line):
+                        summary = "collection missing"
+                        break
+                    if _BIGBIGWON_UNPROVEN_RE.match(line):
+                        summary = "report sizes unproven"
+                        break
+                    if _BIGBIGWON_SHORT_MODEL_RE.match(line):
+                        summary = "model query write short/failed"
+                        break
+                    if _BIGBIGWON_SHORT_WRITE_RE.match(line):
+                        summary = "battery query write short/failed"
+                        break
+                    if _BIGBIGWON_ENUM_RE.match(line):
+                        summary = "enumeration failed"
+                        break
+            if summary:
+                health_entry["diagnosticSummary"] = summary
+        elif name == "valkyrie" and not measured:
+            summary = _match_prefix_rules(diagnostics, _VALKYRIE_RULES)
+            if not summary:
+                for line in diagnostics:
+                    if isinstance(line, str) and _VALKYRIE_UNPROVEN_RE.match(line):
+                        summary = "Feature 03 length unproven"
+                        break
             if summary:
                 health_entry["diagnosticSummary"] = summary
         elif name == "aula_keyboard" and not measured:
