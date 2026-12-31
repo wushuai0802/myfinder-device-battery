@@ -26,6 +26,13 @@ class PublishValidationTests(unittest.TestCase):
         self.assertEqual((empty.diagnostic()["accepted"], empty.rejected), (0, ()))
         self.validate(self.source())
 
+    def test_empty_loader_v2_with_families(self):
+        raw = self.validate({"entries": [], "disabled": [], "families": []})
+        pack = publish.parse_pack(raw)
+        self.assertTrue(pack.loaded)
+        self.assertEqual(pack.loader, 2)
+        self.assertEqual((pack.diagnostic()["accepted"], pack.rejected), (0, ()))
+
     @staticmethod
     def source():
         return {"entries": [{"provider": "razer", "profile": "hyperspeed-mouse-1f", "profileRev": 1,
