@@ -532,9 +532,35 @@ internal static class SharedUiFoundationTests {
             }
             using (Bitmap composed = ShellAssetCache.LoadJpegWithAlpha(j, alpha)) {
                 pairs++;
+                if (composed.PixelFormat != PixelFormat.Format32bppPArgb) {
+                    Check(false, "LoadJpegWithAlpha returns Format32bppPArgb: " + Path.GetFileName(j));
+                }
                 if (CornersTransparent(composed)) pairCorners++;
                 if (composed.GetPixel(composed.Width / 2, composed.Height / 2).A > 0) pairOpaque++;
+                var premulRect = new Rectangle(0, 0, composed.Width, composed.Height);
+                BitmapData pd = composed.LockBits(premulRect, ImageLockMode.ReadOnly, PixelFormat.Format32bppPArgb);
+                try {
+                    int rowBytes = premulRect.Width * 4;
+                    var row = new byte[rowBytes];
+                    bool validPremul = true;
+                    for (int y = 0; y < premulRect.Height && validPremul; y++) {
+                        Marshal.Copy(new IntPtr(pd.Scan0.ToInt64() + (long)y * pd.Stride), row, 0, rowBytes);
+                        for (int x = 0; x < rowBytes; x += 4) {
+                            byte a = row[x + 3];
+                            if (row[x] > a || row[x + 1] > a || row[x + 2] > a) { validPremul = false; break; }
+                        }
+                    }
+                    Check(validPremul, "LoadJpegWithAlpha premultiplied RGB <= A: " + Path.GetFileName(j));
+                } finally {
+                    composed.UnlockBits(pd);
+                }
             }
+        }
+        using (Bitmap p1Shell = ShellAssetCache.LoadUiV2(dir, "p1-bar-s1-titanium-2x")) {
+            Check(p1Shell.PixelFormat == PixelFormat.Format32bppPArgb, "LoadUiV2 JPEG+alpha returns Format32bppPArgb");
+        }
+        using (Bitmap badgePng = ShellAssetCache.LoadUiV2(dir, "b1-titanium-18-bolt-2x")) {
+            Check(badgePng.PixelFormat == PixelFormat.Format32bppPArgb, "LoadUiV2 PNG-8 returns Format32bppPArgb");
         }
         Check(pairs == jpgs.Length && alphaPng == jpgs.Length, "every JPEG pairs with exactly one alpha mask (" + pairs + ")");
         Check(pairCorners == pairs, "composited JPEG+alpha corners A == 0 (" + pairCorners + "/" + pairs + ")");

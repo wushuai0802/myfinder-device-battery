@@ -272,59 +272,84 @@ namespace AtkBatteryTray {
     }
 
     internal static class ControlCenterSearchIndex {
-        static readonly ControlCenterSearchSettingItem[] Items = new[] {
-            new ControlCenterSearchSettingItem { Title = "一键生成桌搭电量海报", Subtitle = "快捷命令 · 支持 16:9 横版 / 9:16 竖版 / 3:4 图文分享", Keywords = "海报 生成 桌搭 分享 3:4 16:9 9:16 poster hb", Page = ControlCenterPage.Studio, ActionId = "action:poster" },
-            new ControlCenterSearchSettingItem { Title = "打开外设续航与电池健康报告", Subtitle = "快捷命令 · 对比近 7 / 30 天耗电与日耗电柱图", Keywords = "健康 报告 续航 柱图 充满 health report bg", Page = ControlCenterPage.Studio, ActionId = "action:health" },
-            new ControlCenterSearchSettingItem { Title = "从素材包批量匹配真机图", Subtitle = "快捷命令 · 扫描本地下载的 .zip 或文件夹自动匹配设备图", Keywords = "素材包 匹配 真机图 批量 换图 透明 pack image match scb", Page = ControlCenterPage.Devices, ActionId = "action:match_images" },
-            new ControlCenterSearchSettingItem { Title = "导出配置与设备墙备份", Subtitle = "快捷命令 · 打包偏好、展示卡、真机图与自制皮肤 (.mfbackup)", Keywords = "备份 导出 迁移 backup export bf", Page = ControlCenterPage.Studio, ActionId = "action:backup" },
-            new ControlCenterSearchSettingItem { Title = "立即刷新全部外设电量", Subtitle = "快捷命令 · 重新唤醒接收器并读取最新电量与 DPI", Keywords = "刷新 电量 重读 refresh reload sx", Page = ControlCenterPage.Devices, ActionId = "action:refresh" },
-            new ControlCenterSearchSettingItem { Title = "切换场景：游戏模式", Subtitle = "快捷命令 · 开启/退出游戏场景预设（可自动隐藏小组件）", Keywords = "场景 游戏 gaming mode cj", Page = ControlCenterPage.Scenes, ActionId = "action:scene_gaming" },
-            new ControlCenterSearchSettingItem { Title = "切换场景：会议模式", Subtitle = "快捷命令 · 开启/退出会议场景预设", Keywords = "场景 会议 meeting mode cj", Page = ControlCenterPage.Scenes, ActionId = "action:scene_meeting" },
-            new ControlCenterSearchSettingItem { Title = "切换场景：日常模式", Subtitle = "快捷命令 · 开启/退出日常场景预设", Keywords = "场景 日常 daily focus office cj", Page = ControlCenterPage.Scenes, ActionId = "action:scene_daily" },
-            new ControlCenterSearchSettingItem { Title = "场景联动（游戏 / 会议 / 专注）", Subtitle = "场景联动 · 全屏/进程自动切换音频输出、鼠标 DPI 与免打扰", Keywords = "场景 联动 自动 游戏 会议 专注 全屏 进程 dpi 音频 scene automation preset cj", Page = ControlCenterPage.Scenes },
-            new ControlCenterSearchSettingItem { Title = "桌搭电量分享海报", Subtitle = "桌搭与报告 · 一键生成 16:9 / 9:16 高清外设真机海报", Keywords = "桌搭 海报 分享 截图 16:9 9:16 poster share hb", Page = ControlCenterPage.Studio },
-            new ControlCenterSearchSettingItem { Title = "外设续航与电池健康报告", Subtitle = "桌搭与报告 · 近 7 / 30 天耗电趋势、充电频次与异常提醒", Keywords = "健康 报告 续航 耗电 充电频次 电池寿命 health report bg", Page = ControlCenterPage.Studio },
-            new ControlCenterSearchSettingItem { Title = "备份与跨设备迁移 (.mfbackup)", Subtitle = "桌搭与报告 · 打包导出或恢复偏好、设备墙、真机图与自制皮肤", Keywords = "备份 恢复 迁移 导出 导入 换机 backup restore export import bf", Page = ControlCenterPage.Studio },
-            new ControlCenterSearchSettingItem { Title = "手机推送提醒（Webhook）", Subtitle = "提醒 · 直连 Bark / Server酱 / 飞书 / 钉钉 / 企业微信 / Telegram", Keywords = "webhook 手机 推送 bark server酱 飞书 钉钉 企业微信 telegram ts", Page = ControlCenterPage.Reminders },
-            new ControlCenterSearchSettingItem { Title = "弹出卡片与浮层设备图标", Subtitle = "外观 · 选择托盘弹窗与任务栏显示简笔图标或真机缩略图", Keywords = "弹出卡片 浮层 真机图 缩略图 简笔图标 图标模式 popup photo icon tb", Page = ControlCenterPage.Appearance },
-            new ControlCenterSearchSettingItem { Title = "开机自启", Subtitle = "设置 · 登录 Windows 时自动在托盘启动", Keywords = "开机自启 自启动 登录启动 startup autostart boot kzq", Page = ControlCenterPage.Settings },
-            new ControlCenterSearchSettingItem { Title = "外观主题与深浅色", Subtitle = "外观 · 跟随系统 / 浅色 / 深色与视觉风格", Keywords = "外观 主题 深色 浅色 暗黑 跟随系统 配色 theme dark light appearance zt wg", Page = ControlCenterPage.Appearance },
-            new ControlCenterSearchSettingItem { Title = "微动效与流畅度", Subtitle = "外观 · 充电流光、充满打勾与减少动态效果", Keywords = "微动效 动画 充电流光 流畅 减少动态效果 animation micro motion wdx dh", Page = ControlCenterPage.Appearance },
-            new ControlCenterSearchSettingItem { Title = "电量语义配色模式", Subtitle = "外观 · 极简中性色或红黄绿语义高亮", Keywords = "电量颜色 语义 配色 中性 色彩 semantic color", Page = ControlCenterPage.Appearance },
-            new ControlCenterSearchSettingItem { Title = "任务栏电量浮层", Subtitle = "任务栏 · 原生/点阵/圆环常驻电量、停靠位置与多屏切换", Keywords = "任务栏 浮层 常驻 原生 点阵 圆环 透明 副屏 多屏 双屏 显示器 停靠 偏移 休眠 隐藏 右键菜单 taskbar overlay monitor rwl fc", Page = ControlCenterPage.Taskbar },
-            new ControlCenterSearchSettingItem { Title = "桌面小组件", Subtitle = "显示位置 · 胶囊/双环/贴边隐藏与鼠标穿透", Keywords = "桌面小组件 悬浮窗 贴边 隐藏 穿透 胶囊 双环 边缘条 widget desktop xzj", Page = ControlCenterPage.Placement },
-            new ControlCenterSearchSettingItem { Title = "托盘图标与分组排序", Subtitle = "显示位置 · 托盘多图标与主图标固定设备", Keywords = "托盘 图标 任务栏图标 固定 分组 排序 tray icon tp", Page = ControlCenterPage.Placement },
-            new ControlCenterSearchSettingItem { Title = "桌面透明皮肤插件", Subtitle = "桌面插件 · 昼夜自适应透明皮肤、伴生摆件与独立运行开关", Keywords = "桌面插件 皮肤 透明皮肤 摆件 昼夜 赛博 像素 极简 独立插件 skin plugin companion pf", Page = ControlCenterPage.DesktopPlugins },
-            new ControlCenterSearchSettingItem { Title = "桌面插件随主程序自启", Subtitle = "桌面插件 · 启动时自动拉起已选透明皮肤", Keywords = "插件自启 皮肤自启 联动 skin autostart", Page = ControlCenterPage.DesktopPlugins },
-            new ControlCenterSearchSettingItem { Title = "本地只读 API 与插件通信", Subtitle = "桌面插件 · 127.0.0.1 只读快照与 SSE 事件推送", Keywords = "api 本地接口 端口 sse 插件通信 localapi", Page = ControlCenterPage.DesktopPlugins },
-            new ControlCenterSearchSettingItem { Title = "低电量提醒与阈值", Subtitle = "提醒 · 电量低于阈值时气泡/弹窗提示", Keywords = "低电量 提醒 阈值 通知 弹窗 充满提醒 low battery notify alert tx", Page = ControlCenterPage.Reminders },
-            new ControlCenterSearchSettingItem { Title = "全屏游戏免打扰 / 暂停轮询", Subtitle = "提醒 · 全屏游戏或观影时自动静默省电", Keywords = "全屏 游戏 免打扰 暂停轮询 省电 fullscreen game pause qp", Page = ControlCenterPage.Reminders },
-            new ControlCenterSearchSettingItem { Title = "音频输出与麦克风快捷键", Subtitle = "设置 · 扬声器/耳机切换与麦克风静音热键", Keywords = "音频 扬声器 耳机 麦克风 静音 快捷键 热键 混音 audio speaker mic hotkey yp", Page = ControlCenterPage.Settings },
-            new ControlCenterSearchSettingItem { Title = "应用独立输出路由", Subtitle = "设置 · 为游戏、音乐等程序分别指定耳机或扬声器输出", Keywords = "分应用 独立输出 路由 游戏 耳机 听歌 音响 混音 app route audio output ly", Page = ControlCenterPage.Settings },
-            new ControlCenterSearchSettingItem { Title = "切换默认音频输入 / 麦克风", Subtitle = "设置 · 在耳机麦、桌面麦等音频输入设备间一键切换", Keywords = "音频输入 麦克风 切换 输入设备 麦 语音 input microphone mic qh", Page = ControlCenterPage.Settings },
-            new ControlCenterSearchSettingItem { Title = "主面板常驻应用音量", Subtitle = "设置 · 在托盘主面板底部直接常驻最多 2 个发声应用滑块", Keywords = "常驻 应用音量 混音器 滑块 主面板 inline mixer volume yyyl", Page = ControlCenterPage.Settings },
-            new ControlCenterSearchSettingItem { Title = "板载 DPI 档位快捷切换与自定义档位", Subtitle = "设置 / 设备 · 自定义 1–6 个快捷 DPI 档位与实时同步", Keywords = "dpi 灵敏度 档位 鼠标切换 自定义 3档 数量 同步 custom stages", Page = ControlCenterPage.Settings },
-            new ControlCenterSearchSettingItem { Title = "跨重启保留读数、断连留卡片与后台同步间隔", Subtitle = "设置 · 断连/休眠设备继续留在主面板、后台同步间隔与清除历史读数", Keywords = "记住上次电量 记住 缓存 休眠 离线 断连 保留 刷新 轮询 间隔 清除历史 cache remember offline interval", Page = ControlCenterPage.Settings },
-            new ControlCenterSearchSettingItem { Title = "检查更新与包含测试版更新", Subtitle = "设置 · 在线检查更新、开启包含测试版更新与网盘下载", Keywords = "更新 版本 测试版 beta 包含测试版更新 提醒测试版更新 检查更新 正式版 网盘 夸克 百度 uc 迅雷 xunlei update download gx", Page = ControlCenterPage.Settings },
-            new ControlCenterSearchSettingItem { Title = "托盘弹窗布局与字号", Subtitle = "外观 · 紧凑/网格布局与大字号辅助模式", Keywords = "布局 紧凑 网格 列表 字号 大字体 layout grid font", Page = ControlCenterPage.Appearance },
-            new ControlCenterSearchSettingItem { Title = "设备总览与电量续航趋势", Subtitle = "设备 · 24 小时 / 7 天曲线与设备改名", Keywords = "设备 电量 趋势 续航 改名 名称 鼠标 键盘 耳机 手柄 device sb", Page = ControlCenterPage.Devices },
-            new ControlCenterSearchSettingItem { Title = "诊断日志与外设适配资料导出", Subtitle = "诊断与反馈 · 脱敏 HID 报告与读取器健康状态", Keywords = "诊断 日志 导出 hid 适配资料 读取器 diagnostics zd", Page = ControlCenterPage.Diagnostics },
-            new ControlCenterSearchSettingItem { Title = "申请新设备适配 / 反馈问题", Subtitle = "诊断与反馈 · 一键附带脱敏外设资料提交反馈", Keywords = "反馈 问题 申请适配 不支持 新设备 bug feedback fk", Page = ControlCenterPage.Diagnostics, OpenFeedback = true }
+        struct SearchEntrySpec {
+            internal readonly string KeyPrefix;
+            internal readonly ControlCenterPage Page;
+            internal readonly bool OpenFeedback;
+            internal readonly string ActionId;
+
+            internal SearchEntrySpec(string keyPrefix, ControlCenterPage page, bool openFeedback = false, string actionId = null) {
+                KeyPrefix = keyPrefix;
+                Page = page;
+                OpenFeedback = openFeedback;
+                ActionId = actionId;
+            }
+        }
+
+        static readonly SearchEntrySpec[] Specs = new[] {
+            new SearchEntrySpec("cc.search.cmd_poster", ControlCenterPage.Studio, false, "action:poster"),
+            new SearchEntrySpec("cc.search.cmd_health", ControlCenterPage.Studio, false, "action:health"),
+            new SearchEntrySpec("cc.search.cmd_match_images", ControlCenterPage.Devices, false, "action:match_images"),
+            new SearchEntrySpec("cc.search.cmd_backup", ControlCenterPage.Studio, false, "action:backup"),
+            new SearchEntrySpec("cc.search.cmd_refresh", ControlCenterPage.Devices, false, "action:refresh"),
+            new SearchEntrySpec("cc.search.cmd_scene_gaming", ControlCenterPage.Scenes, false, "action:scene_gaming"),
+            new SearchEntrySpec("cc.search.cmd_scene_meeting", ControlCenterPage.Scenes, false, "action:scene_meeting"),
+            new SearchEntrySpec("cc.search.cmd_scene_daily", ControlCenterPage.Scenes, false, "action:scene_daily"),
+            new SearchEntrySpec("cc.search.scenes", ControlCenterPage.Scenes),
+            new SearchEntrySpec("cc.search.poster", ControlCenterPage.Studio),
+            new SearchEntrySpec("cc.search.health", ControlCenterPage.Studio),
+            new SearchEntrySpec("cc.search.backup", ControlCenterPage.Studio),
+            new SearchEntrySpec("cc.search.webhook", ControlCenterPage.Reminders),
+            new SearchEntrySpec("cc.search.card_icon", ControlCenterPage.Appearance),
+            new SearchEntrySpec("cc.search.autostart", ControlCenterPage.Settings),
+            new SearchEntrySpec("cc.search.theme", ControlCenterPage.Appearance),
+            new SearchEntrySpec("cc.search.motion", ControlCenterPage.Appearance),
+            new SearchEntrySpec("cc.search.semantic_color", ControlCenterPage.Appearance),
+            new SearchEntrySpec("cc.search.taskbar", ControlCenterPage.Taskbar),
+            new SearchEntrySpec("cc.search.widget", ControlCenterPage.Placement),
+            new SearchEntrySpec("cc.search.tray_groups", ControlCenterPage.Placement),
+            new SearchEntrySpec("cc.search.skin_plugin", ControlCenterPage.DesktopPlugins),
+            new SearchEntrySpec("cc.search.skin_autostart", ControlCenterPage.DesktopPlugins),
+            new SearchEntrySpec("cc.search.local_api", ControlCenterPage.DesktopPlugins),
+            new SearchEntrySpec("cc.search.low_battery", ControlCenterPage.Reminders),
+            new SearchEntrySpec("cc.search.fullscreen", ControlCenterPage.Reminders),
+            new SearchEntrySpec("cc.search.audio_hotkey", ControlCenterPage.Settings),
+            new SearchEntrySpec("cc.search.app_route", ControlCenterPage.Settings),
+            new SearchEntrySpec("cc.search.audio_input", ControlCenterPage.Settings),
+            new SearchEntrySpec("cc.search.inline_mixer", ControlCenterPage.Settings),
+            new SearchEntrySpec("cc.search.dpi_stages", ControlCenterPage.Settings),
+            new SearchEntrySpec("cc.search.cache_interval", ControlCenterPage.Settings),
+            new SearchEntrySpec("cc.search.updates", ControlCenterPage.Settings),
+            new SearchEntrySpec("cc.search.popup_layout", ControlCenterPage.Appearance),
+            new SearchEntrySpec("cc.search.devices_overview", ControlCenterPage.Devices),
+            new SearchEntrySpec("cc.search.diagnostics", ControlCenterPage.Diagnostics),
+            new SearchEntrySpec("cc.search.feedback", ControlCenterPage.Diagnostics, true)
         };
+
+        static ControlCenterSearchSettingItem ResolveItem(SearchEntrySpec spec) {
+            return new ControlCenterSearchSettingItem {
+                Title = Localization.T(spec.KeyPrefix + ".title"),
+                Subtitle = Localization.T(spec.KeyPrefix + ".subtitle"),
+                Keywords = Localization.T(spec.KeyPrefix + ".keywords"),
+                Page = spec.Page,
+                OpenFeedback = spec.OpenFeedback,
+                ActionId = spec.ActionId
+            };
+        }
 
         internal static List<ControlCenterSearchSettingItem> Search(string query, int maxResults = 6) {
             var results = new List<ControlCenterSearchSettingItem>();
             string trimmed = (query ?? "").Trim();
             if (trimmed.Length == 0) {
                 int take = Math.Min(maxResults, 5);
-                for (int i = 0; i < take && i < Items.Length; i++) results.Add(Items[i]);
+                for (int i = 0; i < take && i < Specs.Length; i++) results.Add(ResolveItem(Specs[i]));
                 return results;
             }
             string lower = trimmed.ToLowerInvariant();
             string[] tokens = lower.Split(new[] { ' ', '\t', '　' }, StringSplitOptions.RemoveEmptyEntries);
             var scored = new List<KeyValuePair<int, ControlCenterSearchSettingItem>>();
-            for (int i = 0; i < Items.Length; i++) {
-                var item = Items[i];
+            for (int i = 0; i < Specs.Length; i++) {
+                var item = ResolveItem(Specs[i]);
                 string t = (item.Title ?? "").ToLowerInvariant();
                 string s = (item.Subtitle ?? "").ToLowerInvariant();
                 string k = (item.Keywords ?? "").ToLowerInvariant();

@@ -205,6 +205,102 @@ static class StressAndHandleGateTests {
         }
     }
 
+    // ---- 500-cycle zero-copy DIB LayeredSurface gate ----
+
+    sealed class HiddenLayeredWindow : NativeWindow, IDisposable {
+        const int WS_POPUP = unchecked((int)0x80000000);
+        const int WS_EX_LAYERED = 0x00080000;
+        const int WS_EX_TOOLWINDOW = 0x00000080;
+        const int WS_EX_NOACTIVATE = 0x08000000;
+
+        internal HiddenLayeredWindow() {
+            var cp = new CreateParams {
+                Caption = "MyFinderLayeredSurfaceGate",
+                Style = WS_POPUP,
+                ExStyle = WS_EX_LAYERED | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE,
+                X = -32000,
+                Y = -32000,
+                Width = 120,
+                Height = 40
+            };
+            CreateHandle(cp);
+        }
+
+        public void Dispose() {
+            if (Handle != IntPtr.Zero) DestroyHandle();
+        }
+    }
+
+    static void LayeredSurfaceZeroCopyGate() {
+        Collect();
+        int gdiBaseline = Handles(GrGdiObjects);
+        int userBaseline = Handles(GrUserObjects);
+        var samples = new List<int>();
+        long allocCount;
+        int okCommits = 0;
+
+        using (var win = new HiddenLayeredWindow()) {
+            Check(win.Handle != IntPtr.Zero, "hidden layered test window handle created");
+            var surface = new LayeredSurface();
+            var offscreen = new Point(-32000, -32000);
+            try {
+                for (int i = 1; i <= StressCycles; i++) {
+                    // 3 distinct size transitions across 500 commits prove DIB reuse rather than per-frame allocation.
+                    Size sz = i <= 300 ? new Size(160, 44) : (i <= 400 ? new Size(192, 48) : new Size(160, 44));
+                    byte opacity = i % 2 == 0 ? (byte)255 : (byte)200;
+                    bool ok = surface.Commit(win.Handle, offscreen, sz, 1.5f, opacity, delegate(Graphics g, SizeF s) {
+                        using (var br = new SolidBrush(Color.FromArgb(220, 42, 120, 220))) {
+                            g.FillRectangle(br, 2f, 2f, s.Width - 4f, s.Height - 4f);
+                        }
+                        using (var pen = new Pen(Color.FromArgb(255, 255, 255, 255), 1f)) {
+                            g.DrawRectangle(pen, 2f, 2f, s.Width - 5f, s.Height - 5f);
+                        }
+                        using (var f = new Font("Segoe UI", 9f))
+                        using (var tb = new SolidBrush(Color.White)) {
+                            g.DrawString("82%", f, tb, 10f, 10f);
+                        }
+                    });
+                    if (ok && surface.LastCommitSucceeded && surface.LastWin32Error == 0) okCommits++;
+                    if (i % SampleEvery == 0) {
+                        Collect();
+                        samples.Add(Handles(GrGdiObjects) - gdiBaseline);
+                    }
+                }
+                allocCount = surface.BufferAllocationCount;
+            } finally {
+                surface.Dispose();
+            }
+
+            // Re-entrant Dispose inside paint must release DIB safely after Graphics/Bitmap unwind.
+            using (var reentrant = new LayeredSurface()) {
+                bool ok = reentrant.Commit(win.Handle, offscreen, new Size(80, 32), 1f, 255, delegate(Graphics g, SizeF s) {
+                    reentrant.Dispose();
+                });
+                Check(!ok && !reentrant.LastCommitSucceeded && reentrant.PhysicalSize == Size.Empty,
+                    "re-entrant LayeredSurface.Dispose releases DIB safely after paint");
+            }
+        }
+
+        Collect();
+        int gdiAfterDispose = Handles(GrGdiObjects) - gdiBaseline;
+        int userAfterDispose = Handles(GrUserObjects) - userBaseline;
+        int gdiPeak = 0;
+        foreach (int s in samples) if (s > gdiPeak) gdiPeak = s;
+
+        Metric("layeredSurfaceCycles", StressCycles);
+        Metric("layeredSurfaceOkCommits", okCommits);
+        Metric("layeredSurfaceBufferAllocations", allocCount);
+        Metric("layeredSurfaceGdiDelta", gdiAfterDispose);
+        Metric("layeredSurfaceGdiPeakDelta", gdiPeak);
+        Metric("layeredSurfaceGdiSamples", samples);
+
+        Check(okCommits == StressCycles, "all " + StressCycles + " LayeredSurface.Commit calls succeeded (actual=" + okCommits + ")");
+        Check(allocCount == 3, "LayeredSurface reused DIB buffer across size plateaus (allocations=" + allocCount + ", expected=3)");
+        Check(gdiPeak <= MaxHandleDelta, "LayeredSurface GDI delta during 500 commits <= " + MaxHandleDelta + " (peak=" + gdiPeak + ")");
+        Check(gdiAfterDispose <= MaxHandleDelta, "LayeredSurface GDI handles return to baseline after Dispose (delta=" + gdiAfterDispose + ")");
+        Check(userAfterDispose <= MaxHandleDelta, "LayeredSurface USER handles return to baseline after Dispose (delta=" + userAfterDispose + ")");
+    }
+
     // Proves the counter would catch a leak of the size the gate forbids.
     static void LeakDetectorSelfCheck() {
         const int leaked = MaxHandleDelta + 10;
@@ -363,6 +459,7 @@ static class StressAndHandleGateTests {
             SupporterTrialManager.ResetCacheForTests();
 
             Run(StressCycles + "-cycle GDI/USER handle leak gate", HandleLeakGate);
+            Run(StressCycles + "-cycle zero-copy DIB LayeredSurface gate", LayeredSurfaceZeroCopyGate);
             Run("handle leak detector self-check", LeakDetectorSelfCheck);
             Run(WakeCycles + "-cycle sleep/wake debounce and dedup gate", SleepWakeGate);
         } finally {

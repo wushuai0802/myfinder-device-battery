@@ -26,6 +26,23 @@ namespace AtkBatteryTray {
             internal byte Op, Flags, Alpha, Format;
         }
 
+        [StructLayout(LayoutKind.Sequential)]
+        struct BITMAPINFOHEADER {
+            internal uint biSize;
+            internal int biWidth;
+            internal int biHeight;
+            internal ushort biPlanes;
+            internal ushort biBitCount;
+            internal uint biCompression;
+            internal uint biSizeImage;
+            internal int biXPelsPerMeter;
+            internal int biYPelsPerMeter;
+            internal uint biClrUsed;
+            internal uint biClrImportant;
+        }
+
+        const uint DIB_RGB_COLORS = 0;
+
         [DllImport("user32.dll", SetLastError = true)]
         [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
         static extern IntPtr GetDC(IntPtr hwnd);
@@ -49,6 +66,16 @@ namespace AtkBatteryTray {
         [DllImport("gdi32.dll", SetLastError = true)]
         [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
         static extern bool DeleteObject(IntPtr obj);
+
+        [DllImport("gdi32.dll", SetLastError = true)]
+        [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+        static extern IntPtr CreateDIBSection(
+            IntPtr hdc,
+            ref BITMAPINFOHEADER pbmi,
+            uint iUsage,
+            out IntPtr ppvBits,
+            IntPtr hSection,
+            uint dwOffset);
 
         [DllImport("kernel32.dll")]
         [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
@@ -101,15 +128,21 @@ namespace AtkBatteryTray {
             int flags);
 
         readonly object gate = new object();
-        Bitmap buffer;
+        IntPtr memDc = IntPtr.Zero;
+        IntPtr hBitmap = IntPtr.Zero;
+        IntPtr oldBitmap = IntPtr.Zero;
+        IntPtr bitsPtr = IntPtr.Zero;
+        bool inCommit;
         Size physicalSize;
         bool disposed;
         int lastWin32Error;
         bool lastCommitSucceeded;
+        long bufferAllocations;
 
         internal Size PhysicalSize { get { lock (gate) { return physicalSize; } } }
         internal int LastWin32Error { get { lock (gate) { return lastWin32Error; } } }
         internal bool LastCommitSucceeded { get { lock (gate) { return lastCommitSucceeded; } } }
+        internal long BufferAllocationCount { get { lock (gate) { return bufferAllocations; } } }
 
         static float NormalizeDpiScale(float dpiScale) {
             if (Single.IsNaN(dpiScale) || Single.IsInfinity(dpiScale)) return 1f;
@@ -125,16 +158,63 @@ namespace AtkBatteryTray {
             return new Size(w, h);
         }
 
-        Bitmap EnsureBuffer(Size target) {
-            if (buffer != null && buffer.Width == target.Width && buffer.Height == target.Height) return buffer;
-            if (buffer != null) {
-                buffer.Dispose();
-                buffer = null;
-                physicalSize = Size.Empty;
+        bool EnsureBuffer(IntPtr screenDc, Size target) {
+            if (memDc != IntPtr.Zero && hBitmap != IntPtr.Zero && bitsPtr != IntPtr.Zero
+                && physicalSize.Width == target.Width && physicalSize.Height == target.Height) {
+                return true;
             }
-            buffer = new Bitmap(target.Width, target.Height, PixelFormat.Format32bppPArgb);
+            ReleaseBuffer();
+            memDc = CreateCompatibleDC(screenDc);
+            if (memDc == IntPtr.Zero) {
+                lastWin32Error = Marshal.GetLastWin32Error();
+                return false;
+            }
+            var bih = new BITMAPINFOHEADER {
+                biSize = (uint)Marshal.SizeOf(typeof(BITMAPINFOHEADER)),
+                biWidth = target.Width,
+                biHeight = -target.Height, // Top-down DIB matches GDI+ scanline orientation directly
+                biPlanes = 1,
+                biBitCount = 32,
+                biCompression = 0
+            };
+            hBitmap = CreateDIBSection(screenDc, ref bih, DIB_RGB_COLORS, out bitsPtr, IntPtr.Zero, 0);
+            if (hBitmap == IntPtr.Zero || bitsPtr == IntPtr.Zero) {
+                int err = Marshal.GetLastWin32Error();
+                lastWin32Error = err != 0 ? err : ERROR_INVALID_PARAMETER;
+                ReleaseBuffer();
+                return false;
+            }
+            oldBitmap = SelectObject(memDc, hBitmap);
+            if (oldBitmap == IntPtr.Zero || oldBitmap == new IntPtr(-1)) {
+                int err = Marshal.GetLastWin32Error();
+                oldBitmap = IntPtr.Zero;
+                lastWin32Error = err != 0 ? err : ERROR_INVALID_PARAMETER;
+                ReleaseBuffer();
+                return false;
+            }
             physicalSize = target;
-            return buffer;
+            bufferAllocations++;
+            return true;
+        }
+
+        void ReleaseBuffer() {
+            if (memDc != IntPtr.Zero) {
+                if (oldBitmap != IntPtr.Zero && oldBitmap != new IntPtr(-1)) {
+                    SelectObject(memDc, oldBitmap);
+                    oldBitmap = IntPtr.Zero;
+                }
+                if (hBitmap != IntPtr.Zero) {
+                    DeleteObject(hBitmap);
+                    hBitmap = IntPtr.Zero;
+                }
+                DeleteDC(memDc);
+                memDc = IntPtr.Zero;
+            } else if (hBitmap != IntPtr.Zero) {
+                DeleteObject(hBitmap);
+                hBitmap = IntPtr.Zero;
+            }
+            bitsPtr = IntPtr.Zero;
+            physicalSize = Size.Empty;
         }
 
         internal static Bitmap RenderToBitmap(Size logicalSize, float dpiScale, Action<Graphics, SizeF> paint) {
@@ -169,88 +249,73 @@ namespace AtkBatteryTray {
                 }
                 float scale = NormalizeDpiScale(dpiScale);
                 var target = ComputePhysicalSize(logicalSize, scale);
-                Bitmap bmp;
-                try {
-                    bmp = EnsureBuffer(target);
-                } catch (ArgumentException ex) {
-                    AtkBattery.SafeDiagnostic.Transition("layered_surface", "alloc:" + ex.GetType().Name);
-                    lastWin32Error = ERROR_INVALID_PARAMETER;
-                    return false;
-                } catch (OutOfMemoryException ex) {
-                    AtkBattery.SafeDiagnostic.Transition("layered_surface", "alloc:" + ex.GetType().Name);
+                long strideLong = (long)target.Width * 4L;
+                if (strideLong <= 0 || strideLong > Int32.MaxValue) {
                     lastWin32Error = ERROR_INVALID_PARAMETER;
                     return false;
                 }
-                using (var g = Graphics.FromImage(bmp))
-                using (opacity >= 240 ? CompactRenderer.BeginClearTypeSurface(bmp, g) : null) {
-                    g.Clear(Color.Transparent);
-                    g.SmoothingMode = SmoothingMode.AntiAlias;
-                    g.PixelOffsetMode = PixelOffsetMode.HighQuality;
-                    g.TextRenderingHint = TextRenderingHint.AntiAliasGridFit;
-                    g.ScaleTransform(scale, scale);
-                    if (paint != null) paint(g, new SizeF(logicalSize.Width, logicalSize.Height));
-                }
-                if (disposed || buffer != bmp || !IsWindow(hwnd)) {
-                    lastWin32Error = ERROR_INVALID_PARAMETER;
-                    return false;
-                }
+                int stride = (int)strideLong;
 
                 IntPtr screenDc = IntPtr.Zero;
-                IntPtr memDc = IntPtr.Zero;
-                IntPtr hBitmap = IntPtr.Zero;
-                IntPtr oldBitmap = IntPtr.Zero;
                 try {
                     screenDc = GetDC(IntPtr.Zero);
                     if (screenDc == IntPtr.Zero) {
                         lastWin32Error = Marshal.GetLastWin32Error();
                         return false;
                     }
-                    memDc = CreateCompatibleDC(screenDc);
-                    if (memDc == IntPtr.Zero) {
-                        lastWin32Error = Marshal.GetLastWin32Error();
+                    if (!EnsureBuffer(screenDc, target)) {
+                        AtkBattery.SafeDiagnostic.Transition("layered_surface", "alloc:dib");
                         return false;
                     }
-                    hBitmap = bmp.GetHbitmap(Color.FromArgb(0));
-                    if (hBitmap == IntPtr.Zero) {
-                        lastWin32Error = Marshal.GetLastWin32Error();
-                        return false;
-                    }
-                    oldBitmap = SelectObject(memDc, hBitmap);
-                    if (oldBitmap == IntPtr.Zero || oldBitmap == new IntPtr(-1)) {
-                        oldBitmap = IntPtr.Zero;
-                        lastWin32Error = Marshal.GetLastWin32Error();
-                        return false;
-                    }
-                    var dstPos = new NativePoint(physicalLocation.X, physicalLocation.Y);
-                    var size = new NativeSize(target.Width, target.Height);
-                    var srcPos = new NativePoint(0, 0);
-                    var blend = new NativeBlend { Op = 0, Flags = 0, Alpha = opacity, Format = 1 };
-                    bool ok = UpdateLayeredWindow(hwnd, screenDc, ref dstPos, ref size, memDc, ref srcPos, 0, ref blend, 2);
-                    if (!ok) {
-                        int err = Marshal.GetLastWin32Error();
-                        if (err == ERROR_INVALID_PARAMETER && IsWindow(hwnd)) {
-                            // WinForms/Windows can leave a window in uniform-alpha layered mode;
-                            // reset WS_EX_LAYERED only when GetWindowLongPtr succeeds so ex-style bits are never clobbered.
-                            SetLastError(0);
-                            long style = GetWindowLongPtrCompat(hwnd, GWL_EXSTYLE).ToInt64();
-                            int styleErr = Marshal.GetLastWin32Error();
-                            if (style != 0 || styleErr == 0) {
-                                if ((style & WS_EX_LAYERED) != 0) {
-                                    SetWindowLongPtrCompat(hwnd, GWL_EXSTYLE, new IntPtr(style & ~WS_EX_LAYERED));
-                                }
-                                SetWindowLongPtrCompat(hwnd, GWL_EXSTYLE, new IntPtr(style | WS_EX_LAYERED));
-                                ok = UpdateLayeredWindow(hwnd, screenDc, ref dstPos, ref size, memDc, ref srcPos, 0, ref blend, 2);
-                                err = ok ? 0 : Marshal.GetLastWin32Error();
-                            }
+                    inCommit = true;
+                    try {
+                        // Wrap the persistent top-down premultiplied DIB directly so GDI+ renders
+                        // straight into UpdateLayeredWindow memory with zero per-frame GetHbitmap copies.
+                        using (var dibBmp = new Bitmap(target.Width, target.Height, stride, PixelFormat.Format32bppPArgb, bitsPtr))
+                        using (var g = Graphics.FromImage(dibBmp))
+                        using (opacity >= 240 ? CompactRenderer.BeginClearTypeSurface(dibBmp, g) : null) {
+                            g.Clear(Color.Transparent);
+                            g.SmoothingMode = SmoothingMode.AntiAlias;
+                            g.PixelOffsetMode = PixelOffsetMode.HighQuality;
+                            g.TextRenderingHint = TextRenderingHint.AntiAliasGridFit;
+                            g.ScaleTransform(scale, scale);
+                            if (paint != null) paint(g, new SizeF(logicalSize.Width, logicalSize.Height));
                         }
-                        lastWin32Error = err;
+                        if (disposed || memDc == IntPtr.Zero || hBitmap == IntPtr.Zero || !IsWindow(hwnd)) {
+                            lastWin32Error = ERROR_INVALID_PARAMETER;
+                            return false;
+                        }
+                        var dstPos = new NativePoint(physicalLocation.X, physicalLocation.Y);
+                        var size = new NativeSize(target.Width, target.Height);
+                        var srcPos = new NativePoint(0, 0);
+                        var blend = new NativeBlend { Op = 0, Flags = 0, Alpha = opacity, Format = 1 };
+                        bool ok = UpdateLayeredWindow(hwnd, screenDc, ref dstPos, ref size, memDc, ref srcPos, 0, ref blend, 2);
+                        if (!ok) {
+                            int err = Marshal.GetLastWin32Error();
+                            if (err == ERROR_INVALID_PARAMETER && IsWindow(hwnd)) {
+                                // WinForms/Windows can leave a window in uniform-alpha layered mode;
+                                // reset WS_EX_LAYERED only when GetWindowLongPtr succeeds so ex-style bits are never clobbered.
+                                SetLastError(0);
+                                long style = GetWindowLongPtrCompat(hwnd, GWL_EXSTYLE).ToInt64();
+                                int styleErr = Marshal.GetLastWin32Error();
+                                if (style != 0 || styleErr == 0) {
+                                    if ((style & WS_EX_LAYERED) != 0) {
+                                        SetWindowLongPtrCompat(hwnd, GWL_EXSTYLE, new IntPtr(style & ~WS_EX_LAYERED));
+                                    }
+                                    SetWindowLongPtrCompat(hwnd, GWL_EXSTYLE, new IntPtr(style | WS_EX_LAYERED));
+                                    ok = UpdateLayeredWindow(hwnd, screenDc, ref dstPos, ref size, memDc, ref srcPos, 0, ref blend, 2);
+                                    err = ok ? 0 : Marshal.GetLastWin32Error();
+                                }
+                            }
+                            lastWin32Error = err;
+                        }
+                        lastCommitSucceeded = ok;
+                        return ok;
+                    } finally {
+                        inCommit = false;
+                        if (disposed) ReleaseBuffer();
                     }
-                    lastCommitSucceeded = ok;
-                    return ok;
                 } finally {
-                    if (oldBitmap != IntPtr.Zero && memDc != IntPtr.Zero) SelectObject(memDc, oldBitmap);
-                    if (hBitmap != IntPtr.Zero) DeleteObject(hBitmap);
-                    if (memDc != IntPtr.Zero) DeleteDC(memDc);
                     if (screenDc != IntPtr.Zero) ReleaseDC(IntPtr.Zero, screenDc);
                 }
             }
@@ -262,11 +327,7 @@ namespace AtkBatteryTray {
                 disposed = true;
                 lastCommitSucceeded = false;
                 lastWin32Error = 0;
-                if (buffer != null) {
-                    buffer.Dispose();
-                    buffer = null;
-                }
-                physicalSize = Size.Empty;
+                if (!inCommit) ReleaseBuffer();
             }
         }
     }

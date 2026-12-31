@@ -2618,6 +2618,17 @@ static class ControlCenterTests {
             Check(fuzzyAutoStart.Exists(delegate(ControlCenterSearchSettingItem it) { return it.Page == ControlCenterPage.Settings && it.Title.Contains("开机自启"); }), "Fuzzy settings search matches pinyin initials 'kzq' -> 开机自启");
             var fuzzyMicro = ControlCenterSearchIndex.Search("微动", 6);
             Check(fuzzyMicro.Exists(delegate(ControlCenterSearchSettingItem it) { return it.Page == ControlCenterPage.Appearance && it.Title.Contains("微动效"); }), "Fuzzy settings search matches Chinese substring '微动' -> 微动效与流畅度");
+            string previousLang = Localization.CurrentLanguage;
+            try {
+                Localization.SetLanguage("en-US", Path.Combine(Environment.CurrentDirectory, "lang"), Path.Combine(Environment.CurrentDirectory, "tmp", "no-user-lang"));
+                Check(ControlCenterSearchIndex.Search("poster", 6).Exists(delegate(ControlCenterSearchSettingItem it) { return it.Page == ControlCenterPage.Studio && it.Title.IndexOf("Poster", StringComparison.OrdinalIgnoreCase) >= 0; }), "Localized en-US search matches 'poster'");
+                Check(ControlCenterSearchIndex.Search("startup", 6).Exists(delegate(ControlCenterSearchSettingItem it) { return it.Page == ControlCenterPage.Settings && it.Title.IndexOf("Sign-in", StringComparison.OrdinalIgnoreCase) >= 0; }), "Localized en-US search matches 'startup'");
+                Check(ControlCenterSearchIndex.Search("webhook", 6).Exists(delegate(ControlCenterSearchSettingItem it) { return it.Page == ControlCenterPage.Reminders && it.Title.IndexOf("Webhook", StringComparison.OrdinalIgnoreCase) >= 0; }), "Localized en-US search matches 'webhook'");
+                Check(ControlCenterSearchIndex.Search("taskbar", 6).Exists(delegate(ControlCenterSearchSettingItem it) { return it.Page == ControlCenterPage.Taskbar && it.Title.IndexOf("Taskbar", StringComparison.OrdinalIgnoreCase) >= 0; }), "Localized en-US search matches 'taskbar'");
+                Check(ControlCenterSearchIndex.Search("audio", 6).Exists(delegate(ControlCenterSearchSettingItem it) { return it.Page == ControlCenterPage.Settings && it.Title.IndexOf("Audio", StringComparison.OrdinalIgnoreCase) >= 0; }), "Localized en-US search matches 'audio'");
+            } finally {
+                Localization.SetLanguage(previousLang, Path.Combine(Environment.CurrentDirectory, "lang"), Path.Combine(Environment.CurrentDirectory, "tmp", "no-user-lang"));
+            }
             form.CollapseGlobalSearch();
             Application.DoEvents();
             Check(!form.GlobalSearchExpanded && !searchDropdown.Visible, "Collapsing global search returns cleanly to semi-hidden pill");

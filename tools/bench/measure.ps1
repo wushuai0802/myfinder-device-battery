@@ -26,7 +26,10 @@ param(
     [ValidateRange(0,300)]
     [int]$WarmupSeconds = 10,
     [string]$ZipPath,
-    [string]$CompareWith
+    [string]$CompareWith,
+    [double]$MaxIdleCpuPercent = 0,
+    [double]$MaxPrivateGrowthMB = 0,
+    [double]$MaxHandleSlopePerHour = 0
 )
 
 $ErrorActionPreference = 'Stop'
@@ -191,6 +194,28 @@ try {
     $uiPrivArr = @($samples | ForEach-Object { [double]$_.UiPrivateMB })
     $pyPrivArr = @($samples | ForEach-Object { [double]$_.PyPrivateMB })
     $handlesArr = @($samples | ForEach-Object { [double]$_.TotalHandles })
+    $logicalCpuCount = [math]::Max(1, [Environment]::ProcessorCount)
+    $idleCpuPercent = [math]::Round(($totalCpuPerMin / 60.0 / $logicalCpuCount) * 100.0, 4)
+    $privateGrowthMB = [math]::Round(($endSnap.TotalPrivateMB - $startSnap.TotalPrivateMB), 3)
+    $handleSlopePerHour = [math]::Round((($endSnap.TotalHandles - $startSnap.TotalHandles) * 3600.0 / $elapsedSec), 2)
+
+    $gateResults = [ordered]@{}
+    $gateFailed = $false
+    if ($MaxIdleCpuPercent -gt 0) {
+        $cpuOk = ($idleCpuPercent -le $MaxIdleCpuPercent)
+        if (-not $cpuOk) { $gateFailed = $true }
+        $gateResults['idleCpuPercent'] = [ordered]@{ actual = $idleCpuPercent; max = $MaxIdleCpuPercent; passed = $cpuOk }
+    }
+    if ($MaxPrivateGrowthMB -gt 0) {
+        $memOk = ($privateGrowthMB -le $MaxPrivateGrowthMB)
+        if (-not $memOk) { $gateFailed = $true }
+        $gateResults['privateGrowthMB'] = [ordered]@{ actual = $privateGrowthMB; max = $MaxPrivateGrowthMB; passed = $memOk }
+    }
+    if ($MaxHandleSlopePerHour -gt 0) {
+        $hdlOk = ($handleSlopePerHour -le $MaxHandleSlopePerHour)
+        if (-not $hdlOk) { $gateFailed = $true }
+        $gateResults['handleSlopePerHour'] = [ordered]@{ actual = $handleSlopePerHour; max = $MaxHandleSlopePerHour; passed = $hdlOk }
+    }
 
     $summary = [ordered]@{
         schema             = 1
@@ -215,6 +240,10 @@ try {
         uiCpuSecPerMin     = $uiCpuPerMin
         pyCpuSecPerMin     = $pyCpuPerMin
         totalCpuSecPerMin  = $totalCpuPerMin
+        idleCpuPercent     = $idleCpuPercent
+        privateGrowthMB    = $privateGrowthMB
+        handleSlopePerHour = $handleSlopePerHour
+        gates              = if ($gateResults.Count -gt 0) { $gateResults } else { $null }
         csvPath            = $csvPath
     }
 
@@ -237,6 +266,10 @@ try {
     }
 
     [pscustomobject]$summary
+    if ($gateFailed) {
+        Write-Error ('Steady-state benchmark gate failed: ' + ($gateResults | ConvertTo-Json -Compress))
+        exit 1
+    }
 } finally {
     if ($launchedProcess) {
         try {

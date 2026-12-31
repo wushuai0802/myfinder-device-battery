@@ -42,13 +42,17 @@ static class PanelDesignTests {
         Check(Layout(new AudioBindings())=="ring","new settings default to ring");
         var field=typeof(AudioBindings).GetField("PanelLayout");var member=(System.Runtime.Serialization.DataMemberAttribute)Attribute.GetCustomAttribute(field,typeof(System.Runtime.Serialization.DataMemberAttribute));Check(member!=null&&member.Order==30,"layout uses the unused data member 30");
         string directory=Path.Combine(Path.GetTempPath(),"myfinder-ring-settings-"+Guid.NewGuid().ToString("N"));Directory.CreateDirectory(directory);string path=Path.Combine(directory,"settings.json");
-        Check(Layout(DeviceSettings.LoadBindings(path))=="ring","missing file defaults to ring");
-        File.WriteAllText(path,"{\"SchemaVersion\":1,\"Theme\":\"dark\",\"MouseAlias\":\"保留名称\"}");var legacy=DeviceSettings.LoadBindings(path);Check(Layout(legacy)=="ring"&&legacy.Theme=="dark"&&legacy.MouseAlias=="保留名称","legacy file migrates only the layout default");
-        foreach(string value in new[]{"ring","bar","grid","invalid","",null}){
-            field.SetValue(legacy,value);DeviceSettings.SaveBindings(path,legacy);var loaded=DeviceSettings.LoadBindings(path);string expected=value=="bar"||value=="grid"?value:"ring";
-            Check(Layout(loaded)==expected&&Layout(loaded.Clone())==expected,"layout round trip, clone and normalization: "+value);DeviceSettings.UseTransientConfiguration(loaded);Check(Layout(DeviceSettings.Current)==expected,"transient settings normalize layout too");
+        try {
+            Check(Layout(DeviceSettings.LoadBindings(path))=="ring","missing file defaults to ring");
+            File.WriteAllText(path,"{\"SchemaVersion\":1,\"Theme\":\"dark\",\"MouseAlias\":\"保留名称\"}");var legacy=DeviceSettings.LoadBindings(path);Check(Layout(legacy)=="ring"&&legacy.Theme=="dark"&&legacy.MouseAlias=="保留名称","legacy file migrates only the layout default");
+            foreach(string value in new[]{"ring","bar","grid","invalid","",null}){
+                field.SetValue(legacy,value);DeviceSettings.SaveBindings(path,legacy);var loaded=DeviceSettings.LoadBindings(path);string expected=value=="bar"||value=="grid"?value:"ring";
+                Check(Layout(loaded)==expected&&Layout(loaded.Clone())==expected,"layout round trip, clone and normalization: "+value);DeviceSettings.UseTransientConfiguration(loaded);Check(Layout(DeviceSettings.Current)==expected,"transient settings normalize layout too");
+            }
+            foreach(string value in new[]{"{}","[]","42","true","null"}){File.WriteAllText(path,"{\"SchemaVersion\":1,\"PanelLayout\":"+value+",\"MouseAlias\":\"保留名称\"}");var loaded=DeviceSettings.LoadBindings(path);Check(Layout(loaded)=="ring"&&loaded.MouseAlias=="保留名称","non-string layout falls back without discarding other fields: "+value);}
+        } finally {
+            try { if (Directory.Exists(directory)) Directory.Delete(directory, true); } catch (IOException) { }
         }
-        foreach(string value in new[]{"{}","[]","42","true","null"}){File.WriteAllText(path,"{\"SchemaVersion\":1,\"PanelLayout\":"+value+",\"MouseAlias\":\"保留名称\"}");var loaded=DeviceSettings.LoadBindings(path);Check(Layout(loaded)=="ring"&&loaded.MouseAlias=="保留名称","non-string layout falls back without discarding other fields: "+value);}
     }
     static void RingGeometry(){
         foreach(string font in new[]{"normal","large"})foreach(int count in new[]{4,5,8})foreach(bool headset in new[]{false,true})foreach(bool collapsed in new[]{false,true}){

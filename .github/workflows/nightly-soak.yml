@@ -1,0 +1,39 @@
+name: Nightly Soak & Golden Matrix
+on:
+  schedule:
+    - cron: '17 20 * * *'
+  workflow_dispatch:
+    inputs:
+      duration_seconds:
+        description: 'Reserved soak duration parameter (seconds) for diagnostics'
+        required: false
+        default: '300'
+permissions:
+  contents: read
+jobs:
+  nightly-soak:
+    runs-on: windows-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1, Node 24
+      - name: Build with SDK MSBuild/Roslyn and HandleLeakAnalyzer
+        shell: pwsh
+        run: ./scripts/Build.ps1 -SkipTests -BuildEngine sdk -RequireRoslyn -OutputDirectory "$env:RUNNER_TEMP/myfinder-soak-build"
+      - name: Run Golden UI Matrix (6 themes x P1-P7 x 6 DPI)
+        shell: pwsh
+        run: ./tests/Run-GoldenMatrix.ps1 -OutputDirectory "$env:RUNNER_TEMP/myfinder-golden-matrix"
+      - name: Run 500-cycle handle/zero-copy DIB and 50-cycle sleep/wake gates
+        shell: pwsh
+        run: ./tools/bench/run-gates.ps1 -OutputDirectory "$env:RUNNER_TEMP/myfinder-soak-gates"
+      - name: Run animated interaction performance benchmark
+        shell: pwsh
+        run: ./tests/Run-Performance.ps1 -OutputDirectory "$env:RUNNER_TEMP/myfinder-soak-perf" -Animate
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2, Node 24
+        if: always()
+        with:
+          name: nightly-soak-metrics
+          path: |
+            ${{ runner.temp }}/myfinder-soak-gates/*.json
+            ${{ runner.temp }}/myfinder-soak-perf/*.json
+            ${{ runner.temp }}/myfinder-soak-perf/*.csv
+          if-no-files-found: warn

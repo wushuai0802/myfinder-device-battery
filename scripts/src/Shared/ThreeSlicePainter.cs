@@ -309,14 +309,14 @@ namespace MyFinder.SharedUi {
             lock (gate) disposed = true;
         }
 
-        // ---- Loaders (all return a detached 32bpp ARGB copy; no file or stream stays locked) ----
+        // ---- Loaders (all return a detached 32bpp PArgb premultiplied copy; no file or stream stays locked) ----
 
-        // Decodes PNG/JPEG bytes and returns an owned 32bpp ARGB bitmap independent of the stream.
+        // Decodes PNG/JPEG bytes and returns an owned premultiplied 32bpp PArgb bitmap independent of the stream.
         internal static Bitmap DecodeDetached(byte[] data) {
             if (data == null || data.Length == 0) throw new ArgumentException("empty image data");
             using (var ms = new MemoryStream(data, false))
             using (var decoded = Image.FromStream(ms, false, true)) {
-                var copy = new Bitmap(decoded.Width, decoded.Height, PixelFormat.Format32bppArgb);
+                var copy = new Bitmap(decoded.Width, decoded.Height, PixelFormat.Format32bppPArgb);
                 try {
                     using (Graphics g = Graphics.FromImage(copy)) {
                         g.CompositingMode = CompositingMode.SourceCopy;
@@ -336,14 +336,14 @@ namespace MyFinder.SharedUi {
             return DecodeDetached(File.ReadAllBytes(path));
         }
 
-        // Composes an assets/ui-v2 JPEG (RGB) + PNG-8 alpha mask pair into one 32bpp ARGB bitmap.
+        // Composes an assets/ui-v2 JPEG (RGB) + PNG-8 alpha mask pair into one premultiplied 32bpp PArgb bitmap.
         internal static Bitmap LoadJpegWithAlpha(byte[] jpegData, byte[] alphaPngData) {
             Bitmap rgb = DecodeDetached(jpegData);
             try {
                 using (Bitmap mask = DecodeDetached(alphaPngData)) {
                     if (mask.Width != rgb.Width || mask.Height != rgb.Height) throw new InvalidDataException("alpha mask size does not match JPEG");
                     var rect = new Rectangle(0, 0, rgb.Width, rgb.Height);
-                    BitmapData dst = rgb.LockBits(rect, ImageLockMode.ReadWrite, PixelFormat.Format32bppArgb);
+                    BitmapData dst = rgb.LockBits(rect, ImageLockMode.ReadWrite, PixelFormat.Format32bppPArgb);
                     try {
                         BitmapData src = mask.LockBits(rect, ImageLockMode.ReadOnly, PixelFormat.Format32bppArgb);
                         try {
@@ -355,7 +355,22 @@ namespace MyFinder.SharedUi {
                                 IntPtr sp = new IntPtr(src.Scan0.ToInt64() + (long)y * src.Stride);
                                 Marshal.Copy(dp, dstRow, 0, rowBytes);
                                 Marshal.Copy(sp, srcRow, 0, rowBytes);
-                                for (int i = 3; i < rowBytes; i += 4) dstRow[i] = srcRow[i];
+                                for (int i = 0; i < rowBytes; i += 4) {
+                                    byte a = srcRow[i + 3];
+                                    if (a == 0) {
+                                        dstRow[i] = 0;
+                                        dstRow[i + 1] = 0;
+                                        dstRow[i + 2] = 0;
+                                        dstRow[i + 3] = 0;
+                                    } else if (a == 255) {
+                                        dstRow[i + 3] = 255;
+                                    } else {
+                                        dstRow[i] = (byte)((dstRow[i] * a + 127) / 255);
+                                        dstRow[i + 1] = (byte)((dstRow[i + 1] * a + 127) / 255);
+                                        dstRow[i + 2] = (byte)((dstRow[i + 2] * a + 127) / 255);
+                                        dstRow[i + 3] = a;
+                                    }
+                                }
                                 Marshal.Copy(dstRow, 0, dp, rowBytes);
                             }
                         } finally {
