@@ -4,18 +4,20 @@
 
 Windows 10/11 x64 上的多品牌无线鼠标、键盘、耳机与手柄电量显示工具；原生适配 MyFinder / MyDockFinder，亦可作为独立系统托盘应用与桌面电量插件使用。
 
-> **快速下载（正式版 `v2.4.5` · 开源免费无广告）**
-> - **版本更新说明**：[正式版 `v2.4.5`（Latest）](https://github.com/wushuai0802/myfinder-device-battery/releases/tag/v2.4.5) ｜ [全部版本日志 (`Releases`)](https://github.com/wushuai0802/myfinder-device-battery/releases)（GitHub 仅发布文字说明与源码，不附带 `.zip` / `.exe` 安装包）
-> - **国内高速网盘直下**（四大网盘目录均**同步提供单文件一键安装版 `MyFinderDeviceBattery-Setup-v2.4.5-x64.exe` 与免解压绿色文件夹版 `myfinder-device-battery-v2.4.5-windows-x64`**，任选其一即可）：
+> **快速下载（正式版 `v2.4.6` · 开源免费无广告）**
+> - **版本更新说明**：[正式版 `v2.4.6`（Latest）](https://github.com/wushuai0802/myfinder-device-battery/releases/tag/v2.4.6) ｜ [全部版本日志 (`Releases`)](https://github.com/wushuai0802/myfinder-device-battery/releases)（GitHub 仅发布文字说明与源码，不附带 `.zip` / `.exe` 安装包）
+> - **国内高速网盘直下**（四大网盘目录均**同步提供单文件一键安装版 `MyFinderDeviceBattery-Setup-v2.4.6-x64.exe` 与免解压绿色文件夹版 `myfinder-device-battery-v2.4.6-windows-x64`**，任选其一即可）：
 >   - **夸克网盘**：[点击下载](https://pan.quark.cn/s/830cd77d3acc)
 >   - **百度网盘**：[点击下载](https://pan.baidu.com/s/1q1AgkUwLMsf8ohr4Asol8Q?pwd=w787)（提取码：`w787`）
 >   - **UC 网盘**：[点击下载](https://drive.uc.cn/s/bb1c3997ffb14?public=1)
 >   - **迅雷网盘**：[点击下载](https://pan.xunlei.com/s/VP9CvwNUiYxJtPMf2IFQ0f5YA1?pwd=uigr)（提取码：`uigr`）
-> - **外设与硬件卡片透明图片素材库（可选 · V2.3 · 481 张免水印透明 PNG，四网盘同步）**：[夸克网盘](https://pan.quark.cn/s/018a9a78cdc8) ｜ [百度网盘](https://pan.baidu.com/s/1abpEt_Xmo9ompO5c0cfQpg?pwd=j358)（提取码：`j358`） ｜ [UC 网盘](https://drive.uc.cn/s/dfac4eaa66bb4?public=1) ｜ [迅雷网盘](https://pan.xunlei.com/s/VP9DghgphqGqpcv6IelIwHx9A1?pwd=8u8j)（提取码：`8u8j`）（含 28 张原创 3D 通用模板 + 热门鼠标/键盘/耳机/手柄/麦克风/音箱/显示器/显卡/桌搭配件透明图，支持一键自动匹配，不占主程序体积）
+> - **外设与硬件卡片透明图片素材库（可选 · V2.4 · 490 张免水印透明 PNG，四网盘同步）**：[夸克网盘](https://pan.quark.cn/s/018a9a78cdc8) ｜ [百度网盘](https://pan.baidu.com/s/1abpEt_Xmo9ompO5c0cfQpg?pwd=j358)（提取码：`j358`） ｜ [UC 网盘](https://drive.uc.cn/s/dfac4eaa66bb4?public=1) ｜ [迅雷网盘](https://pan.xunlei.com/s/VP9DghgphqGqpcv6IelIwHx9A1?pwd=8u8j)（提取码：`8u8j`）（含 28 张原创 3D 通用模板 + 热门鼠标/键盘/耳机/手柄/麦克风/音箱/显示器/显卡/桌搭配件透明图，支持一键自动匹配，不占主程序体积）
 
-当前源码版本 **2.4.5 正式版**，适用于 Windows 10/11 x64。原生界面使用系统 .NET Framework，发行包内置设备读取组件，无需用户安装 Python、厂商驱动或填写 VID/PID。
+当前源码版本 **2.4.6 正式版**，适用于 Windows 10/11 x64。原生界面使用系统 .NET Framework，发行包内置设备读取组件，无需用户安装 Python、厂商驱动或填写 VID/PID。
 
-`2.4.5` 正式版为 **体验修复与更新基础设施升级版本**，集中修复 `v2.4.4` 期间反馈的 8 项高频问题并纳入 `R-02` 并行槽位更新与灰度/撤回机制及 `R-03`/`R-04` 构建签名基建（内置 **134 个读取器、71 个声明式方案族、1,374 双语键**）：
+`2.4.6` 正式版为 **体验修复与 UI 渲染优化版本**，集中解决 Razer Viper V4 Pro 充电状态读取、无线耳机自动切源、蓝牙音箱图标与手动图标类型切换，并纳入已合入的诊断摘要投影与零拷贝浮层渲染优化（内置 **134 个读取器、71 个声明式方案族、1,498 双语键**）：
+
+- **`v2.4.6` 重点修复**：Razer Viper V4 Pro（`1532:00E5`/`00E6`）新增 `0x07/0x84` 充电状态查询（`#4786`，C 级待实机复验）；无线耳机自动切源加固（音频事件联动无线刷新、离线耳机 12s 快速探测、未绑定端点不吞边沿、设置页未绑定提醒及脱敏诊断，`#4701`）；蓝牙音箱独立图标识别与托盘侧边图标、控制中心「⋯ → 设备图标类型」手动覆盖（`#4763`）；同步上线 `xiaomi_mouse` 与 `BatteryHidProvider` 诊断摘要投影（`#4722`）、`LayeredSurface` 零拷贝渲染与 `ShellAssetCache` 预乘缓存优化。
 
 - **`v2.4.5` 重点修复**：任务栏浮层背景采样防遮挡与极性反转二次确认（`#4683`）；全透明模式 `alpha=1` 可命中底衬防点击穿透（`#4685`）；补全 18 个无线/混合耳机 Provider 修复自动切音源（`#4701`）；罗技 G933s 分型号放电曲线与充电跳升锚定平滑（`#4679`）；右键「刷新」移至倒数第二项（`#4708`）；Lunafury TYPE33EVO 解除 `unconfirmed` 恢复低电提醒（`#4647`）；Ninjutso Sora V3 乱码前缀清洗（`#4710`）；Sonix `0C45:FEF9` 空电量回退 `AA 10 38` 与诊断（`#4689`/`#4675`），并登记 `ZhuAudio ZG2 2.0`（`040B:F779`）D 级。
 
@@ -62,17 +64,17 @@ Windows 10/11 x64 上的多品牌无线鼠标、键盘、耳机与手柄电量�
 
 ### 1. 获取发行包
 
-- **GitHub 版本公告**：[正式版 `v2.4.5`（Latest）](https://github.com/wushuai0802/myfinder-device-battery/releases/tag/v2.4.5) ｜ [历史版本 (`Releases`)](https://github.com/wushuai0802/myfinder-device-battery/releases)（仅发布更新说明，不提供二进制包下载）
-- **国内网盘高速分发**（**同步提供单文件一键安装版 `MyFinderDeviceBattery-Setup-v2.4.5-x64.exe` 与免解压绿色文件夹版 `myfinder-device-battery-v2.4.5-windows-x64`**，内含最新版程序及《版本更新说明.txt》《使用教程.txt》）：
+- **GitHub 版本公告**：[正式版 `v2.4.6`（Latest）](https://github.com/wushuai0802/myfinder-device-battery/releases/tag/v2.4.6) ｜ [历史版本 (`Releases`)](https://github.com/wushuai0802/myfinder-device-battery/releases)（仅发布更新说明，不提供二进制包下载）
+- **国内网盘高速分发**（**同步提供单文件一键安装版 `MyFinderDeviceBattery-Setup-v2.4.6-x64.exe` 与免解压绿色文件夹版 `myfinder-device-battery-v2.4.6-windows-x64`**，内含最新版程序及《版本更新说明.txt》《使用教程.txt》）：
   - **夸克网盘**：[打开下载](https://pan.quark.cn/s/830cd77d3acc)
   - **百度网盘**：[打开下载](https://pan.baidu.com/s/1q1AgkUwLMsf8ohr4Asol8Q?pwd=w787)（提取码：`w787`）
   - **UC 网盘**：[打开下载](https://drive.uc.cn/s/bb1c3997ffb14?public=1)
   - **迅雷网盘**：[打开下载](https://pan.xunlei.com/s/VP9CvwNUiYxJtPMf2IFQ0f5YA1?pwd=uigr)（提取码：`uigr`）
-- **外设与硬件卡片透明图片素材库（可选 · V2.3 · 481 张透明 PNG，四网盘同步）**：[夸克网盘](https://pan.quark.cn/s/018a9a78cdc8) ｜ [百度网盘](https://pan.baidu.com/s/1abpEt_Xmo9ompO5c0cfQpg?pwd=j358)（提取码：`j358`） ｜ [UC 网盘](https://drive.uc.cn/s/dfac4eaa66bb4?public=1) ｜ [迅雷网盘](https://pan.xunlei.com/s/VP9DghgphqGqpcv6IelIwHx9A1?pwd=8u8j)（提取码：`8u8j`）（按品类分包并提供一键全量包及深/浅控制中心实装预览，下载解压后拖入设备卡片或点击一键自动匹配）
+- **外设与硬件卡片透明图片素材库（可选 · V2.4 · 490 张透明 PNG，四网盘同步）**：[夸克网盘](https://pan.quark.cn/s/018a9a78cdc8) ｜ [百度网盘](https://pan.baidu.com/s/1abpEt_Xmo9ompO5c0cfQpg?pwd=j358)（提取码：`j358`） ｜ [UC 网盘](https://drive.uc.cn/s/dfac4eaa66bb4?public=1) ｜ [迅雷网盘](https://pan.xunlei.com/s/VP9DghgphqGqpcv6IelIwHx9A1?pwd=8u8j)（提取码：`8u8j`）（按品类分包并提供一键全量包及深/浅控制中心实装预览，下载解压后拖入设备卡片或点击一键自动匹配）
 
 ### 2. 保存完整文件夹并选择运行方式
 
-从任意国内网盘下载单文件 **`MyFinderDeviceBattery-Setup-v2.4.5-x64.exe`** 直接双击安装，或下载整个 **`myfinder-device-battery-v2.4.5-windows-x64`（或当前最新版本号对应）完整文件夹**到本地（绿色版务必完整保留 `outputs/`、`engine/`、`lang/`、`plugins/` 等目录，切勿只单独下载或移动 `.exe` / `.bat`）：
+从任意国内网盘下载单文件 **`MyFinderDeviceBattery-Setup-v2.4.6-x64.exe`** 直接双击安装，或下载整个 **`myfinder-device-battery-v2.4.6-windows-x64`（或当前最新版本号对应）完整文件夹**到本地（绿色版务必完整保留 `outputs/`、`engine/`、`lang/`、`plugins/` 等目录，切勿只单独下载或移动 `.exe` / `.bat`）：
 
 | 使用方式 | 操作步骤 | 适用场景与更新体验 |
 | --- | --- | --- |

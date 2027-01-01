@@ -216,11 +216,12 @@ namespace AtkBatteryTray {
         public bool Update(TrayView view,string style,bool dark,int size){
             if(disposed||tray==null||view==null)return false;
             var battery=view.Battery??new BatteryView {Name="无线设备"};bool taskbarDark=BackdropColorSampler.ResolveTaskbarDarkForTray(Style.TaskbarDark);
-            string key=battery.Key+"|"+style+"|"+view.DeviceKind+"|"+dark+"|"+size+"|"+view.UpdateBadge+"|"+(view.UpdateBadge?view.UpdateColor.ToArgb():0)+"|"+taskbarDark;bool changed=key!=lastKey;
+            string displayKind=DeviceSettings.Current!=null?DeviceSettings.Current.ResolveDisplayKind(battery.Key,view.DeviceKind):view.DeviceKind;
+            string key=battery.Key+"|"+style+"|"+displayKind+"|"+dark+"|"+size+"|"+view.UpdateBadge+"|"+(view.UpdateBadge?view.UpdateColor.ToArgb():0)+"|"+taskbarDark;bool changed=key!=lastKey;
             if(changed){
                 bool updatedIcon=false;
                 Color? badge=view.UpdateBadge?(Color?)view.UpdateColor:null;
-                using(var bitmap=TrayGlyph.RenderStyle(style,battery.Percent,battery.Charging,dark,battery.Percent.HasValue&&!battery.Fresh,size,view.DeviceKind,battery.Approximate,badge,taskbarDark)){
+                using(var bitmap=TrayGlyph.RenderStyle(style,battery.Percent,battery.Charging,dark,battery.Percent.HasValue&&!battery.Fresh,size,displayKind,battery.Approximate,badge,taskbarDark)){
                     if(bitmap!=null){
                         IntPtr handle=bitmap.GetHicon();
                         if(handle!=IntPtr.Zero){

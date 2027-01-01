@@ -65,6 +65,18 @@ def report_value(reply):
     return data[10]
 
 
+def charging_value(reply):
+    """Parse Razer 0x07/0x84 charging status reply (#4786)."""
+    try:
+        data = bytes(reply)
+    except (TypeError, ValueError):
+        return None
+    fields = (data[0], data[1], data[2], data[6], data[7], data[8]) if len(data) == 91 else ()
+    if fields != (0, 2, 0x1F, 2, 7, 0x84) or data[10] not in (0, 1):
+        return None
+    return data[10] == 1
+
+
 def _write_ok(written, expected=91):
     return type(written) is int and written > 0 and written >= expected
 
@@ -81,6 +93,22 @@ def battery_level(device, builder):
         raw = report_value(device.get_feature_report(0, 91))
         if raw is not None and raw != 0:
             return (raw * 100 + 127) // 255
+    return None
+
+
+def charging_state(device, builder):
+    """Query Razer 0x07/0x84 charging status; errors degrade to None without losing battery."""
+    try:
+        request = bytes(builder(0x1F, 7, 0x84))
+        if len(request) != 90 or not _write_ok(device.send_feature_report(b"\x00" + request), 91):
+            return None
+        for attempt in range(3):
+            time.sleep(0.065 if attempt == 0 else 0.01)
+            value = charging_value(device.get_feature_report(0, 91))
+            if value is not None:
+                return value
+    except (OSError, ValueError, TypeError):
+        return None
     return None
 
 
@@ -516,15 +544,18 @@ def poll_devices(infos, builder, *, read_dpi=True, read_controls=False, portal_f
             continue
         device = None
         dpi = dpi_target = None
+        charging = None
         extra = {}
         try:
             device = hid_guard.open_device("razer", allowed_paths=(path,))
             device.open_path(path)
             level = battery_level(device, builder)
-            # Battery-only one-reply fixtures (test_razer_v4) carry no DPI frame.
+            # Battery-only one-reply fixtures (test_razer_v4) carry no DPI/charging frame.
             canned = getattr(getattr(device, '_inner', device), 'replies', None)
             battery_only = (isinstance(canned, (list, tuple)) and len(canned) == 1
                             and len(canned[0]) == 91 and bytes(canned[0])[7:9] == b'\x07\x80')
+            if level is not None and not battery_only:
+                charging = charging_state(device, builder)
             if read_dpi and level is not None and not battery_only:
                 try:
                     dpi, dpi_target = capture_dpi(device, info, pid, physical, path)
@@ -549,6 +580,7 @@ def poll_devices(infos, builder, *, read_dpi=True, read_controls=False, portal_f
             results.append(DeviceStatus(
                 key=f'razer:{pid:04x}:{physical}', name=NAME, level=level,
                 online=True, source='razer', kind='mouse', physical_id=physical,
-                charging_known=False, verification_level='C',
+                charging=bool(charging) if charging is not None else False,
+                charging_known=charging is not None, verification_level='C',
                 dpi=dpi, dpi_target=dpi_target, **extra))
     return results

@@ -20,7 +20,7 @@ namespace AtkBattery {
         const int UrlLimit=6000;
         readonly List<string> devices=new List<string>(),suppressed=new List<string>(),unadapted=new List<string>(),health=new List<string>(),unadaptedVidPids=new List<string>();
         readonly string header;
-        internal FeedbackReport(string version,string windows,IEnumerable<WirelessDevice> cards,IEnumerable<SuppressedDevice> hidden,IEnumerable<UnadaptedDevice> unknown,IEnumerable<ReaderHealth> readers,IEnumerable<string> privateValues,string devicePack=DevicePackManager.NotUsedDiagnostic,string engineDiagnostic=null,string taskbarDiagnostic=null){
+        internal FeedbackReport(string version,string windows,IEnumerable<WirelessDevice> cards,IEnumerable<SuppressedDevice> hidden,IEnumerable<UnadaptedDevice> unknown,IEnumerable<ReaderHealth> readers,IEnumerable<string> privateValues,string devicePack=DevicePackManager.NotUsedDiagnostic,string engineDiagnostic=null,string taskbarDiagnostic=null,string autoSwitchDiagnostic=null){
             var secrets=new List<string>();if(privateValues!=null)foreach(string value in privateValues)if(!String.IsNullOrEmpty(value))secrets.Add(value);
             secrets.Sort(delegate(string a,string b){return b.Length.CompareTo(a.Length);});
             Func<string,string> clean=delegate(string value){
@@ -36,6 +36,10 @@ namespace AtkBattery {
                 cleanedTaskbar=AdaptationEvidence.RedactSensitiveTokens(cleanedTaskbar);
                 cleanedTaskbar=AppendBoundedClean(cleanedTaskbar,160,true).Trim();
                 if(!String.IsNullOrEmpty(cleanedTaskbar))header+="\r\n任务栏浮层："+cleanedTaskbar;
+            }
+            if(!String.IsNullOrWhiteSpace(autoSwitchDiagnostic)){
+                string cleanedAuto=AppendBoundedClean(autoSwitchDiagnostic,160,true).Trim();
+                if(!String.IsNullOrEmpty(cleanedAuto))header+="\r\n音频自动切源："+cleanedAuto; // hygiene:allow-cjk
             }
             if(cards!=null)foreach(var d in cards){
                 // The worker permits 64 cards, plus the two native readers.

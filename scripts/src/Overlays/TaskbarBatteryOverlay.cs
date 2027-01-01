@@ -1541,7 +1541,7 @@ namespace AtkBatteryTray {
                 list.Add(new Item {
                     Id = card.Id,
                     Name = card.Name ?? Localization.T("taskbar.renderer.device", "设备"),
-                    Kind = card.Kind ?? "device",
+                    Kind = pref != null ? pref.ResolveDisplayKind(card.Id, card.Kind ?? "device") : (card.Kind ?? "device"),
                     Percent = bv != null ? bv.Percent : (int?)null,
                     Fresh = fresh,
                     Charging = fresh && bv.Charging,

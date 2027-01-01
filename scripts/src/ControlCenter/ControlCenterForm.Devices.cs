@@ -2030,6 +2030,40 @@ namespace AtkBatteryTray {
                 pickerMenu.Items.Add(resetIconItem);
             }
 
+            var kindOverrideMenu = new ToolStripMenuItem(Localization.T("menu.device_kind.title", "设备图标类型")) {
+                Name = "ContextDeviceKindOverrideMenu"
+            };
+            string currentKindOverride = DeviceSettings.Current.ResolveDisplayKind(item.Key, null);
+            string[] kindVals = { "", "mouse", "keyboard", "headset", "earbuds", "speaker", "gamepad" };
+            string[] kindLabels = {
+                Localization.T("menu.device_kind.auto", "自动识别"),
+                Localization.T("menu.device_kind.mouse", "鼠标"),
+                Localization.T("menu.device_kind.keyboard", "键盘"),
+                Localization.T("menu.device_kind.headset", "头戴耳机"),
+                Localization.T("menu.device_kind.earbuds", "蓝牙耳塞"),
+                Localization.T("menu.device_kind.speaker", "音箱"),
+                Localization.T("menu.device_kind.gamepad", "手柄"),
+            };
+            for (int ki = 0; ki < kindVals.Length; ki++) {
+                string kv = kindVals[ki];
+                string kl = kindLabels[ki];
+                bool isChecked = String.IsNullOrEmpty(kv) ? String.IsNullOrEmpty(currentKindOverride) : String.Equals(currentKindOverride, kv, StringComparison.OrdinalIgnoreCase);
+                var kindItem = new ToolStripMenuItem(kl) { Checked = isChecked };
+                kindItem.Click += delegate {
+                    if (UpdatePreference(delegate(AudioBindings p) {
+                        p.SetDeviceKindOverride(item.Key, kv);
+                        string partner = DeviceMergeHelper.PartnerId(p, item.Key);
+                        if (!String.IsNullOrEmpty(partner) && String.IsNullOrEmpty(kv)) p.SetDeviceKindOverride(partner, null);
+                    })) {
+                        ShowNotice(String.IsNullOrEmpty(kv)
+                            ? Localization.Format("menu.device_kind.reset_done", "已恢复「{0}」为自动识别图标类型", item.Name)
+                            : Localization.Format("menu.device_kind.applied", "已将「{0}」的图标类型设为「{1}」", item.Name, kl));
+                    }
+                };
+                kindOverrideMenu.DropDownItems.Add(kindItem);
+            }
+            pickerMenu.Items.Add(kindOverrideMenu);
+
             string existingCardImage = CustomDeviceCardImageStore.ResolveCardImagePath(DeviceSettings.Current, item.Key);
             var pickCardImgItem = new ToolStripMenuItem(Localization.T("menu.custom_card_image.pick", "自定义设备图片…")) {
                 Name = "ContextCustomCardImageItem"

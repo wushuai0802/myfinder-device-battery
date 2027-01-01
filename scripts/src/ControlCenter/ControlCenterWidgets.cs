@@ -115,6 +115,7 @@ namespace AtkBatteryTray {
         internal static void DrawDeviceIcon(Graphics g, string key, string kind, RectangleF rect, Color color, bool dimmed, bool taskbar = false) {
             // Preserve photo preferences, paired-device overrides and the existing custom icon path.
             var pref = DeviceSettings.Current;
+            if (pref != null && !String.IsNullOrEmpty(key)) kind = pref.ResolveDisplayKind(key, kind);
             string id = VectorIconRegistry.ForDeviceKind(kind) ?? kind.Replace('_', '-');
             if (VectorIconRegistry.Contains(id) && !CustomDeviceCardImageStore.HasCustomCardImage(key)
                 && String.IsNullOrEmpty(pref.CustomIconForDevice(key))

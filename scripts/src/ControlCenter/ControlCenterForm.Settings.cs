@@ -541,7 +541,11 @@ namespace AtkBatteryTray {
                 });
             });
             autoSwSeg.Name = "AudioAutoSwitchHeadsetSegments";
-            var autoSwRow = CreateSettingRow("连接耳机自动切换音源", "默认关闭；开启后检测到无线/蓝牙耳机上线时自动切换默认输出，也可在断开后自动切回扬声器", autoSwSeg, true);
+            bool autoSwNeedBind = AudioBindings.NormalizeAutoSwitchHeadsetAudio(pref.AutoSwitchHeadsetAudio) != "off"
+                && owner.Audio != null && (!owner.Audio.HeadsetAvailable || String.IsNullOrEmpty(owner.Audio.HeadsetId));
+            string autoSwDesc = Localization.T("audio.autoswitch.desc", "默认关闭；开启后检测到无线/蓝牙耳机上线时自动切换默认输出，也可在断开后自动切回扬声器")
+                + (autoSwNeedBind ? Localization.T("audio.autoswitch.need_bind", "（当前未识别到唯一耳机输出，请在上方「耳机输出」手动绑定您的耳机，否则上线后无法自动切换）") : "");
+            var autoSwRow = CreateSettingRow(Localization.T("audio.autoswitch.title", "连接耳机自动切换音源"), autoSwDesc, autoSwSeg, true);
             autoSwRow.Name = "AudioAutoSwitchHeadsetRow";
             audioRows.Add(autoSwRow);
 

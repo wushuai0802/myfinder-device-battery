@@ -24,11 +24,11 @@ def info(pid=0x00E6, physical=None, **extra):
     return data
 
 
-def reply(raw, tid=0x1F, status=2):
+def reply(raw, tid=0x1F, status=2, cmd=0x80):
     data = bytearray(91)
     data[1] = status
     data[2] = tid
-    data[6:9] = bytes.fromhex("02 07 80")
+    data[6:9] = bytes((2, 7, cmd))
     data[10] = raw
     return data
 
@@ -41,6 +41,7 @@ class Device:
         self.open_error = open_error
         self.path = None
         self.sent_data = None
+        self.sent_packets = []
         self.gets = 0
         self.closed = False
 
@@ -51,6 +52,7 @@ class Device:
 
     def send_feature_report(self, data):
         self.sent_data = data
+        self.sent_packets.append(bytes(data))
         return self.sent
 
     def get_feature_report(self, report_id, length):
@@ -64,6 +66,24 @@ class Device:
 
 
 class RazerV4Tests(unittest.TestCase):
+    def test_charging_status_0784(self):
+        cases = (
+            ("charging", reply(1, cmd=0x84), True, True),
+            ("discharging", reply(0, cmd=0x84), False, True),
+            ("invalid_value", reply(2, cmd=0x84), False, False),
+            ("error_status", reply(1, status=3, cmd=0x84), False, False),
+        )
+        for label, chg_reply, exp_chg, exp_known in cases:
+            with self.subTest(label=label):
+                fake = Device([reply(0xA1), chg_reply])
+                with patch.object(v4.hid, 'device', return_value=fake), patch.object(v4.time, 'sleep'):
+                    card, = v4.poll_devices([info(pid=0x00E5)], razer.build_request, read_dpi=False)
+                self.assertEqual(card.level, 63)
+                self.assertEqual((card.charging, card.charging_known), (exp_chg, exp_known))
+                self.assertEqual(fake.sent_packets[0], bytes(1) + razer.build_request(0x1F, 7, 0x80))
+                self.assertEqual(fake.sent_packets[1], bytes(1) + razer.build_request(0x1F, 7, 0x84))
+                self.assertTrue(fake.closed)
+
     def test_success_for_both_pids(self):
         for pid in v4.PIDS:
             with self.subTest(pid=pid):

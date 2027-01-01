@@ -888,10 +888,12 @@ static class BackdropAndMicroAnimTests {
             "HeadsetAutoSwitch connect mode switches on connect");
         Check(policy.Evaluate("connect", false, true, true, true, false, "headset", false, t0.AddSeconds(50), out missing) == null,
             "HeadsetAutoSwitch connect mode ignores disconnect");
-        // Missing headset audio endpoint signals deferred refresh retry
+        // Missing headset audio endpoint signals deferred refresh retry without swallowing the rising edge (#4701)
         policy.Reset(false);
         Check(policy.Evaluate("connect", true, true, false, true, false, "speaker", false, t0.AddSeconds(60), out missing) == null && missing,
             "HeadsetAutoSwitch sets endpointMissingForConnect when HID arrives before CoreAudio");
+        Check(policy.Evaluate("connect", true, true, true, true, false, "speaker", false, t0.AddSeconds(61), out missing) == "headset" && !missing,
+            "#4701 unconsumed connect edge fires immediately once headset endpoint is bound or ready");
         // Same endpoint or userBusy suppressed
         policy.Reset(false);
         Check(policy.Evaluate("connect", true, true, true, true, true, "speaker", false, t0.AddSeconds(70), out missing) == null,

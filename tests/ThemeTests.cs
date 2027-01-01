@@ -512,6 +512,23 @@ static class ThemeTests {
                 Check(SamePixels(hundred,over),"TrayGlyph."+style+"("+size+"px) clamps >100 percent to 100");
             }
         }
+        // #4763: speaker side glyph renders non-empty pixels and DeviceKindOverrides resolves & clones cleanly.
+        using(var spk=TrayGlyph.RenderStyle("side",82,false,true,false,24,"speaker")){
+            int opaque=0;for(int y=0;y<spk.Height;y++)for(int x=0;x<spk.Width;x++)if(spk.GetPixel(x,y).A>20)opaque++;
+            Check(opaque>20,"TrayGlyph side speaker renders visible icon pixels");
+        }
+        Check(AudioBindings.NormalizeDeviceKindOverride(" Speaker ")=="speaker"&&AudioBindings.NormalizeDeviceKindOverride("invalid_kind")==null,"NormalizeDeviceKindOverride whitelists known device kinds");
+        var kindPref=new AudioBindings();
+        kindPref.SetDeviceKindOverride("dev-a","speaker");
+        kindPref.SetDeviceKindOverride("dev-b","gamepad");
+        kindPref.SetDeviceKindOverride("dev-b","auto");
+        Check(kindPref.ResolveDisplayKind("dev-a","headset")=="speaker","ResolveDisplayKind applies explicit speaker override");
+        Check(kindPref.ResolveDisplayKind("dev-b","mouse")=="mouse","SetDeviceKindOverride auto clears override");
+        kindPref.ManualMergedPairs.Add(new DeviceMergePair {PrimaryId="dev-a",SecondaryId="dev-a-bt"});
+        Check(kindPref.ResolveDisplayKind("dev-a-bt","headset")=="speaker","ResolveDisplayKind follows merged pair partner override");
+        var kindClone=kindPref.Clone();
+        kindClone.SetDeviceKindOverride("dev-a","earbuds");
+        Check(kindPref.ResolveDisplayKind("dev-a","headset")=="speaker"&&kindClone.ResolveDisplayKind("dev-a","headset")=="earbuds","AudioBindings.Clone isolates DeviceKindOverrides dictionary");
     }
     static string BuildTestSupporterToken(System.Security.Cryptography.RSACryptoServiceProvider rsa,string nickname,string badge,string tier){
         string json="{\"v\":1,\"app\":\"myfinder-device-battery\",\"nick\":\""+nickname+"\",\"badge\":\""+badge+"\",\"tier\":\""+tier+"\",\"issued\":\"2026-12-10\",\"key_id\":\"primary\"}";

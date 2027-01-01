@@ -125,9 +125,12 @@ namespace AtkBatteryTray {
                 });
             });
             autoSwSeg.Name = "ScenesAutoSwitchHeadsetSegments";
+            bool scenesAutoSwNeedBind = AudioBindings.NormalizeAutoSwitchHeadsetAudio(pref.AutoSwitchHeadsetAudio) != "off"
+                && owner.Audio != null && (!owner.Audio.HeadsetAvailable || String.IsNullOrEmpty(owner.Audio.HeadsetId));
             headsetAutoCard.Controls.Add(CreateSettingRow(
                 Localization.T("scenes.headset.title", "连接耳机自动切换音频输出"),
-                Localization.T("scenes.headset.desc", "检测到无线或蓝牙耳机上线时自动切至耳机输出，可选断开后自动切回扬声器（与「设置 → 音频」实时同步）"),
+                Localization.T("scenes.headset.desc", "检测到无线或蓝牙耳机上线时自动切至耳机输出，可选断开后自动切回扬声器（与「设置 → 音频」实时同步）")
+                    + (scenesAutoSwNeedBind ? Localization.T("audio.autoswitch.need_bind", "（当前未识别到唯一耳机输出，请在上方「耳机输出」手动绑定您的耳机，否则上线后无法自动切换）") : ""),
                 autoSwSeg, false));
 
             // Related audio & quiet-mode shortcuts

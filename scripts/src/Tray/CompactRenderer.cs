@@ -598,6 +598,7 @@ namespace AtkBatteryTray {
             }finally{g.PixelOffsetMode=previousOffset;}
         }
         public static void DrawDeviceIcon(Graphics g,string deviceKey,string fallbackSymbol,RectangleF rect,Color color,bool dimmed=false,bool isTaskbarSurface=false,bool circularSlot=false) {
+            if(!String.IsNullOrEmpty(deviceKey)&&DeviceSettings.Current!=null)fallbackSymbol=DeviceSettings.Current.ResolveDisplayKind(deviceKey,fallbackSymbol);
             if(InteractionLayout.Measuring){DrawSymbol(g,fallbackSymbol,rect,color);return;}
             if(!String.IsNullOrEmpty(deviceKey)){
                 var pref=DeviceSettings.Current;

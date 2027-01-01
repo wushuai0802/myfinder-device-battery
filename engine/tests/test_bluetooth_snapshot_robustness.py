@@ -73,6 +73,33 @@ class MalformedSnapshotTests(unittest.TestCase):
         status, = self.provider.parse(json.dumps(snapshot))
         self.assertEqual((status.name, status.level), ("BLE Mouse", 77))
 
+    def test_speaker_class_and_name_inference(self):
+        # Bluetooth SIG Major=4 (Audio/Video), Minor=5/7/10 => speaker; 1/2/6 => headset
+        for minor in (5, 7, 10):
+            cod = (4 << 8) | (minor << 2)
+            self.assertEqual(bt.kind_from_class(cod, False), "speaker")
+        for minor in (1, 2, 6):
+            cod = (4 << 8) | (minor << 2)
+            self.assertEqual(bt.kind_from_class(cod, False), "headset")
+        # Name fallback when CoD is missing but audio service UUID is present
+        svc = "BTHENUM\\{0000110B-0000-1000-8000-00805F9B34FB}_LOCALMFG&0002\\" + MAC
+        for dev_name, expected in (
+            ("Living Room Speaker", "speaker"),
+            ("桌面蓝牙音箱", "speaker"),
+            ("Mini Soundbar", "speaker"),
+            ("Speaker Headset Combo", "headset"),
+            ("E-3562", "headset"),
+        ):
+            with self.subTest(dev_name=dev_name):
+                snap = {
+                    "devs": [{"id": svc, "name": dev_name, "status": "OK"},
+                             {"id": "BTHENUM\\DEV_" + MAC + "\\8&1", "name": dev_name, "status": "OK"}],
+                    "props": [{"id": "BTHENUM\\DEV_" + MAC + "\\8&1", "key": bt.K_BAT, "data": 80}],
+                    "aep": [{"addr": MAC, "conn": True, "le": False, "cls": 0}],
+                }
+                status, = bt.group_devices(snap, [], {})
+                self.assertEqual(status.kind, expected)
+
 
 class SlowNativeBridgeCadenceTests(unittest.TestCase):
     def test_slow_responses_keep_the_two_second_heartbeat_gap(self):

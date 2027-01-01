@@ -226,6 +226,9 @@ static class CardsFeedbackTests {
             Check(!a5v2Report.Contains("stable_reply_C_pending_hardware")&&!a5v2Report.Contains("arbitrary_secret_reason")&&!a5v2Report.Contains("other | ok"),"FeedbackReport ignores non-whitelisted ok/no_devices reasons");
             var enginePathReport=new FeedbackReport("1.4.4","10",new WirelessDevice[0],new SuppressedDevice[0],new UnadaptedDevice[0],new ReaderHealth[0],new string[0],DevicePackManager.NotUsedDiagnostic,@"C:\Users\alice\engine\python.exe missing").FullText;
             Check(enginePathReport.Contains("通用读取状态：")&&enginePathReport.Contains("[path]")&&!enginePathReport.Contains(@"C:\Users\alice"),"FeedbackReport includes sanitized engineDiagnostic and strips local paths");
+            var autoDiagReport=new FeedbackReport("2.4.6","11",new WirelessDevice[0],new SuppressedDevice[0],new UnadaptedDevice[0],new ReaderHealth[0],new string[]{"SECRET-EP-NAME","{0.0.0.00000000}.{deadbeef-1234}"},DevicePackManager.NotUsedDiagnostic,null,null,"已开启（上线切换并断开切回） | 耳机端点：未绑定或多端点冲突 | 扬声器端点：已就绪").FullText;
+            Check(autoDiagReport.Contains("音频自动切源：已开启（上线切换并断开切回） | 耳机端点：未绑定或多端点冲突 | 扬声器端点：已就绪"),"FeedbackReport includes sanitized autoSwitchDiagnostic");
+            Check(!autoDiagReport.Contains("SECRET-EP-NAME")&&!autoDiagReport.Contains("deadbeef-1234"),"FeedbackReport autoSwitchDiagnostic never leaks endpoint names or IDs");
             string prevErr=owner.GenericError;bool prevReady=owner.GenericReady;var prevCards=owner.WirelessDevices;
             try{
                 owner.WirelessDevices=new WirelessDevice[0];owner.GenericReady=false;owner.GenericError="后台读取组件异常";

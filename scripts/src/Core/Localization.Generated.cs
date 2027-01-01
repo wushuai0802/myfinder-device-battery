@@ -1494,6 +1494,19 @@ namespace AtkBatteryTray {
                 { "cc.search.feedback.title", "申请新设备适配 / 反馈问题" },
                 { "cc.search.feedback.subtitle", "诊断与反馈 · 一键附带脱敏外设资料提交反馈" },
                 { "cc.search.feedback.keywords", "反馈 问题 申请适配 不支持 新设备 bug feedback fk" },
+                { "audio.autoswitch.title", "连接耳机自动切换音源" },
+                { "audio.autoswitch.desc", "默认关闭；开启后检测到无线/蓝牙耳机上线时自动切换默认输出，也可在断开后自动切回扬声器" },
+                { "audio.autoswitch.need_bind", "（当前未识别到唯一耳机输出，请在上方「耳机输出」手动绑定您的耳机，否则上线后无法自动切换）" },
+                { "menu.device_kind.title", "设备图标类型" },
+                { "menu.device_kind.auto", "自动识别" },
+                { "menu.device_kind.mouse", "鼠标" },
+                { "menu.device_kind.keyboard", "键盘" },
+                { "menu.device_kind.headset", "头戴耳机" },
+                { "menu.device_kind.earbuds", "蓝牙耳塞" },
+                { "menu.device_kind.speaker", "音箱" },
+                { "menu.device_kind.gamepad", "手柄" },
+                { "menu.device_kind.applied", "已将「{0}」的图标类型设为「{1}」" },
+                { "menu.device_kind.reset_done", "已恢复「{0}」为自动识别图标类型" },
             };
         }
 
@@ -2984,6 +2997,19 @@ namespace AtkBatteryTray {
                 { "cc.search.feedback.title", "Request Device Support / Send Feedback" },
                 { "cc.search.feedback.subtitle", "Diagnostics · Submit feedback with redacted peripheral diagnostics in one click" },
                 { "cc.search.feedback.keywords", "feedback issue request device support unsupported bug report" },
+                { "audio.autoswitch.title", "Auto-switch audio on headset connect" },
+                { "audio.autoswitch.desc", "Off by default. Automatically switches default output when a wireless/Bluetooth headset connects, and optionally restores speakers on disconnect" },
+                { "audio.autoswitch.need_bind", "(No unique headset output detected. Bind your headset under Headset Output above so auto-switch can trigger.)" },
+                { "menu.device_kind.title", "Device Icon Type" },
+                { "menu.device_kind.auto", "Auto Detect" },
+                { "menu.device_kind.mouse", "Mouse" },
+                { "menu.device_kind.keyboard", "Keyboard" },
+                { "menu.device_kind.headset", "Headset" },
+                { "menu.device_kind.earbuds", "Earbuds" },
+                { "menu.device_kind.speaker", "Speaker" },
+                { "menu.device_kind.gamepad", "Gamepad" },
+                { "menu.device_kind.applied", "Set icon type for \"{0}\" to \"{1}\"" },
+                { "menu.device_kind.reset_done", "Reset icon type for \"{0}\" to auto detect" },
             };
         }
     }

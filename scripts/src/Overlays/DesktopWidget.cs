@@ -1175,7 +1175,8 @@ namespace AtkBatteryTray {
                     DrawRingMicroOverlay(g, ring, evKind, evProg, level, palette.Accent, lightText, animNowMs);
                 }
                 float symSize = Math.Min(VisualDesign.LargeFont ? 11f : 10f, Math.Max(4f, ringSize * 0.5f));
-                DrawContrastSymbol(g, ControlCenterTokens.SymbolForKind(e.Kind), new RectangleF(ring.X + (ring.Width - symSize) / 2f, ring.Y + (ring.Height - symSize) / 2f, symSize, symSize), charging || sem.Low ? level : inkFg, useHalo, halo, e.Id, !e.Fresh);
+                string displayKind = DeviceSettings.Current != null ? DeviceSettings.Current.ResolveDisplayKind(e.Id, e.Kind) : e.Kind;
+                DrawContrastSymbol(g, ControlCenterTokens.SymbolForKind(displayKind), new RectangleF(ring.X + (ring.Width - symSize) / 2f, ring.Y + (ring.Height - symSize) / 2f, symSize, symSize), charging || sem.Low ? level : inkFg, useHalo, halo, e.Id, !e.Fresh);
 
                 string txt = e.Percent.HasValue ? (e.Percent.Value + "%") : "--";
                 float labelX = ring.Right + 3f;
@@ -1309,7 +1310,8 @@ namespace AtkBatteryTray {
                 float textX = charging ? (boltRect.Right + 1.5f) : (iconRect.Right + 3f);
                 var textRect = new RectangleF(textX, slot.Y - 0.5f, Math.Max(14f, slot.Right - barPadX - textX), topRowH + 1f);
 
-                DrawContrastSymbol(g, ControlCenterTokens.SymbolForKind(e.Kind), iconRect, iconCol, useHalo, halo, e.Id, !e.Fresh);
+                string barDisplayKind = DeviceSettings.Current != null ? DeviceSettings.Current.ResolveDisplayKind(e.Id, e.Kind) : e.Kind;
+                DrawContrastSymbol(g, ControlCenterTokens.SymbolForKind(barDisplayKind), iconRect, iconCol, useHalo, halo, e.Id, !e.Fresh);
                 if (charging) DrawContrastSymbol(g, "bolt", boltRect, level, useHalo, halo);
                 DrawContrastLabel(g, txt, textRect, fontPx, true, textCol, StringAlignment.Far, useHalo, halo, StringTrimming.None);
 

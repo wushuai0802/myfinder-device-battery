@@ -113,6 +113,12 @@ namespace AtkBatteryTray {
                     g.DrawArc(pen,cx-hw*0.44f,cy-hh*0.48f,hw*0.88f,hh*0.72f,180,180);
                     using(var left=VisualDesign.RoundRect(cx-hw*0.50f,cy-hh*0.08f,3.0f,6.4f,1.3f))g.FillPath(fill,left);
                     using(var right=VisualDesign.RoundRect(cx+hw*0.50f-3.0f,cy-hh*0.08f,3.0f,6.4f,1.3f))g.FillPath(fill,right);
+                }else if(kind=="speaker"){
+                    float sw=Math.Min(w-1.4f,9.4f),sh=Math.Min(h-2.8f,16.4f);
+                    using(var body=VisualDesign.RoundRect(cx-sw/2f,cy-sh/2f,sw,sh,2.0f))g.DrawPath(pen,body);
+                    g.FillEllipse(fill,cx-1.3f,cy-sh*0.28f-1.3f,2.6f,2.6f);
+                    float woofer=Math.Min(sw-3.4f,5.2f);
+                    g.DrawEllipse(pen,cx-woofer/2f,cy+sh*0.16f-woofer/2f,woofer,woofer);
                 }else if(kind=="keyboard"){
                     float kw=Math.Min(w-0.8f,10.4f),kh=Math.Min(h-5.0f,13.2f);
                     using(var body=VisualDesign.RoundRect(cx-kw/2f,cy-kh/2f,kw,kh,2.2f))g.DrawPath(pen,body);

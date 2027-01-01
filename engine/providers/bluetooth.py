@@ -496,8 +496,19 @@ def norm_addr(addr: str) -> Optional[str]:
 AUDIO_SERVICES = ("0000110b-", "0000111e-", "00001108-", "00001131-")   # A2DP sink, HFP, HSP, HSP HS
 
 
+_SPEAKER_NAME_WORDS = ("speaker", "soundbar", "音箱", "音响", "回音壁")
+_HEADSET_NAME_WORDS = ("headset", "headphone", "earbud", "airpods", "耳机")
+
+
+def _infer_audio_kind(name: str) -> str:
+    low = (name or "").casefold()
+    if any(w in low for w in _SPEAKER_NAME_WORDS) and not any(w in low for w in _HEADSET_NAME_WORDS):
+        return "speaker"
+    return "headset"
+
+
 def kind_from_class(raw, le: bool) -> str:
-    """headset / mouse / keyboard / gamepad from the Bluetooth Class of Device
+    """headset / speaker / mouse / keyboard / gamepad from the Bluetooth Class of Device
     (classic) or the GAP Appearance value (LE); "" if unknown or other."""
     try:
         raw = int(raw)
@@ -512,6 +523,8 @@ def kind_from_class(raw, le: bool) -> str:
         return ""
     major, minor = (raw >> 8) & 0x1F, (raw >> 2) & 0x3F
     if major == 4:                                    # audio / video
+        if minor in (5, 7, 10):                       # loudspeaker, portable audio, HiFi audio
+            return "speaker"
         return "headset" if minor in (1, 2, 6) else ""   # wearable headset, hands-free, headphones
     if major == 5:                                    # peripheral
         if (minor & 0x0F) in (1, 2):                  # joystick, gamepad
@@ -669,7 +682,7 @@ def group_devices(data: dict, diag: List[str],
             shown, src = False, "no data"
         else:
             shown, src = g["status_ok"], "status"
-        kind = g["kind"] or ("headset" if g["audio"] else "")
+        kind = g["kind"] or (_infer_audio_kind(name) if g["audio"] else "")
         sleeping = (not shown and sleeping_macs is not None and mac in sleeping_macs
                     and kind in SLEEPING_KINDS
                     and (g["aep_conn"] is False or g["aep_conn"] is None and g["pnp_conn"] is False))

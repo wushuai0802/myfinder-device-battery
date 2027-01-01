@@ -2139,7 +2139,8 @@ namespace AtkBatteryTray {
         readonly string instanceId=Guid.NewGuid().ToString("N");
         readonly int processId=Process.GetCurrentProcess().Id;
         readonly DateTime processStartedAtUtc=Process.GetCurrentProcess().StartTime.ToUniversalTime();
-        DateTime lastSyncUtc=DateTime.MinValue;
+        DateTime lastSyncUtc=DateTime.MinValue,lastAudioEventWirelessKickUtc=DateTime.MinValue,lastAutoAudioRefreshKickUtc=DateTime.MinValue,lastSlowBackgroundTickUtc=DateTime.MinValue;
+        string lastAutoSwitchModeKey;
         int completedReads,completedWirelessReads,completedSwitches;
         int iconUpdates;
         public BatteryReading Current,LastGood;
@@ -2252,7 +2253,7 @@ namespace AtkBatteryTray {
             deviceEvents=new DeviceEventsWindow(
                 delegate {if(!disposed&&!systemShuttingDown&&!displayOff){ActivityTopologyChanged();deviceDebounce.Stop();deviceDebounce.Start();}},
                 HandleSystemAppearanceChanged,
-                delegate(bool locked){sessionLocked=locked;refresh.Interval=locked?Math.Max(300000,DeviceSettings.Current.BackgroundSeconds*1000):DeviceSettings.Current.BackgroundSeconds*1000;if(locked){activityTimer.Stop();if(details!=null&&!details.IsDisposed)details.CloseAnimated();}else if(!systemShuttingDown&&!displayOff){deviceDebounce.Stop();deviceDebounce.Start();}},
+                delegate(bool locked){sessionLocked=locked;refresh.Interval=locked?Math.Max(300000,DeviceSettings.Current.BackgroundSeconds*1000):DesiredRefreshIntervalMs();if(locked){activityTimer.Stop();if(details!=null&&!details.IsDisposed)details.CloseAnimated();}else if(!systemShuttingDown&&!displayOff){deviceDebounce.Stop();deviceDebounce.Start();}},
                 delegate{if(!disposed){trayIcons.RecreateAll();if(taskbarOverlay!=null)taskbarOverlay.NotifyTaskbarRecreated();}},
                 HandleSessionEnding,HandleEndSession,HandleAudioHotkey,
                 delegate {if(!disposed&&!systemShuttingDown&&!displayOff){HotplugTopologyChanged();hotplugDebounce.Stop();hotplugDebounce.Start();}},
@@ -2270,7 +2271,7 @@ namespace AtkBatteryTray {
             };
             try{Microsoft.Win32.SystemEvents.PowerModeChanged+=powerModeHandler;}catch(Exception ex){powerModeHandler=null;SafeDiagnostic.Transition("power_resume","subscribe:"+ex.GetType().Name);}
             try{mouseActivity=new MouseActivityListener(HandleMouseActivity,delegate(Action action){if(disposed)return;try{dispatch.BeginInvoke((MethodInvoker)delegate{if(!disposed)action();});}catch(ObjectDisposedException ex){SafeDiagnostic.Transition("mouse_activity","dispatch:"+ex.GetType().Name);}catch(InvalidOperationException ex){SafeDiagnostic.Transition("mouse_activity","dispatch:"+ex.GetType().Name);}});activityListenerState="ready";}catch(Exception){activityListenerState="unavailable";SafeDiagnostic.Transition("mouse_activity","unavailable");}
-            audioDebounce.Interval=200;audioDebounce.Tick+=delegate{if(disposed)return;audioDebounce.Stop();RequestAudioRead(true);};
+            audioDebounce.Interval=200;audioDebounce.Tick+=delegate{if(disposed)return;audioDebounce.Stop();RequestAudioRead(true);if(!displayOff&&!sessionLocked&&DeviceSettings.Current!=null&&AudioBindings.NormalizeAutoSwitchHeadsetAudio(DeviceSettings.Current.AutoSwitchHeadsetAudio)!="off"&&!WithinCooldown(DateTime.UtcNow,lastAudioEventWirelessKickUtc,5.0)){lastAudioEventWirelessKickUtc=DateTime.UtcNow;RequestWirelessRead(true);}};
             ThreadPool.QueueUserWorkItem(delegate{try{var listener=AudioControl.Listen(delegate{if(disposed)return;try{dispatch.BeginInvoke((MethodInvoker)delegate{if(!disposed){audioDebounce.Stop();audioDebounce.Start();}});}catch(ObjectDisposedException ex){SafeDiagnostic.Transition("audio_events","dispatch:"+ex.GetType().Name);}catch(InvalidOperationException ex){SafeDiagnostic.Transition("audio_events","dispatch:"+ex.GetType().Name);}});bool disposeNow=false;lock(audioEventsGate){if(disposed)disposeNow=true;else audioEvents=listener;}if(disposeNow)listener.Dispose();}catch(Exception){SafeDiagnostic.Transition("audio_notifications","unavailable");}});
             try {string path=Path.Combine(DeviceSettings.DataDirectory,"low-battery-state.txt");if(!ReadingCache.HasReparsePointInPath(path)&&File.Exists(path)&&new FileInfo(path).Length<65536){string text=File.ReadAllText(path);lowBattery.Restore("mouse",text.Contains("mouse=1"));lowBattery.Restore("headset",text.Contains("headset=1"));foreach(System.Text.RegularExpressions.Match match in System.Text.RegularExpressions.Regex.Matches(text,@"(?m)^(device-[a-f0-9]{24})=1\r?$"))lowBattery.Restore(match.Groups[1].Value,true);}}catch(IOException ex){SafeDiagnostic.Transition("low_battery_state","restore:"+ex.GetType().Name);}catch(UnauthorizedAccessException ex){SafeDiagnostic.Transition("low_battery_state","restore:"+ex.GetType().Name);}
         }
@@ -2425,10 +2426,17 @@ namespace AtkBatteryTray {
             if(taskbarOverlay!=null)taskbarOverlay.ApplySettings();
             ApplyAudioHotkeys();
             ApplySceneAutomationSettings();
-            refresh.Interval=DeviceSettings.Current.BackgroundSeconds*1000;refresh.Tick+=delegate {
+            refresh.Interval=DesiredRefreshIntervalMs();refresh.Tick+=delegate {
                 if(disposed||displayOff)return;
                 if(FullscreenPaused()){RequestAudioRead(false);return;}
-                if(!ResumeFullscreenPolling()&&!panelOpen){RequestRead(true,false);RequestHeadsetRead(false);RequestAudioRead(false);RequestWirelessRead(false);}
+                if(ResumeFullscreenPolling()||panelOpen)return;
+                int desiredMs=DesiredRefreshIntervalMs();
+                if(refresh.Interval!=desiredMs)refresh.Interval=desiredMs;
+                bool fastWatch=IsFastOfflineHeadsetWatchActive();
+                DateTime tickNow=DateTime.UtcNow;
+                bool slowDue=!fastWatch||!WithinCooldown(tickNow,lastSlowBackgroundTickUtc,Math.Max(5.0,DeviceSettings.Current.BackgroundSeconds-2.0));
+                if(slowDue){lastSlowBackgroundTickUtc=tickNow;RequestRead(true,false);RequestAudioRead(false);}
+                RequestHeadsetRead(false);RequestWirelessRead(false);
             };refresh.Start();
             expiryTimer.Tick+=delegate{if(disposed)return;expiryTimer.Stop();UpdateIcon();};
             operationTimer.Interval=500;operationTimer.Tick+=delegate{if(disposed)return;if(audioBusy!=0&&audioOperationClock.IsRunning&&audioOperationClock.Elapsed.TotalSeconds>4){audioActionFailure="音频响应较慢，结果尚未确认";audioFailureAt=DateTime.UtcNow;if(details!=null&&!details.Disposing&&!details.IsDisposed)details.Invalidate();}};
@@ -2584,7 +2592,11 @@ namespace AtkBatteryTray {
                 if(NativeMousePresent&&Dpi==null)RequestRead(false,true);
                 if(WirelessDevices!=null&&WirelessDevices.Length>0)EvaluateLowBatteryEco(WirelessDevices);
             }
-            refresh.Interval=sessionLocked?Math.Max(300000,DeviceSettings.Current.BackgroundSeconds*1000):DeviceSettings.Current.BackgroundSeconds*1000;
+            string autoModeKey=DeviceSettings.Current==null?"off":AudioBindings.NormalizeAutoSwitchHeadsetAudio(DeviceSettings.Current.AutoSwitchHeadsetAudio);
+            if(lastAutoSwitchModeKey!=null&&lastAutoSwitchModeKey!=autoModeKey)ResetHeadsetAutoSwitchBaseline();
+            lastAutoSwitchModeKey=autoModeKey;
+            int desiredRefreshMs=DesiredRefreshIntervalMs();
+            if(refresh.Interval!=desiredRefreshMs)refresh.Interval=desiredRefreshMs;
             if(refreshAudio){
                 Interlocked.Increment(ref audioGeneration);ClearPendingAudioCommands();audioNeedsReconcile=true;
                 audioTargetInFlight=null;inputTargetInFlight=null;microphoneTargetInFlight=null;volumeTargetInFlight=null;audioActionFailure=null;
@@ -3206,7 +3218,7 @@ namespace AtkBatteryTray {
                 DeviceKeys=keys.ToArray(),
                 PrimaryDeviceKey=keys.Count>0?keys[0]:null,
                 DeviceName=singleDevice?primaryItem.DisplayName:null,
-                DeviceKind=singleDevice?primaryItem.Kind:null,
+                DeviceKind=singleDevice?DeviceSettings.Current.ResolveDisplayKind(primaryItem.DeviceKey,primaryItem.Kind):null,
                 Percent=singleDevice?primaryItem.Percent:null,
                 Approximate=singleDevice&&primaryItem.Approximate,
                 Charging=singleDevice&&primaryItem.Charging
@@ -4146,7 +4158,8 @@ namespace AtkBatteryTray {
                 else if(fullPoll&&(genericTarget!=null||genericPhysicalTarget!=null||wirelessDpiInFlight!=null)){genericQueuedBackground=true;}
                 return;
             }
-            double minWirelessInterval=panelOpen?7.5:Math.Max(5.0,DeviceSettings.Current.BackgroundSeconds-5.0);
+            bool fastWatch=IsFastOfflineHeadsetWatchActive();
+            double minWirelessInterval=panelOpen?7.5:(fastWatch?Math.Max(5.0,Math.Min(DeviceSettings.Current.BackgroundSeconds,12)-2.0):Math.Max(5.0,DeviceSettings.Current.BackgroundSeconds-5.0));
             DateTime cooldownRef=panelOpen?(genericFullCompleted!=DateTime.MinValue?genericFullCompleted:genericChecked):genericChecked;
             if(!force&&!settle&&WithinCooldown(DateTime.UtcNow,cooldownRef,minWirelessInterval))return;
             SyncKeyboardActivityClock();
@@ -4268,6 +4281,8 @@ namespace AtkBatteryTray {
                 TrackKnownAdaptedDevices();
                 EvaluateHeadsetAutoSwitch();
                 if(snapshot.ControlResult==null&&snapshot.DpiResult==null)EvaluateLowBatteryEco(WirelessDevices);
+                int desiredMs=DesiredRefreshIntervalMs();
+                if(!disposed&&refresh.Interval!=desiredMs)refresh.Interval=desiredMs;
             }
         }
         internal void ResetHeadsetAutoSwitchBaseline(){
@@ -4378,6 +4393,29 @@ namespace AtkBatteryTray {
             }
             return IsTrackedHeadsetConnected(Headset, activityClock(), WirelessDevices, GenericHealth, Audio, headsetPhysicalIds);
         }
+        bool HasTrackedOfflineWirelessHeadset(){
+            if(IsHeadsetConnectedForAutoSwitch())return false;
+            if(headsetPhysicalIds.Count>0||(Headset!=null&&Headset.ReceiverPresent))return true;
+            if(GenericHealth!=null){
+                for(int i=0;i<GenericHealth.Length;i++){
+                    var h=GenericHealth[i];
+                    if(h!=null&&IsOfflineReaderState(h.State)&&IsWirelessHeadsetProviderHealth(h,headsetPhysicalIds))return true;
+                }
+            }
+            return false;
+        }
+        bool IsFastOfflineHeadsetWatchActive(){
+            var pref=DeviceSettings.Current;
+            if(panelOpen||sessionLocked||displayOff||pref==null)return false;
+            if(AudioBindings.NormalizeAutoSwitchHeadsetAudio(pref.AutoSwitchHeadsetAudio)=="off")return false;
+            if(pref.PausePollingInFullscreen&&IsFullscreenBusy!=null&&IsFullscreenBusy())return false;
+            return HasTrackedOfflineWirelessHeadset();
+        }
+        int DesiredRefreshIntervalMs(){
+            if(sessionLocked)return Math.Max(300000,DeviceSettings.Current.BackgroundSeconds*1000);
+            int secs=IsFastOfflineHeadsetWatchActive()?Math.Min(DeviceSettings.Current.BackgroundSeconds,12):DeviceSettings.Current.BackgroundSeconds;
+            return Math.Max(1000,secs*1000);
+        }
         void EvaluateHeadsetAutoSwitch(){
             if(disposed||systemShuttingDown||sessionLocked||clearingHistory||writeOutput==null)return;
             if(genericWorker!=null&&genericWorker.Available&&!initialWirelessSnapshotSeen)return;
@@ -4395,7 +4433,10 @@ namespace AtkBatteryTray {
             if(endpointMissingForConnect&&mode!="off"){
                 pendingAutoAudioTarget="headset";
                 pendingAutoAudioAtUtc=DateTime.UtcNow;
-                RequestAudioRead(true);
+                if(!WithinCooldown(DateTime.UtcNow,lastAutoAudioRefreshKickUtc,10.0)){
+                    lastAutoAudioRefreshKickUtc=DateTime.UtcNow;
+                    RequestAudioRead(true);
+                }
                 return;
             }
             if(!String.IsNullOrEmpty(target)){
@@ -4502,7 +4543,19 @@ namespace AtkBatteryTray {
             string taskbarStatus=((DeviceSettings.Current.TaskbarOverlay!=null&&DeviceSettings.Current.TaskbarOverlay.Enabled)||TaskbarOverlayStatusCode!="disabled")
                 ?TaskbarOverlayDiagnostic
                 :null;
-            return new FeedbackReport(AppRuntime.Version,WindowsVersion.Read(),cards,suppressedDevices,unadaptedDevices,GenericHealth,privateValues,DevicePackDiagnostic,engineStatus,taskbarStatus);
+            string autoSwitchStatus=null;
+            var autoPref=DeviceSettings.Current;
+            string autoMode=autoPref==null?"off":AudioBindings.NormalizeAutoSwitchHeadsetAudio(autoPref.AutoSwitchHeadsetAudio);
+            if(autoMode!="off"){
+                string modeText=autoMode=="connect_and_restore"?"已开启（上线切换并断开切回）":"已开启（仅上线切换）"; // hygiene:allow-cjk
+                bool hstOk=Audio!=null&&Audio.HeadsetAvailable&&!String.IsNullOrEmpty(Audio.HeadsetId);
+                bool spkOk=Audio!=null&&Audio.SpeakerAvailable&&!String.IsNullOrEmpty(Audio.SpeakerId);
+                bool sameEp=hstOk&&spkOk&&AudioControl.SameId(Audio.SpeakerId,Audio.HeadsetId);
+                string hstState=Audio==null?"未就绪":(sameEp?"与扬声器冲突":(hstOk?"已就绪":"未绑定或多端点冲突")); // hygiene:allow-cjk
+                string spkState=Audio==null?"未就绪":(sameEp?"与耳机冲突":(spkOk?"已就绪":"未就绪")); // hygiene:allow-cjk
+                autoSwitchStatus=modeText+" | 耳机端点："+hstState+" | 扬声器端点："+spkState; // hygiene:allow-cjk
+            }
+            return new FeedbackReport(AppRuntime.Version,WindowsVersion.Read(),cards,suppressedDevices,unadaptedDevices,GenericHealth,privateValues,DevicePackDiagnostic,engineStatus,taskbarStatus,autoSwitchStatus);
         }
         internal string OpenFeedback(Action<string> copy=null,Action<string> open=null){
             var report=CreateFeedbackReport();
@@ -4630,6 +4683,7 @@ namespace AtkBatteryTray {
                             if(!same&&((queuedAuto=="headset"&&hstOk)||(queuedAuto=="speaker"&&spkOk))) {
                                 pendingAutoAudioTarget=null;pendingAutoAudioAtUtc=DateTime.MinValue;
                                 string curOut=pendingAudioOutput??audioTargetInFlight??Audio.ActiveOutput;
+                                headsetAutoSwitch.Reset(queuedAuto=="headset");
                                 if(curOut!=queuedAuto){
                                     headsetAutoSwitch.RecordSwitch(DateTime.UtcNow);
                                     SafeDiagnostic.Transition("audio_autoswitch","deferred_"+queuedAuto);
@@ -5134,12 +5188,12 @@ namespace AtkBatteryTray {
             if (TrayContext.WithinCooldown(nowUtc, lastSwitchUtc, CooldownSeconds)) return null;
 
             if (connectedEdge) {
-                wasConnected = true;
                 if (!audioReady || !headsetEndpointAvailable) {
-                    // The caller queues a deferred retry (pendingAutoAudioTarget) for this edge.
+                    // Keep wasConnected=false so binding/endpoint readiness later still triggers this edge (#4701).
                     endpointMissingForConnect = true;
                     return null;
                 }
+                wasConnected = true;
                 if (currentActiveOutput == "headset") return null;
                 lastSwitchUtc = nowUtc;
                 return "headset";
