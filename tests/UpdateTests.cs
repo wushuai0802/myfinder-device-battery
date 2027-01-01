@@ -1382,6 +1382,7 @@ static class UpdateTests {
             SponsorChunkedAndProgressAwareRetryTests(root);
             OrbitP0WatchdogHedgingAndMagicTests(root);
             OrbitP1MultiOriginProbingAndFailoverTests(root);
+        TargetDirectoryAntiDowngradeTests(root);
             CustomInstallPathValidationAndUi(root);
             ConditionalCatalogAndDynamicSpace(root);
             DanglingJunctionAndReadBytesProtection(root);
@@ -2866,5 +2867,64 @@ static class UpdateTests {
         }finally{
         }
         Console.WriteLine("PASS OrbitP1MultiOriginProbingAndFailoverTests: "+(passed-before)+" checks");
+    }
+
+    static void TargetDirectoryAntiDowngradeTests(string root){
+        int before=passed;
+        using(var rsa=new RSACryptoServiceProvider(2048)){
+            rsa.PersistKeyInCsp=false;
+            string pub=rsa.ToXmlString(false);
+            string baseDir=Path.Combine(root,"target-anti-downgrade");
+            Directory.CreateDirectory(baseDir);
+
+            // Flat target directory holding 2.4.6
+            string flatTarget=Path.Combine(baseDir,"flat-246");
+            Directory.CreateDirectory(flatTarget);
+            File.WriteAllText(Path.Combine(flatTarget,"release.json"),"{\"schema\":1,\"appId\":\"myfinder-device-battery\",\"version\":\"2.4.6\"}");
+            UpdateVersion parsed;
+            Check(UpdateDownload.TryReadTargetDirectoryVersion(flatTarget,out parsed)&&parsed.ToString()=="2.4.6","reads flat release.json version");
+
+            // Slot target directory holding 2.4.6
+            string slotTarget=Path.Combine(baseDir,"slot-246");
+            Directory.CreateDirectory(Path.Combine(slotTarget,"app-2.4.6"));
+            File.WriteAllText(Path.Combine(slotTarget,"current.json"),"{\"schema\":1,\"activeSlot\":\"app-2.4.6\"}");
+            File.WriteAllText(Path.Combine(slotTarget,"app-2.4.6","release.json"),"{\"schema\":1,\"appId\":\"myfinder-device-battery\",\"version\":\"2.4.6\"}");
+            Check(UpdateDownload.TryReadTargetDirectoryVersion(slotTarget,out parsed)&&parsed.ToString()=="2.4.6","reads slot activeSlot release.json version");
+
+            // Older portable host (2.2.0) trying to install 2.4.5 into flat 2.4.6 dir must refuse before network/helper
+            var instFlat=new Installer();
+            var pipeFlat=new UpdateDownload(new Http(),instFlat,"2.2.0",flatTarget,Path.Combine(baseDir,"u-flat")){AllowPortableInstall=true};
+            InvalidDataException flatEx=null;
+            try{pipeFlat.InstallForTests(Release("2.4.5"),CancellationToken.None,null,pub);}catch(InvalidDataException ex){flatEx=ex;}
+            Check(flatEx!=null&&flatEx.Message.StartsWith("Target update downgrade refused:",StringComparison.Ordinal)&&instFlat.Starts==0,"refuses 2.4.5 over flat 2.4.6 target");
+
+            // Older portable host (2.2.0) trying to install 2.4.5 into slot 2.4.6 dir must refuse
+            var instSlot=new Installer();
+            var pipeSlot=new UpdateDownload(new Http(),instSlot,"2.2.0",slotTarget,Path.Combine(baseDir,"u-slot")){AllowPortableInstall=true};
+            InvalidDataException slotEx=null;
+            try{pipeSlot.InstallForTests(Release("2.4.5"),CancellationToken.None,null,pub);}catch(InvalidDataException ex){slotEx=ex;}
+            Check(slotEx!=null&&slotEx.Message.StartsWith("Target update downgrade refused:",StringComparison.Ordinal)&&instSlot.Starts==0,"refuses 2.4.5 over slot 2.4.6 target");
+
+            // Local signed ZIP 2.4.5 targeting flat 2.4.6 dir must refuse
+            string localDir=Path.Combine(baseDir,"local-zip");
+            Directory.CreateDirectory(localDir);
+            string zip245Path=Path.Combine(localDir,UpdateTrust.ZipName("2.4.5"));
+            File.WriteAllBytes(zip245Path,ZipWithEmbeddedManifestSig(Zip("2.4.5"),rsa));
+            var instLocal=new Installer();
+            var pipeLocal=new UpdateDownload(new Http(),instLocal,"2.2.0",flatTarget,Path.Combine(baseDir,"u-local")){AllowPortableInstall=true};
+            InvalidDataException localEx=null;
+            try{pipeLocal.InstallLocalZipForTests(zip245Path,CancellationToken.None,null,pub);}catch(InvalidDataException ex){localEx=ex;}
+            Check(localEx!=null&&localEx.Message.StartsWith("Target update downgrade refused:",StringComparison.Ordinal)&&instLocal.Starts==0,"refuses local signed 2.4.5 ZIP over 2.4.6 target");
+
+            // Higher version 2.4.7 over 2.4.6 target still succeeds
+            byte[] zip247=Zip("2.4.7");
+            var http247=new Http();
+            Signed(http247,rsa,zip247,"2.4.7");
+            var inst247=new Installer();
+            var pipe247=new UpdateDownload(http247,inst247,"2.2.0",flatTarget,Path.Combine(baseDir,"u-247")){AllowPortableInstall=true};
+            pipe247.InstallForTests(Release("2.4.7"),CancellationToken.None,null,pub);
+            Check(inst247.Starts==1,"allows upgrading 2.4.7 over 2.4.6 target");
+        }
+        Console.WriteLine("PASS TargetDirectoryAntiDowngradeTests: "+(passed-before)+" checks");
     }
 }

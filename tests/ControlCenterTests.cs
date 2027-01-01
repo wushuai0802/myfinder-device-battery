@@ -4168,6 +4168,7 @@ static class ControlCenterTests {
         checkSys32(typeof(ControlCenterIconLoader), 1, "ControlCenterIconLoader");
         checkSys32(typeof(ControlCenterTextBox), 1, "ControlCenterTextBox");
         checkSys32(typeof(NativeTrayIcon), 1, "NativeTrayIcon");
+        checkSys32(typeof(FluentScrollInnerPanel), 2, "FluentScrollInnerPanel");
         checkSys32(typeof(TrayPanelPlacement), 2, "TrayPanelPlacement");
         checkSys32(typeof(SharedMotionDriver), 3, "SharedMotionDriver");
         checkSys32(typeof(DragCardPreviewWindow), 8, "DragCardPreviewWindow");
@@ -6619,8 +6620,101 @@ static class ControlCenterTests {
             System.Threading.Thread.Sleep(60);
             Application.DoEvents();
             Check(inner.ScrollRepaintTriggerCount > beforeSetScroll, "#3760 SetScrollY triggers FluentScrollInnerPanel repaint");
+
+            // #4847: unchanged scroll offset must be a no-op.
+            int beforeSame = inner.ScrollRepaintTriggerCount;
+            setScrollMethod.Invoke(bar, new object[] { 120 });
+            Check(inner.ScrollRepaintTriggerCount == beforeSame, "#4847 SetScrollY with unchanged offset does not trigger redundant repaint");
+
+            // #4847: WS_CLIPSIBLINGS must be set on both inner host and overlay scrollbar.
+            const int WS_CLIPSIBLINGS = 0x04000000;
+            const int WS_CLIPCHILDREN = 0x02000000;
+            var innerCp = (CreateParams)typeof(Control).GetProperty("CreateParams", BindingFlags.Instance | BindingFlags.NonPublic).GetValue(inner, null);
+            var barCp = (CreateParams)typeof(Control).GetProperty("CreateParams", BindingFlags.Instance | BindingFlags.NonPublic).GetValue(bar, null);
+            Check((innerCp.Style & WS_CLIPSIBLINGS) != 0 && (innerCp.Style & WS_CLIPCHILDREN) != 0, "#4847 FluentScrollInnerPanel enables WS_CLIPSIBLINGS and WS_CLIPCHILDREN");
+            Check((barCp.Style & WS_CLIPSIBLINGS) != 0, "#4847 FluentOverlayScrollBar enables WS_CLIPSIBLINGS");
+
+            // #4847: rapid 50-step drag must repaint mid-drag before MouseUp (no starvation), land cleanly, and stop timer.
+            setScrollMethod.Invoke(bar, new object[] { 0 });
+            Application.DoEvents();
+            var syncVis = typeof(FluentOverlayScrollBar).GetMethod("SyncVisibility", BindingFlags.Instance | BindingFlags.NonPublic);
+            syncVis.Invoke(bar, null);
+            var onDown = typeof(FluentOverlayScrollBar).GetMethod("OnMouseDown", BindingFlags.Instance | BindingFlags.NonPublic);
+            var onMove = typeof(FluentOverlayScrollBar).GetMethod("OnMouseMove", BindingFlags.Instance | BindingFlags.NonPublic);
+            var onUp = typeof(FluentOverlayScrollBar).GetMethod("OnMouseUp", BindingFlags.Instance | BindingFlags.NonPublic);
+            var onCapChanged = typeof(FluentOverlayScrollBar).GetMethod("OnMouseCaptureChanged", BindingFlags.Instance | BindingFlags.NonPublic);
+            var dragTimerField = typeof(FluentOverlayScrollBar).GetField("dragScrollTimer", BindingFlags.Instance | BindingFlags.NonPublic);
+            var dragTimer = dragTimerField.GetValue(bar) as System.Windows.Forms.Timer;
+            int beforeDragCount = inner.ScrollRepaintTriggerCount;
+            onDown.Invoke(bar, new object[] { new MouseEventArgs(MouseButtons.Left, 1, 6, 12, 0) });
+            Check(bar.IsDragging, "#4847 MouseDown on thumb enters IsDragging");
+            for (int step = 1; step <= 50; step++) {
+                onMove.Invoke(bar, new object[] { new MouseEventArgs(MouseButtons.Left, 0, 6, 12 + step * 3, 0) });
+            }
+            Check(inner.ScrollRepaintTriggerCount > beforeDragCount, "#4847 rapid 50-step drag repaints mid-drag before MouseUp");
+            onUp.Invoke(bar, new object[] { new MouseEventArgs(MouseButtons.Left, 0, 6, 162, 0) });
+            Check(!bar.IsDragging && (dragTimer == null || !dragTimer.Enabled), "#4847 MouseUp exits IsDragging and stops dragScrollTimer");
+            int posAfterDrag = -inner.AutoScrollPosition.Y;
+            Check(posAfterDrag > 0, "#4847 rapid drag moves AutoScrollPosition to target (pos=" + posAfterDrag + ")");
+
+            // #4847: capture loss cleanly cancels dragging and stops dragScrollTimer.
+            setScrollMethod.Invoke(bar, new object[] { 0 });
+            Application.DoEvents();
+            int startThumbY = (int)Math.Round(((RectangleF)typeof(FluentOverlayScrollBar).GetMethod("ComputeThumbRect", BindingFlags.Instance | BindingFlags.NonPublic).Invoke(bar, new object[] { (float)bar.Width, (float)bar.Height })).Top) + 4;
+            onDown.Invoke(bar, new object[] { new MouseEventArgs(MouseButtons.Left, 1, 6, startThumbY, 0) });
+            Check(bar.IsDragging, "#4847 capture-loss scenario enters IsDragging");
+            onMove.Invoke(bar, new object[] { new MouseEventArgs(MouseButtons.Left, 0, 6, startThumbY + 40, 0) });
+            bar.Capture = false;
+            onCapChanged.Invoke(bar, new object[] { EventArgs.Empty });
+            Check(!bar.IsDragging && (dragTimer == null || !dragTimer.Enabled), "#4847 OnMouseCaptureChanged resets IsDragging and stops dragScrollTimer");
             hostForm.Close();
             Application.DoEvents();
+        }
+
+        // #4847: Devices detail hero is a double-buffered BufferedPanel, and 60 rapid scroll cycles leak bounded handles.
+        using (var f2 = new Fixture("ocean", "light")) {
+            using (var form = new ControlCenterForm(f2.Owner, ControlCenterPage.Devices, delegate { }, delegate { })) {
+                form.Opacity = 0;
+                form.ShowInTaskbar = false;
+                form.Size = new Size(1060, 640);
+                form.Show();
+                Application.DoEvents();
+                var detailCard = FindByName(form, "DeviceDetailCard");
+                bool heroBuffered = false;
+                if (detailCard != null) {
+                    foreach (Control c in detailCard.Controls) {
+                        if (c is BufferedPanel && c.Dock == DockStyle.Top && c.Height >= 90 && c.Height <= 150) { heroBuffered = true; break; }
+                    }
+                }
+                Check(detailCard == null || heroBuffered, "#4847 DeviceDetailCard hero is a double-buffered BufferedPanel");
+
+                var barField = typeof(ControlCenterForm).GetField("overlayScrollBar", BindingFlags.Instance | BindingFlags.NonPublic);
+                var bar = barField != null ? barField.GetValue(form) as FluentOverlayScrollBar : null;
+                var getMax = typeof(FluentOverlayScrollBar).GetMethod("GetMaxScroll", BindingFlags.Instance | BindingFlags.NonPublic);
+                var setScroll = typeof(FluentOverlayScrollBar).GetMethod("SetScrollY", BindingFlags.Instance | BindingFlags.NonPublic);
+                var shouldDefer = typeof(ControlCenterForm).GetMethod("ShouldDeferDataRefresh", BindingFlags.Instance | BindingFlags.NonPublic);
+                var dragField = typeof(FluentOverlayScrollBar).GetField("dragging", BindingFlags.Instance | BindingFlags.NonPublic);
+                if (bar != null && shouldDefer != null && dragField != null) {
+                    dragField.SetValue(bar, true);
+                    Check((bool)shouldDefer.Invoke(form, null), "#4847 ShouldDeferDataRefresh returns true while scrollbar dragging");
+                    dragField.SetValue(bar, false);
+                }
+                int maxScroll = bar != null ? (int)getMax.Invoke(bar, null) : 0;
+                if (bar != null && maxScroll > 0) {
+                    IntPtr proc = System.Diagnostics.Process.GetCurrentProcess().Handle;
+                    uint gdiBefore = GetGuiResources(proc, 0), userBefore = GetGuiResources(proc, 1);
+                    for (int i = 0; i < 60; i++) {
+                        setScroll.Invoke(bar, new object[] { (i % 2 == 0) ? maxScroll : 0 });
+                    }
+                    Application.DoEvents();
+                    uint gdiAfter = GetGuiResources(proc, 0), userAfter = GetGuiResources(proc, 1);
+                    int gdiDelta = (int)gdiAfter - (int)gdiBefore;
+                    int userDelta = (int)userAfter - (int)userBefore;
+                    Check(gdiDelta <= 8 && userDelta <= 8, "#4847 60 rapid scroll cycles leak no GDI/USER handles (gdi=" + gdiDelta + ", user=" + userDelta + ")");
+                }
+                form.Close();
+                Application.DoEvents();
+            }
         }
     }
 

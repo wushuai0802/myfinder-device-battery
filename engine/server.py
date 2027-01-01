@@ -474,6 +474,7 @@ def suppress_dedicated_gamepad_xinput(devices):
 CHARGING_TWINS = {
     (0x088D, 0x062E): (0x089D, 0x062F),   # EWEADN mouse: cable / receiver
     (0x3554, 0xF58F): (0x373B, 0x1085),   # ATK VXE R1 SE+: cable / receiver (#1090)
+    (0x373B, 0x120A): (0x373B, 0x11D9),   # ATK A9 Air: cable / shared 8K dongle-L (#4816, name-guarded)
     (0x1D57, 0xFA2A): (0x1D57, 0xFA60),   # Delux M800 mini: cable / receiver (#1340)
     (0x046D, 0xC0A9): (0x046D, 0xC54F),   # Logitech PRO X3 SUPERSTRIKE: cable / receiver (#256)
     (0x046D, 0xC088): (0x046D, 0xC539),   # Logitech G Pro Wireless: cable / shared Lightspeed receiver (#2388, name-guarded)
@@ -494,6 +495,7 @@ CHARGING_TWINS = {
 _NAME_GUARDED_CHARGING_TWINS = frozenset({
     (0x046D, 0xC088),
     (0x1D57, 0xFA2A),
+    (0x373B, 0x120A),
     (0x3837, 0x402A),
 })
 

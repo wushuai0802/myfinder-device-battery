@@ -7165,16 +7165,42 @@ namespace AtkBatteryTray {
         }
     }
 
-    // Inner AutoScroll host that reports wheel/thumb scroll changes to an overlay scrollbar (zero P/Invoke).
+    // Inner AutoScroll host that eliminates Win32 ScrollWindowEx dirty-blit tearing during scroll/drag.
     internal sealed class FluentScrollInnerPanel : BufferedPanel {
         const int WM_SIZE = 0x0005;
+        const int WM_SETREDRAW = 0x000B;
         const int WM_VSCROLL = 0x0115;
         const int WM_MOUSEWHEEL = 0x020A;
         const int WM_KEYUP = 0x0101;
+        const int WS_CLIPCHILDREN = 0x02000000;
+        const int WS_CLIPSIBLINGS = 0x04000000;
+        const uint RDW_INVALIDATE = 0x0001;
+        const uint RDW_ERASE = 0x0004;
+        const uint RDW_ALLCHILDREN = 0x0080;
+        const uint RDW_UPDATENOW = 0x0100;
+
+        [DllImport("user32.dll")]
+        [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+        static extern IntPtr SendMessage(IntPtr hWnd, int msg, IntPtr wParam, IntPtr lParam);
+
+        [DllImport("user32.dll")]
+        [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+        static extern bool RedrawWindow(IntPtr hWnd, IntPtr lprcUpdate, IntPtr hrgnUpdate, uint flags);
+
         readonly Timer scrollRepaintTimer = new Timer { Interval = 36 };
         long lastScrollRepaintMs;
+        bool suppressScrollRedraw;
+        internal bool ExternalRedrawLocked { get; set; }
         internal int ScrollRepaintTriggerCount { get; private set; }
         internal event Action ViewportScrolled;
+
+        protected override CreateParams CreateParams {
+            get {
+                var cp = base.CreateParams;
+                cp.Style |= WS_CLIPSIBLINGS | WS_CLIPCHILDREN;
+                return cp;
+            }
+        }
 
         static long NowMs() {
             return System.Diagnostics.Stopwatch.GetTimestamp() * 1000L / Math.Max(1L, System.Diagnostics.Stopwatch.Frequency);
@@ -7190,10 +7216,40 @@ namespace AtkBatteryTray {
             scrollRepaintTimer.Stop();
             lastScrollRepaintMs = NowMs();
             ScrollRepaintTriggerCount++;
-            if (!IsDisposed && !Disposing && IsHandleCreated && Visible) {
-                Invalidate(true);
-                if (updateNow) Update();
+            if (!IsDisposed && !Disposing && IsHandleCreated && Visible && !ExternalRedrawLocked) {
+                uint flags = RDW_INVALIDATE | RDW_ERASE | RDW_ALLCHILDREN | (updateNow ? RDW_UPDATENOW : 0u);
+                RedrawWindow(Handle, IntPtr.Zero, IntPtr.Zero, flags);
             }
+        }
+
+        internal bool ScrollToY(int nextY, bool repaintNow = true) {
+            if (IsDisposed || Disposing) return false;
+            int contentH = Math.Max(DisplayRectangle.Height, AutoScrollMinSize.Height);
+            int max = Math.Max(0, contentH - Math.Max(1, ClientSize.Height));
+            int clamped = Math.Max(0, Math.Min(max, nextY));
+            int curY = Math.Max(0, -AutoScrollPosition.Y);
+            if (clamped == curY) return false;
+            bool lockRedraw = !ExternalRedrawLocked && !suppressScrollRedraw && IsHandleCreated && Visible;
+            if (lockRedraw) {
+                suppressScrollRedraw = true;
+                SendMessage(Handle, WM_SETREDRAW, IntPtr.Zero, IntPtr.Zero);
+                try {
+                    AutoScrollPosition = new Point(-AutoScrollPosition.X, clamped);
+                } finally {
+                    SendMessage(Handle, WM_SETREDRAW, new IntPtr(1), IntPtr.Zero);
+                    suppressScrollRedraw = false;
+                }
+            } else {
+                AutoScrollPosition = new Point(-AutoScrollPosition.X, clamped);
+            }
+            if (repaintNow) {
+                FlushScrollRepaint(true);
+            } else {
+                NotifyProgrammaticScroll(false);
+            }
+            var handler = ViewportScrolled;
+            if (handler != null) handler();
+            return true;
         }
 
         internal void NotifyProgrammaticScroll(bool immediate = false) {
@@ -7203,12 +7259,11 @@ namespace AtkBatteryTray {
                 return;
             }
             long now = NowMs();
-            if (lastScrollRepaintMs > 0 && now - lastScrollRepaintMs >= 110L) {
+            if (lastScrollRepaintMs == 0 || now - lastScrollRepaintMs >= 80L) {
                 FlushScrollRepaint(false);
                 return;
             }
-            scrollRepaintTimer.Stop();
-            scrollRepaintTimer.Start();
+            if (!scrollRepaintTimer.Enabled) scrollRepaintTimer.Start();
         }
 
         void RaiseScrolled() {
@@ -7217,17 +7272,27 @@ namespace AtkBatteryTray {
             if (handler != null) handler();
         }
 
-        protected override void OnScroll(ScrollEventArgs se) {
-            base.OnScroll(se);
-            RaiseScrolled();
-        }
-
-        protected override void OnMouseWheel(MouseEventArgs e) {
-            base.OnMouseWheel(e);
-            RaiseScrolled();
-        }
-
         protected override void WndProc(ref Message m) {
+            if ((m.Msg == WM_VSCROLL || m.Msg == WM_MOUSEWHEEL)
+                && !ExternalRedrawLocked && !suppressScrollRedraw
+                && IsHandleCreated && Visible
+                && (VerticalScroll.Visible || AutoScrollMinSize.Height > ClientSize.Height)) {
+                Point before = AutoScrollPosition;
+                suppressScrollRedraw = true;
+                SendMessage(Handle, WM_SETREDRAW, IntPtr.Zero, IntPtr.Zero);
+                try {
+                    base.WndProc(ref m);
+                } finally {
+                    SendMessage(Handle, WM_SETREDRAW, new IntPtr(1), IntPtr.Zero);
+                    suppressScrollRedraw = false;
+                }
+                if (AutoScrollPosition != before) {
+                    FlushScrollRepaint(true);
+                    var handler = ViewportScrolled;
+                    if (handler != null) handler();
+                }
+                return;
+            }
             base.WndProc(ref m);
             if (m.Msg == WM_VSCROLL || m.Msg == WM_MOUSEWHEEL || m.Msg == WM_SIZE || m.Msg == WM_KEYUP) {
                 RaiseScrolled();
@@ -7245,20 +7310,39 @@ namespace AtkBatteryTray {
 
     // Minimalist auto-hiding translucent capsule scrollbar with zero permanent background track.
     internal sealed class FluentOverlayScrollBar : Control {
+        const int WS_CLIPSIBLINGS = 0x04000000;
         readonly FluentScrollInnerPanel target;
         ThemePalette palette;
         bool dark;
         float dpiScale = 1f;
         readonly SpringChannel opacityT = new SpringChannel(0f, new SpringParams(260f, 0.96f, 0.008f, 0.02f));
         readonly SpringChannel widthT = new SpringChannel(0f, new SpringParams(380f, 0.88f, 0.005f, 0.02f));
+        readonly Timer dragScrollTimer = new Timer { Interval = 14 };
         object motionHandle;
         bool hovered;
         bool dragging;
+        bool hasPendingDragScroll;
+        int pendingDragScrollY;
+        long lastDragCommitMs;
         int dragStartY;
         int dragStartScrollY;
         float idleSeconds;
         bool alwaysShowScrollbar;
         RectangleF lastThumbRect;
+
+        internal bool IsDragging { get { return dragging; } }
+
+        protected override CreateParams CreateParams {
+            get {
+                var cp = base.CreateParams;
+                cp.Style |= WS_CLIPSIBLINGS;
+                return cp;
+            }
+        }
+
+        static long NowMs() {
+            return System.Diagnostics.Stopwatch.GetTimestamp() * 1000L / Math.Max(1L, System.Diagnostics.Stopwatch.Frequency);
+        }
 
         static bool ReadAlwaysShowScrollbars() {
             try {
@@ -7282,6 +7366,56 @@ namespace AtkBatteryTray {
             SetStyle(ControlStyles.Opaque | ControlStyles.SupportsTransparentBackColor, false);
             BackColor = this.palette.WindowBackground;
             Cursor = NativeCursors.Hand;
+            dragScrollTimer.Tick += delegate {
+                dragScrollTimer.Stop();
+                CommitPendingDragScroll();
+            };
+        }
+
+        void CommitPendingDragScroll() {
+            if (!hasPendingDragScroll) return;
+            int nextY = pendingDragScrollY;
+            hasPendingDragScroll = false;
+            lastDragCommitMs = NowMs();
+            SetScrollY(nextY);
+        }
+
+        void ScheduleDragScrollY(int nextY) {
+            if (target == null || target.IsDisposed) return;
+            int clamped = Math.Max(0, Math.Min(GetMaxScroll(), nextY));
+            int baseline = hasPendingDragScroll ? pendingDragScrollY : GetCurrentScrollY();
+            if (clamped == baseline) return;
+            long now = NowMs();
+            if (lastDragCommitMs == 0 || now - lastDragCommitMs >= 14L) {
+                hasPendingDragScroll = false;
+                dragScrollTimer.Stop();
+                lastDragCommitMs = now;
+                SetScrollY(clamped);
+            } else {
+                pendingDragScrollY = clamped;
+                hasPendingDragScroll = true;
+                if (!dragScrollTimer.Enabled) dragScrollTimer.Start();
+            }
+        }
+
+        void FinishDrag(bool updateHoverFromCursor) {
+            if (!dragging) return;
+            dragScrollTimer.Stop();
+            CommitPendingDragScroll();
+            dragging = false;
+            if (Capture) Capture = false;
+            if (updateHoverFromCursor && !IsDisposed && IsHandleCreated) {
+                bool inside = ClientRectangle.Contains(PointToClient(Cursor.Position));
+                if (!inside) {
+                    hovered = false;
+                    widthT.SetTarget(0f, SharedMotionDriver.MotionEnabled && IsHandleCreated);
+                }
+            } else if (!updateHoverFromCursor) {
+                hovered = false;
+                widthT.SetTarget(0f, SharedMotionDriver.MotionEnabled && IsHandleCreated);
+            }
+            EnsureMotion();
+            Invalidate();
         }
 
         internal void ApplyTheme(ThemePalette nextPalette, bool isDark, float nextScale) {
@@ -7346,9 +7480,10 @@ namespace AtkBatteryTray {
             if (target == null || target.IsDisposed) return;
             int max = GetMaxScroll();
             int clamped = Math.Max(0, Math.Min(max, nextY));
-            target.AutoScrollPosition = new Point(-target.AutoScrollPosition.X, clamped);
-            target.NotifyProgrammaticScroll(false);
-            Invalidate();
+            if (target.ScrollToY(clamped, true)) {
+                Invalidate();
+                if (IsHandleCreated && Visible) Update();
+            }
         }
 
         RectangleF ComputeThumbRect(float lw, float lh) {
@@ -7430,6 +7565,9 @@ namespace AtkBatteryTray {
             var thumb = ComputeThumbRect(lw, lh);
             if (thumb.IsEmpty) return;
             if (py >= thumb.Top - 4f && py <= thumb.Bottom + 4f) {
+                lastDragCommitMs = 0;
+                hasPendingDragScroll = false;
+                dragScrollTimer.Stop();
                 dragging = true;
                 dragStartY = e.Y;
                 dragStartScrollY = GetCurrentScrollY();
@@ -7441,7 +7579,6 @@ namespace AtkBatteryTray {
                 float usable = Math.Max(1f, trackH - thumb.Height);
                 float frac = Math.Max(0f, Math.Min(1f, (py - padY - thumb.Height / 2f) / usable));
                 SetScrollY((int)Math.Round(frac * GetMaxScroll()));
-                if (target != null && !target.IsDisposed) target.NotifyProgrammaticScroll(true);
                 PokeVisible();
             }
         }
@@ -7456,21 +7593,20 @@ namespace AtkBatteryTray {
             float usable = Math.Max(1f, (lh - padY * 2f) - thumb.Height);
             float deltaLogical = (e.Y - dragStartY) / sc;
             int nextScroll = dragStartScrollY + (int)Math.Round((deltaLogical / usable) * GetMaxScroll());
-            SetScrollY(nextScroll);
+            ScheduleDragScrollY(nextScroll);
         }
 
         protected override void OnMouseUp(MouseEventArgs e) {
             base.OnMouseUp(e);
             if (dragging) {
-                dragging = false;
-                Capture = false;
-                if (target != null && !target.IsDisposed) target.NotifyProgrammaticScroll(true);
-                if (!ClientRectangle.Contains(e.Location)) {
-                    hovered = false;
-                    widthT.SetTarget(0f, SharedMotionDriver.MotionEnabled && IsHandleCreated);
-                }
-                EnsureMotion();
-                Invalidate();
+                FinishDrag(true);
+            }
+        }
+
+        protected override void OnMouseCaptureChanged(EventArgs e) {
+            base.OnMouseCaptureChanged(e);
+            if (dragging && !Capture) {
+                FinishDrag(false);
             }
         }
 
@@ -7503,7 +7639,11 @@ namespace AtkBatteryTray {
         }
 
         protected override void Dispose(bool disposing) {
-            if (disposing) StopMotion();
+            if (disposing) {
+                dragScrollTimer.Stop();
+                dragScrollTimer.Dispose();
+                StopMotion();
+            }
             base.Dispose(disposing);
         }
     }

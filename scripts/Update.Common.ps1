@@ -20,6 +20,59 @@ function Test-DeviceBatteryUpdateInstallation([string]$Executable,[string]$DataD
     }catch{return $false}
 }
 
+function ConvertFrom-DeviceBatterySemVer([string]$Version) {
+    if([string]::IsNullOrWhiteSpace($Version)){return $null}
+    if($Version.Trim() -notmatch '^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(?:-beta\.(0|[1-9][0-9]*))?$'){return $null}
+    $isBeta=$null -ne $Matches[4] -and $Matches[4].Length -gt 0
+    return [pscustomobject]@{
+        Major=[int]$Matches[1]
+        Minor=[int]$Matches[2]
+        Patch=[int]$Matches[3]
+        IsBeta=$isBeta
+        Beta=if($isBeta){[int]$Matches[4]}else{0}
+    }
+}
+
+function Compare-DeviceBatterySemVer([string]$Left,[string]$Right) {
+    $l=ConvertFrom-DeviceBatterySemVer $Left
+    $r=ConvertFrom-DeviceBatterySemVer $Right
+    if($null -eq $l -or $null -eq $r){return $null}
+    foreach($field in @('Major','Minor','Patch')){
+        if($l.$field -ne $r.$field){if($l.$field -lt $r.$field){return -1}else{return 1}}
+    }
+    if(-not $l.IsBeta -and $r.IsBeta){return 1}
+    if($l.IsBeta -and -not $r.IsBeta){return -1}
+    if($l.IsBeta -and $r.IsBeta -and $l.Beta -ne $r.Beta){if($l.Beta -lt $r.Beta){return -1}else{return 1}}
+    return 0
+}
+
+function Get-DeviceBatteryDirectoryVersion([string]$Directory) {
+    if([string]::IsNullOrWhiteSpace($Directory) -or -not (Test-Path -LiteralPath $Directory -PathType Container)){return $null}
+    try {
+        $dirItem=Get-Item -LiteralPath $Directory -Force
+        if(($dirItem.Attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0){return $null}
+        $releasePath=$null
+        $currentPath=Join-Path $Directory 'current.json'
+        if(Test-Path -LiteralPath $currentPath -PathType Leaf){
+            $currItem=Get-Item -LiteralPath $currentPath -Force
+            if(($currItem.Attributes -band [IO.FileAttributes]::ReparsePoint) -eq 0 -and $currItem.Length -le 65536){
+                $ptr=[IO.File]::ReadAllText($currentPath,(New-Object Text.UTF8Encoding($false))) | ConvertFrom-Json
+                if($ptr -and $ptr.activeSlot -and (Test-DeviceBatterySlotName ([string]$ptr.activeSlot))){
+                    $releasePath=Join-Path (Join-Path $Directory ([string]$ptr.activeSlot)) 'release.json'
+                }
+            }
+        }
+        if($null -eq $releasePath){$releasePath=Join-Path $Directory 'release.json'}
+        if(-not (Test-Path -LiteralPath $releasePath -PathType Leaf)){return $null}
+        $relItem=Get-Item -LiteralPath $releasePath -Force
+        if(($relItem.Attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0 -or $relItem.Length -gt 65536){return $null}
+        $doc=[IO.File]::ReadAllText($releasePath,(New-Object Text.UTF8Encoding($false))) | ConvertFrom-Json
+        $ver=if($doc -and $doc.version){([string]$doc.version).Trim()}else{''}
+        if($null -ne (ConvertFrom-DeviceBatterySemVer $ver)){return $ver}
+        return $null
+    } catch { return $null }
+}
+
 function ConvertTo-DeviceBatteryUpdateArgument([string]$Value) {
     # All callers supply filesystem paths, decimal IDs, ISO timestamps or strict versions.
     if($Value.Contains('"') -or $Value.Contains([char]0) -or $Value.EndsWith('\')){throw 'Invalid update process argument.'}
@@ -484,6 +537,10 @@ function Invoke-DeviceBatteryUpdate {
             $targetDirectory=[IO.Path]::GetFullPath($TargetInstallDirectory).TrimEnd([char]92)
             if($targetDirectory -ieq $installDirectory){throw 'Portable copies cannot be updated in place; choose a separate installation directory.'}
             $targetDirectory=Assert-DeviceBatteryInstallDirectory $targetDirectory $installDirectory $DataDirectory -CurrentInstallDirectory $installDirectory
+            $existingTargetVer=Get-DeviceBatteryDirectoryVersion $targetDirectory
+            if($existingTargetVer -and (Compare-DeviceBatterySemVer $Version $existingTargetVer) -lt 0){
+                throw ('Target directory downgrade refused: '+$Version+' < '+$existingTargetVer)
+            }
             Test-DeviceBatteryDirectoryWritable $targetDirectory
             if(-not (Wait-DeviceBatteryUpdateParent $ParentId $ParentStartUtc $Executable)){throw 'Timed out waiting for the application to exit normally; no installation was attempted.'}
             $stopped=$true
@@ -497,6 +554,11 @@ function Invoke-DeviceBatteryUpdate {
             Test-DeviceBatteryDirectoryWritable $targetDirectory
         } else {
             if(-not (Test-DeviceBatteryUpdateInstallation $Executable $DataDirectory)){throw 'The running copy is not the recorded stable installation.'}
+            $checkTargetDir=if([string]::IsNullOrWhiteSpace($TargetInstallDirectory)){$installDirectory}else{[IO.Path]::GetFullPath($TargetInstallDirectory).TrimEnd([char]92)}
+            $existingTargetVer=Get-DeviceBatteryDirectoryVersion $checkTargetDir
+            if($existingTargetVer -and (Compare-DeviceBatterySemVer $Version $existingTargetVer) -lt 0){
+                throw ('Target directory downgrade refused: '+$Version+' < '+$existingTargetVer)
+            }
             if(-not (Wait-DeviceBatteryUpdateParent $ParentId $ParentStartUtc $Executable)){throw 'Timed out waiting for the application to exit normally; no installation was attempted.'}
             $stopped=$true
             if(-not (Test-DeviceBatteryUpdateInstallation $Executable $DataDirectory)){throw 'The stable installation changed while waiting.'}

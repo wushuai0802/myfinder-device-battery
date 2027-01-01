@@ -120,6 +120,27 @@ class ChargingTwinTests(unittest.TestCase):
         # Wired GPW1 (046D:C088) is recognized as direct PC USB wired charging.
         self.assertTrue(_is_wired_charging_entry(gpw_cable, [{"vendor_id": 0x046D, "product_id": 0xC088}]))
 
+    def test_atk_a9_air_issue_4816_folds_name_guarded_into_shared_11d9(self):
+        a9_rx = dev("a9-rx", "usb-11d9-a", (0x373B, 0x11D9), 95, charging=False, state="current",
+                    online=True, connectionState="connected", name="ATK A9 Air", provider="pulsar")
+        a9_rx_cached = dev("a9-rx", "usb-11d9-a", (0x373B, 0x11D9), 95, charging=False, state="cached",
+                           online=False, connectionState="unconfirmed", name="ATK A9 Air", provider="pulsar")
+        a9_wired = dev("a9-wired", "usb-120a", (0x373B, 0x120A), 95, charging=True, state="current",
+                       online=True, connectionState="connected", name="ATK A9 Air", provider="pulsar")
+        f1_rx = dev("f1-rx", "usb-11d9-f", (0x373B, 0x11D9), 95, charging=False, state="current",
+                    online=True, connectionState="connected", name="ATK 烈空 F1 V2 / 魂 Ghost", provider="pulsar")
+
+        for label, rx_card in (("online", a9_rx), ("cached", a9_rx_cached)):
+            with self.subTest(label):
+                shown, hidden = fold_charging_twins([rx_card, a9_wired])
+                card, = shown
+                self.assertEqual((card["id"], card["percent"], card["charging"], card["chargingTwinId"]),
+                                 ("a9-rx", 95, True, "a9-wired"))
+                self.assertEqual(hidden, [{"name": "ATK A9 Air", "kind": "mouse"}])
+
+        shown_other, hidden_other = fold_charging_twins([f1_rx, a9_wired])
+        self.assertEqual((len(shown_other), hidden_other), (2, []))
+
 
 if __name__ == "__main__":
     unittest.main()

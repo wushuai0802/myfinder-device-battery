@@ -1,5 +1,15 @@
 # Changelog
 
+## v2.4.7（2027-01-01）
+
+本版为体验修复与更新安全加固版本，彻底修复 **控制中心滚动条拖拽卡线/拖影、`ATK A9 Air` 经共享 8K 接收器时的型号误识别与充电双卡并存**，并新增 **内建更新器目标目录防降级保护**。维持内置 **134 个读取器、71 个声明式方案族**，双语词典 **1,498 键**，内置皮肤 **24 套**，外设素材库 **V2.4（490 张）**。
+
+### 用户问题修复与安全加固
+
+- **修复控制中心拖拽右侧滚动条卡线/拉丝拖影（`#4847`）**：`FluentScrollInnerPanel` 新增 `WS_CLIPSIBLINGS | WS_CLIPCHILDREN`、System32 锁定 `SendMessage` / `RedrawWindow` 与原子 `ScrollToY()`（`WM_VSCROLL`/`WM_MOUSEWHEEL` 走 `WM_SETREDRAW` 锁重绘 + `RDW_ALLCHILDREN | RDW_UPDATENOW`）；`FluentOverlayScrollBar` 增加 14ms 帧合并拖拽调度、同偏移短路、`IsDragging` 状态协同延迟刷新及捕获丢失清理；详情页 `hero` / `badgeRow` 与全局搜索滚动容器补齐双缓冲裁剪，并补全 `#4847` 回归测试与句柄无泄漏校验。
+- **修复 ATK A9 Air 共享 8K 接收器误识别与有线充电双卡并存（`#4816`）**：`pulsar.py` 对共享接收器（`373B:11D9`）按实时 `0x10` 身份 `(1, 21)` 解析并保持「`ATK A9 Air`」显示名（不影响 `(1, 8)`「ATK 烈空 F1 V2 / 魂 Ghost」）；`server.py` 将 `(0x373B, 0x120A) -> (0x373B, 0x11D9)` 加入受名称守卫的 `CHARGING_TWINS`，仅在同名时折叠有线充电卡。
+- **新增内建更新器目标目录防降级保护**：在 C#（`UpdateClient.cs` 的 `InstallSigned` / `InstallLocalZipSigned` 与 `UpdateUi.cs` 错误提示）及 PowerShell 更新助手（`Update.Common.ps1` 的 `Invoke-DeviceBatteryUpdate`）两侧统一读取目标目录（兼容扁平与 `current.json` 槽位布局）现有版本号，在停进程与写盘前严格拒绝将较低版本覆盖安装到已存在更高版本的目标目录，避免便携旧版或旧缓存意外降级。
+
 ## v2.4.6（2027-01-01）
 
 本版为体验修复与渲染性能优化版本，修复 **Razer Viper V4 Pro 充电状态查询、无线耳机自动切源 3 处链路漏洞与脱敏诊断、蓝牙音箱独立图标与手动图标类型覆盖**，并连带上线已合入的 **`xiaomi_mouse` / `BatteryHidProvider` 诊断摘要投影**、`DevicePack v2` 热更支持（含 `32C2:0018`）与 **`R-05` 零拷贝浮层 / 预乘缓存 / 黄金矩阵回归基建**。维持内置 **134 个读取器、71 个声明式方案族**，双语词典扩充至 **1,498 键**，内置皮肤 **24 套**，外设素材库已更新至 **V2.4（490 张）**。

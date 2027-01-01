@@ -1003,6 +1003,12 @@ namespace AtkBatteryTray {
                         string[] parts=detail.Split(new[]{"<="},StringSplitOptions.None);
                         string pickedVer=parts.Length>0?parts[0].Trim():"?";
                         finishedMessage=Localization.Format("update.local_zip.err_downgrade","所选安装包版本（{0}）不高于当前版本（{1}），无需升级。",pickedVer,AppRuntime.Version);
+                    }else if(msg.StartsWith("Target update downgrade refused:",StringComparison.OrdinalIgnoreCase)){
+                        string detail=msg.Substring("Target update downgrade refused:".Length).Trim();
+                        string[] parts=detail.Split(new[]{'<'},StringSplitOptions.None);
+                        string pickedVer=parts.Length>0?parts[0].Trim():"?";
+                        string existingVer=parts.Length>1?parts[1].Trim():AppRuntime.Version;
+                        finishedMessage=Localization.Format("update.local_zip.err_downgrade","所选安装包版本（{0}）不高于当前版本（{1}），无需升级。",pickedVer,existingVer);
                     }else if(msg.IndexOf("signature",StringComparison.OrdinalIgnoreCase)>=0){
                         finishedMessage=Localization.T("update.local_zip.err_sig","安装包安全检查未通过：请确认压缩包来自官方渠道，并保留同目录签名文件（SHA256SUMS.txt + .sig 或 package-manifest.json.sig）。");
                     }else{
@@ -1052,6 +1058,7 @@ namespace AtkBatteryTray {
                     if(cancellation.IsCancellationRequested){finishedMessage=Localization.T("update.cancelled");shouldFinish=true;return;}
                     hasPartial=UpdateDownload.HasPartialDownload(Path.Combine(data,"updates"),release.Version);
                     var rate=error as UpdateHttpFailure;string message;
+                    string rawMsg=error.Message??"";
                     if(rate!=null){
                         bool isEdgeTransient=rate.Status==500||rate.Status==502||rate.Status==504||(rate.Status>=520&&rate.Status<=524);
                         if(!isEdgeTransient&&!(release.SponsorDirectAvailable&&(rate.Status==401||rate.Status==403))){
@@ -1059,6 +1066,12 @@ namespace AtkBatteryTray {
                         }
                         var assetWait=checker.Backoff(UpdateBackoffScope.Asset,DateTime.UtcNow);
                         message=release.SponsorDirectAvailable?SponsorDownloadFailure(rate,assetWait,DateTime.UtcNow):DownloadFailure(rate,assetWait,DateTime.UtcNow);
+                    }else if(rawMsg.StartsWith("Target update downgrade refused:",StringComparison.OrdinalIgnoreCase)){
+                        string detail=rawMsg.Substring("Target update downgrade refused:".Length).Trim();
+                        string[] parts=detail.Split(new[]{'<'},StringSplitOptions.None);
+                        string pickedVer=parts.Length>0?parts[0].Trim():"?";
+                        string existingVer=parts.Length>1?parts[1].Trim():AppRuntime.Version;
+                        message=Localization.Format("update.local_zip.err_downgrade","所选安装包版本（{0}）不高于当前版本（{1}），无需升级。",pickedVer,existingVer);
                     }else message=release.SponsorDirectAvailable?SponsorAttachmentFailure(error):AttachmentFailure(error);
                     bool offerMirrors=ShouldOfferCloudMirrorsForError(error);
                     SafeDiagnostic.Transition("updates","update_install_failed: "+(rate==null?error.Message:message));

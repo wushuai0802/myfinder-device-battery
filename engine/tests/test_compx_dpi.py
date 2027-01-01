@@ -304,6 +304,20 @@ class CompXDpiTests(unittest.TestCase):
                 self.assertEqual(result["confirmedDpi"], expected[1])
                 self.assertEqual(len(mouse.writes()), 1)
 
+    def test_shared_atk_11d9_resolves_a9_air_name_from_live_identity(self):
+        for cid, expected_name in (([1, 21], "ATK A9 Air"), ([1, 8], "ATK 烈空 F1 V2 / 魂 Ghost")):
+            with self.subTest(cid=cid), fake(Mouse(0x373B, 0x11D9, product_string="Wireless mouse 8k dongle-L")) as mouse:
+                mouse.cid = cid
+                mouse.rows = [list(bytes.fromhex("4f 4f 00 b7")), list(bytes.fromhex("77 77 22 45"))]
+                mouse.base = 0x000C
+                provider = P.PulsarProvider()
+                device, = provider.poll()
+                self.assertEqual(device.name, expected_name)
+                # Subsequent poll without DPI read preserves resolved ATK A9 Air name.
+                provider._read_dpi_enabled = False
+                kept, = provider.poll()
+                self.assertEqual(kept.name, expected_name)
+
     def test_shared_vxe_wired_pids_accept_catalog_cid_mid_variants(self):
         for pid, cid, row0, row1, stages in (
             (0xF58C, [2, 7], "07 07 00 47", "0f 0f 00 37", [400, 800]),

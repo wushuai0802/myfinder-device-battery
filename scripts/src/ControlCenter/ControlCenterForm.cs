@@ -145,6 +145,9 @@ namespace AtkBatteryTray {
                 CloseInlineDpiPopup();
                 SyncPageViewportLayout();
                 overlayScrollBar.PokeVisible();
+                if (!overlayScrollBar.IsDragging && overlayScrollBar.Visible && overlayScrollBar.IsHandleCreated) {
+                    overlayScrollBar.Update();
+                }
             };
             pageViewport.Resize += delegate {
                 if (IsDisposed || Disposing || closing) return;
@@ -452,7 +455,7 @@ namespace AtkBatteryTray {
             globalSearchHeader.Resize += delegate { layoutGlobalSearchHeader(); };
             layoutGlobalSearchHeader();
 
-            globalSearchScrollHost = new BufferedPanel {
+            globalSearchScrollHost = new FluentScrollInnerPanel {
                 Name = "GlobalSearchScrollHost",
                 Dock = DockStyle.Fill,
                 AutoScroll = true,
@@ -1159,7 +1162,7 @@ namespace AtkBatteryTray {
                 var barRect = new Rectangle(Math.Max(0, vw - barW - S(2)), 0, barW, vh);
                 if (overlayScrollBar.Bounds != barRect) overlayScrollBar.Bounds = barRect;
                 overlayScrollBar.SyncVisibility();
-                if (overlayScrollBar.Visible && (pageTransitionOverlay == null || !pageTransitionOverlay.Visible)) overlayScrollBar.BringToFront();
+                if (overlayScrollBar.Visible && (pageTransitionOverlay == null || !pageTransitionOverlay.Visible) && pageViewport.Controls.GetChildIndex(overlayScrollBar) != 0) overlayScrollBar.BringToFront();
             }
             if (pageTransitionOverlay != null && !pageTransitionOverlay.IsDisposed) {
                 var ovRect = new Rectangle(0, 0, vw, vh);
@@ -1688,13 +1691,15 @@ namespace AtkBatteryTray {
         }
 
         bool ShouldDeferDataRefresh() {
-            return cardDragActive || inSizeMove || ActiveControl is TextBox || capturingHotkeySlot != null || IsPointerButtonHeld();
+            bool scrollDragging = overlayScrollBar != null && !overlayScrollBar.IsDisposed && overlayScrollBar.IsDragging;
+            return cardDragActive || inSizeMove || scrollDragging || ActiveControl is TextBox || capturingHotkeySlot != null || IsPointerButtonHeld();
         }
 
         void EnsureDeferredRefreshPoll() {
             if (IsDisposed || Disposing || closing) return;
             // Only poll for pointer/size-move release; TextBox and hotkey capture flush on their own exit events.
-            bool needsReleasePoll = (IsPointerButtonHeld() || inSizeMove) && !(ActiveControl is TextBox) && capturingHotkeySlot == null;
+            bool scrollDragging = overlayScrollBar != null && !overlayScrollBar.IsDisposed && overlayScrollBar.IsDragging;
+            bool needsReleasePoll = (IsPointerButtonHeld() || inSizeMove || scrollDragging) && !(ActiveControl is TextBox) && capturingHotkeySlot == null;
             if (needsReleasePoll && !deferredRefreshTimer.Enabled) deferredRefreshTimer.Start();
         }
 
@@ -2522,8 +2527,12 @@ namespace AtkBatteryTray {
             lastDataSignature = ComputeDataSignature();
 
             Point savedScroll = resetScroll ? Point.Empty : pageHost.AutoScrollPosition;
+            var scrollHost = pageHost as FluentScrollInnerPanel;
             bool lockRedraw = !pageHost.IsDisposed && !pageHost.Disposing && pageHost.IsHandleCreated && pageHost.Visible;
-            if (lockRedraw) SendMessage(pageHost.Handle, WM_SETREDRAW, IntPtr.Zero, IntPtr.Zero);
+            if (lockRedraw) {
+                if (scrollHost != null) scrollHost.ExternalRedrawLocked = true;
+                SendMessage(pageHost.Handle, WM_SETREDRAW, IntPtr.Zero, IntPtr.Zero);
+            }
             pageHost.SuspendLayout();
             bool layoutResumed = false;
             try {
@@ -2585,8 +2594,11 @@ namespace AtkBatteryTray {
                 if (!layoutResumed && !pageHost.IsDisposed) pageHost.ResumeLayout(false);
                 rebuilding = false;
                 if (lockRedraw && !pageHost.IsDisposed && pageHost.IsHandleCreated) {
+                    if (scrollHost != null) scrollHost.ExternalRedrawLocked = false;
                     SendMessage(pageHost.Handle, WM_SETREDRAW, new IntPtr(1), IntPtr.Zero);
                     RedrawWindow(pageHost.Handle, IntPtr.Zero, IntPtr.Zero, RDW_ERASE | RDW_FRAME | RDW_INVALIDATE | RDW_ALLCHILDREN | RDW_UPDATENOW);
+                } else if (scrollHost != null) {
+                    scrollHost.ExternalRedrawLocked = false;
                 }
             }
             FlushPendingDpiScale();

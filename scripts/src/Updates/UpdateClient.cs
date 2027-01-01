@@ -2822,6 +2822,39 @@ namespace AtkBattery {
                 }
             }
         }
+        internal static bool TryReadTargetDirectoryVersion(string targetDirectory,out UpdateVersion existingVersion){
+            existingVersion=null;
+            if(String.IsNullOrWhiteSpace(targetDirectory)||!Directory.Exists(targetDirectory))return false;
+            try{
+                UpdatePaths.NoLinks(targetDirectory);
+                string releasePath=null;
+                string currentPath=Path.Combine(targetDirectory,"current.json");
+                if(File.Exists(currentPath)){
+                    UpdatePaths.NoLinks(currentPath);
+                    var ptr=UpdateJson.Read<Dictionary<string,object>>(UpdateJson.ReadBytes(currentPath,65536),true);
+                    object slotObj;
+                    if(ptr!=null&&ptr.TryGetValue("activeSlot",out slotObj)&&slotObj is string){
+                        string slot=((string)slotObj).Trim();
+                        if(UpdateProcess.SlotDirRegex.IsMatch(slot)){
+                            releasePath=Path.Combine(targetDirectory,slot,"release.json");
+                        }
+                    }
+                }
+                if(releasePath==null){
+                    releasePath=Path.Combine(targetDirectory,"release.json");
+                }
+                if(!File.Exists(releasePath))return false;
+                UpdatePaths.NoLinks(releasePath);
+                var doc=UpdateJson.Read<Dictionary<string,object>>(UpdateJson.ReadBytes(releasePath,65536),true);
+                object verObj;
+                if(doc==null||!doc.TryGetValue("version",out verObj)||!(verObj is string))return false;
+                string ver=((string)verObj).Trim();
+                return UpdateVersion.TryParse(ver,out existingVersion);
+            }catch{
+                existingVersion=null;
+                return false;
+            }
+        }
         void InstallSigned(UpdateRelease release,CancellationToken token,Action<long,long> progress,string key,Action commit){
             if(release==null)throw new ArgumentNullException("release");
             token.ThrowIfCancellationRequested();
@@ -2833,6 +2866,12 @@ namespace AtkBattery {
             string version=release.Version;var targetVersion=UpdateVersion.Parse(version);var installedVersion=UpdateVersion.Parse(current);
             if(UpdateRolloutPolicy.IsVersionRevoked(version,RevokedVersions))throw new InvalidDataException("Refused to install a revoked release version: "+version);
             if(targetVersion.CompareTo(installedVersion)<=0||!(AllowBeta??installedVersion.IsBeta)&&(release.Prerelease||targetVersion.IsBeta))throw new InvalidDataException("Update downgrade or channel mismatch refused.");
+            UpdateVersion existingTargetVersion;
+            if(!String.IsNullOrWhiteSpace(installDirectory)
+                &&TryReadTargetDirectoryVersion(installDirectory,out existingTargetVersion)
+                &&targetVersion.CompareTo(existingTargetVersion)<0){
+                throw new InvalidDataException("Target update downgrade refused: "+version+" < "+existingTargetVersion);
+            }
             var assets=UpdateCatalog.ValidateAssets(release,version);
             string activeSupporterToken=null;
             if(release.SponsorDirectAvailable){
@@ -2941,6 +2980,12 @@ namespace AtkBattery {
                 }
                 if(targetVersion.CompareTo(installedVersion)<=0){
                     throw new InvalidDataException("Local update downgrade refused: "+version+" <= "+current);
+                }
+                UpdateVersion existingTargetVersion;
+                if(!String.IsNullOrWhiteSpace(installDirectory)
+                    &&TryReadTargetDirectoryVersion(installDirectory,out existingTargetVersion)
+                    &&targetVersion.CompareTo(existingTargetVersion)<0){
+                    throw new InvalidDataException("Target update downgrade refused: "+version+" < "+existingTargetVersion);
                 }
                 token.ThrowIfCancellationRequested();
                 if(!portableInstall&&!installer.IsStable(token))throw new InvalidOperationException("The installation changed during local verification.");

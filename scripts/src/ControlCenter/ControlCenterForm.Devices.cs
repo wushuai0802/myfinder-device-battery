@@ -2240,7 +2240,7 @@ namespace AtkBatteryTray {
             var estimate = BatteryEstimate.Summarize(allHistory, item.Battery != null ? item.Battery.Percent : (int?)null, isCharging, pref.BatteryEstimateMode);
             string remText = estimate.EstimatedHoursLeft.HasValue ? BatteryEstimate.FormatSummaryRemaining(estimate) : null;
 
-            var hero = new Panel { Dock = DockStyle.Top, Height = S(116), BackColor = palette.Card, Padding = Sp(8, 4, 8, 8) };
+            var hero = new BufferedPanel { Dock = DockStyle.Top, Height = S(116), BackColor = palette.Card, Padding = Sp(8, 4, 8, 8) };
             bool hasCustomHeroImg = CustomDeviceCardImageStore.HasCustomCardImage(item.Key);
             var ring = new ControlCenterHeroRing(palette, dark, uiScale) { Location = new Point(S(8), S(6)) };
             ring.UpdateValue(palette, dark, item.Battery != null ? item.Battery.Percent : (int?)null, isFresh, isCharging, effectiveThresh);
@@ -2258,7 +2258,7 @@ namespace AtkBatteryTray {
                 : Localization.T("devices.kind.other", "外设");
             var hMeta = new Label { Text = kindCn + " · " + item.Transport, Font = subFont, ForeColor = secondary, BackColor = palette.Card, AutoSize = false, AutoEllipsis = true, UseMnemonic = false, Location = new Point(textStartX, S(40)), Size = new Size(S(200), S(20)) };
 
-            var badgeRow = new FlowLayoutPanel {
+            var badgeRow = new BufferedFlowLayoutPanel {
                 Location = new Point(textStartX, S(66)),
                 AutoSize = true,
                 AutoSizeMode = AutoSizeMode.GrowAndShrink,
@@ -3433,7 +3433,7 @@ namespace AtkBatteryTray {
             var entry = item.ShowcaseEntry ?? DeviceSettings.FindShowcaseDevice(pref, item.Key);
             if (entry == null) return card;
 
-            var hero = new Panel { Dock = DockStyle.Top, Height = S(116), BackColor = palette.Card, Padding = Sp(8, 4, 8, 8) };
+            var hero = new BufferedPanel { Dock = DockStyle.Top, Height = S(116), BackColor = palette.Card, Padding = Sp(8, 4, 8, 8) };
             bool hasImg = CustomDeviceCardImageStore.HasCustomCardImage(item.Key);
             Control thumbControl = null;
             if (hasImg) {

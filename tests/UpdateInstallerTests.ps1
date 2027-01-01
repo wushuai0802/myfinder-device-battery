@@ -1457,6 +1457,54 @@ function Install-DeviceBattery {
             if(Test-Path -LiteralPath $rsaKeyPath){ Remove-Item -LiteralPath $rsaKeyPath -Force -ErrorAction SilentlyContinue }
         }
     }
+    function Test-TargetDirectoryDowngradeRefused {
+        Assert ((Compare-DeviceBatterySemVer '2.4.5' '2.4.6') -eq -1) 'semver 2.4.5 < 2.4.6'
+        Assert ((Compare-DeviceBatterySemVer '2.4.6-beta.1' '2.4.6') -eq -1) 'semver 2.4.6-beta.1 < 2.4.6'
+        Assert ((Compare-DeviceBatterySemVer '2.4.6' '2.4.6') -eq 0) 'semver 2.4.6 == 2.4.6'
+        Assert ((Compare-DeviceBatterySemVer '2.4.7' '2.4.6') -eq 1) 'semver 2.4.7 > 2.4.6'
+
+        $dRoot=Join-Path $fixture ('downgrade-guard-'+[Guid]::NewGuid().ToString('N'))
+        $dSource=Join-Path $dRoot 'portable-src'
+        $dFlat=Join-Path $dRoot 'flat-target'
+        $dSlot=Join-Path $dRoot 'slot-target'
+        $dData=Join-Path $dRoot 'data'
+        New-Item -ItemType Directory -Path $dFlat,$dData,(Join-Path $dSlot 'app-1.3.6') -Force | Out-Null
+        Copy-Item -LiteralPath $old -Destination $dSource -Recurse
+        $dExe=Join-Path $dSource 'outputs\AtkMouseBattery.exe'
+        $flatMarker=[ordered]@{AppId='myfinder-device-battery';Schema=2;Version='1.3.6';InstallDirectory=$dFlat} | ConvertTo-Json -Compress
+        $slotMarker=[ordered]@{AppId='myfinder-device-battery';Schema=2;Version='1.3.6';InstallDirectory=$dSlot} | ConvertTo-Json -Compress
+        [IO.File]::WriteAllText((Join-Path $dFlat '.myfinder-device-battery-install.json'),$flatMarker)
+        [IO.File]::WriteAllText((Join-Path $dFlat 'release.json'),'{"schema":1,"appId":"myfinder-device-battery","version":"1.3.6"}')
+        [IO.File]::WriteAllText((Join-Path $dSlot '.myfinder-device-battery-install.json'),$slotMarker)
+        [IO.File]::WriteAllText((Join-Path $dSlot 'current.json'),'{"schema":1,"activeSlot":"app-1.3.6"}')
+        [IO.File]::WriteAllText((Join-Path $dSlot 'app-1.3.6\release.json'),'{"schema":1,"appId":"myfinder-device-battery","version":"1.3.6"}')
+
+        $savedConfirm=(Get-Item Function:\Confirm-DeviceBatteryUpdatePackage).ScriptBlock
+        $savedInstaller=(Get-Item Function:\Invoke-DeviceBatteryUpdateInstaller).ScriptBlock
+        $savedWait=(Get-Item Function:\Wait-DeviceBatteryUpdateParent).ScriptBlock
+        $savedStart=(Get-Item Function:\Start-DeviceBatteryUpdatedApp).ScriptBlock
+        $script:dgMutated=$false
+        try {
+            function Confirm-DeviceBatteryUpdatePackage([string]$Executable,[string]$WorkDirectory,[string]$Version){return $old}
+            function Invoke-DeviceBatteryUpdateInstaller([string]$Package,[string]$InstallDirectory,[string]$DataDirectory){$script:dgMutated=$true}
+            function Wait-DeviceBatteryUpdateParent([int]$ParentId,[string]$ParentStartUtc,[string]$Executable){$script:dgMutated=$true;return $true}
+            function Start-DeviceBatteryUpdatedApp([string]$Executable){$script:dgMutated=$true}
+            foreach($caseTarget in @(@{Label='flat';Dir=$dFlat},@{Label='slot';Dir=$dSlot})){
+                $w=Join-Path $dData ('updates\1.3.4\run-'+[Guid]::NewGuid().ToString('N'))
+                New-Item -ItemType Directory -Path $w -Force | Out-Null
+                $null=Invoke-DeviceBatteryUpdate -Executable $dExe -DataDirectory $dData -Version '1.3.4' -WorkDirectory $w -ParentId 999999 -ParentStartUtc '2026-01-01T00:00:00.0000000Z' -PortableInstall -TargetInstallDirectory $caseTarget.Dir
+                $res=Get-Content -LiteralPath (Join-Path $dData 'update-result.json') -Raw -Encoding UTF8 | ConvertFrom-Json
+                Assert ($res.status -ceq 'failed' -and $res.reason -match 'Target directory downgrade refused') ('refuses downgrade into '+$caseTarget.Label+' 1.3.6 target')
+                Assert (-not $script:dgMutated) ('downgrade refusal never stops parent or mutates '+$caseTarget.Label+' target')
+                Assert ((Get-DeviceBatteryDirectoryVersion $caseTarget.Dir) -ceq '1.3.6') ($caseTarget.Label+' target remains 1.3.6')
+            }
+        } finally {
+            Set-Item Function:\Confirm-DeviceBatteryUpdatePackage $savedConfirm
+            Set-Item Function:\Invoke-DeviceBatteryUpdateInstaller $savedInstaller
+            Set-Item Function:\Wait-DeviceBatteryUpdateParent $savedWait
+            Set-Item Function:\Start-DeviceBatteryUpdatedApp $savedStart
+        }
+    }
     $regressionFailures=@()
     foreach($regression in @(
         {Test-ModuleIndependentHashes},
@@ -1477,6 +1525,7 @@ function Install-DeviceBattery {
         {Test-InnoSchema1InPlaceUpdateAndRollback},
         {Test-SignUpdateManifestRolloutAndRevoked},
         {Test-ParallelSlotLifecycleAndDrills},
+        {Test-TargetDirectoryDowngradeRefused},
         {Test-AuthenticodeImportAndVerifyTools}
     )) {
         try {& $regression}catch{$regressionFailures+=,$_.Exception.Message;Write-Output $_.Exception.Message}

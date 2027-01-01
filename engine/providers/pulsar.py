@@ -711,6 +711,10 @@ _ATK_SHARED_RECEIVERS = frozenset({
     (0x373B, 0x11D5),
     (0x373B, 0x11D9),
 })
+# Hardware-verified paired mouse (CID, MID) -> model display name for shared ATK receivers.
+_ATK_SHARED_CID_NAMES = {
+    (1, 21): "ATK A9 Air",  # #283 / #4816: 373B:120A wired + 373B:11D9 shared 8K dongle-L
+}
 _ATK_CID_SPECS = {spec[0]: spec[1:] for (vid, _), spec in DPI_MODELS.items()
                   if vid == 0x373B and spec[0] is not None}
 _DPI_ALT_SPECS = {
@@ -1479,14 +1483,28 @@ class PulsarProvider(Provider):
                         level = curved
                 if mv:
                     self._diag.append(f"  {mv} mV")
-                self._last[key] = (name, level, on_cable, now)
-                found.add(key)
                 pack = self._device_pack
                 pack_model = bool(pack and pack.loaded and any(
                     entry.provider == self.name and entry.match.matches(d) for entry in pack.entries))
                 dpi, target = ((None, None)
                            if pack_model or link8k or strict_r8 or not getattr(self, "_read_dpi_enabled", True)
                            else _capture_dpi(d, self._dpi_cache))
+                if (vid, pid) in _ATK_SHARED_RECEIVERS:
+                    live_identity = None
+                    if isinstance(target, dict) and isinstance(target.get("identity"), (list, tuple)) and len(target["identity"]) == 2:
+                        live_identity = tuple(target["identity"])
+                    else:
+                        cached_dpi = self._dpi_cache.get(_dpi_cache_key(d))
+                        if cached_dpi is not None and isinstance(cached_dpi[0], dict):
+                            cid_mid = cached_dpi[0].get("identity")
+                            if isinstance(cid_mid, (list, tuple)) and len(cid_mid) == 2:
+                                live_identity = tuple(cid_mid)
+                    if live_identity in _ATK_SHARED_CID_NAMES:
+                        name = _ATK_SHARED_CID_NAMES[live_identity]
+                    elif live_identity is None and key in self._last and self._last[key][0] in _ATK_SHARED_CID_NAMES.values():
+                        name = self._last[key][0]
+                self._last[key] = (name, level, on_cable, now)
+                found.add(key)
                 out.append(DeviceStatus(key, name, level, on_cable, True, "pulsar",
                                         kind="mouse", dpi=dpi, dpi_target=target,
                                         physical_id=d["physical_id"] if strict_r8 else "",
