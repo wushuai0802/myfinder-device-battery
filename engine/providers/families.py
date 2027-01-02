@@ -13,7 +13,7 @@ from datetime import datetime, timezone
 import time
 
 import families
-from families import dpi as dpi_framework, processes, runner
+from families import controls as controls_framework, dpi as dpi_framework, processes, runner
 from families.memory import ReadMemory
 from families.spec import strip_corrupted_product_prefix
 import hid_guard
@@ -249,6 +249,8 @@ class FamiliesProvider(Provider):
                     stamp = datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
                     dpi, dpi_target = (self._read_dpi(dev, family, info, unit)
                                        if not probed and getattr(self, "_read_dpi_enabled", True) else (None, None))
+                    controls, control_target = (self._read_controls(dev, family, info)
+                                                if not probed else (None, None))
                     from_pack = (device.vendor_id, device.product_id) in family.pack_device_pairs
                     status = DeviceStatus(
                         f"{NAME}:{family.id}:{physical}",
@@ -257,6 +259,7 @@ class FamiliesProvider(Provider):
                         charging_known=outcome.charging_known, verification_level="C" if from_pack else family.level,
                         model_reference="family:" + family.id if from_pack else "",
                         model_source="family:" + family.id, dpi=dpi, dpi_target=dpi_target,
+                        controls=controls, control_target=control_target,
                         family_probe=probed, measured_at_utc=stamp, queried_at_utc=stamp,
                         pack_version=family.pack_version if from_pack else None)
                     if cooldown is not None:
@@ -288,12 +291,65 @@ class FamiliesProvider(Provider):
         self._dpi_failures.pop(key, None)
         return view, target
 
+    def _read_controls(self, dev, family, info):
+        """Read-only declarative control capabilities; failures never affect battery reads."""
+        if controls_framework.adapter_for(family) is None:
+            return None, None
+        controls, target, note = controls_framework.read(dev, family, info, self._clock)
+        if controls is None:
+            if note:
+                self._diag.append(f"{family.id}: {note}")
+            return None, None
+        return controls, target
+
     def set_device_dpi(self, inventory, target, value, expected_dpi, target_token,
                        *, mode="stage", stage_index=None):
         return set_device_dpi(
             inventory, target, value, expected_dpi, target_token,
             self._clock, self._running, mode=mode, stage_index=stage_index,
         )
+
+    def set_control(self, target, op, value):
+        """Run one reviewed declarative family control operation inside dispatch_control."""
+        refused = {"success": False, "outcomeUnknown": False, "confirmedValue": None}
+        if not isinstance(target, dict) or target.get("provider") != NAME:
+            return dict(refused, error="control_invalid_target")
+        family = families.builtin_families().get(target.get("family"))
+        if family is not None and "packVersion" in target:
+            family = families.families().get(target["family"])
+            if (family is None or family.pack_version != target["packVersion"] or
+                    (target.get("vendor_id"), target.get("product_id")) not in family.pack_device_pairs):
+                return dict(refused, error="control_target_changed")
+        if family is None or controls_framework.adapter_for(family) is None:
+            return dict(refused, error="control_unsupported")
+        if family.stand_aside_for and self._running(family.stand_aside_for):
+            return dict(refused, error="control_vendor_software")
+        inventory = self._inventory()
+        if "packVersion" in target:
+            selected, _ = families.select(inventory)
+            inventory = [row for f, _, row in selected if f is family]
+        wanted = {key: target.get(key) for key in controls_framework.IDENTITY_KEYS}
+        matches = [
+            info for info in inventory
+            if isinstance(info, dict)
+            and controls_framework.identity(info) == wanted
+            and family.device_for(info.get("vendor_id"), info.get("product_id"), info.get("product_string"), probe=False)
+            and families.proven(family, info)
+        ]
+        if len(matches) != 1 or hid is None:
+            return dict(refused, error="control_target_changed")
+        dev = hid_guard.open_device(NAME, allowed_paths=(matches[0]["path"],))
+        try:
+            dev.open_path(matches[0]["path"])
+        except (OSError, ValueError):
+            return dict(refused, error="control_read_failed")
+        try:
+            return controls_framework.execute(dev, family, matches[0], target, op, value, self._clock)
+        finally:
+            try:
+                dev.close()
+            except OSError:
+                pass
 
     def diagnostics(self):
         return list(self._diag)

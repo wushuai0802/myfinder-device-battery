@@ -1012,7 +1012,9 @@ PROVIDER_WRITE_CAPABILITIES = MappingProxyType({
     "eweadn_x98_8k": replace(QUERY_OUTPUT,
         write_validator=_eweadn_x98_write_validator,
         feature_validator=_X98_FORBID_FEATURE),
-    "families": CONTROL_BOTH,
+    "families": replace(CONTROL_BOTH,
+        control_ops=frozenset({"set_polling_rate", "set_backlight"}),
+        control_write_budget=4),
     "flydigi": replace(QUERY_OUTPUT,
         write_validator=_flydigi_write_validator,
         feature_validator=_FLYDIGI_FORBID_FEATURE),
@@ -1764,9 +1766,16 @@ def poll_floor_gap_summary() -> str:
     return "\n".join(lines)
 
 
+def _families_control_check(op: str) -> Tuple[Optional[FrameCheck], Optional[FrameCheck]]:
+    from families import controls as fam_controls
+
+    return fam_controls.frame_validators(op)
+
+
 # provider -> (operation -> (Output check, Feature check)). These run after the provider's own
 # validators, so they can only narrow a lane. An operation without an entry here stays closed.
 _CONTROL_CHECKS: dict[str, Callable[[str], Tuple[Optional[FrameCheck], Optional[FrameCheck]]]] = {
+    "families": _families_control_check,
     "logitech": lambda op: (_logitech_control_check(op), None),
     "razer": lambda op: (
         _forbid_output_write("Razer"),

@@ -321,7 +321,7 @@ DPI_PROVIDERS = {
 }
 # Architecture v2 (C4): families join only when a reviewed adapter is listed in
 # families.dpi.ADAPTERS; with none, the families write path does not exist.
-from families import dpi as _family_dpi  # noqa: E402
+from families import controls as _family_controls, dpi as _family_dpi  # noqa: E402
 if _family_dpi.vendor_ids():
     DPI_PROVIDERS["families"] = _family_dpi.vendor_ids()
 
@@ -1243,10 +1243,13 @@ def normalise(status, previous, now, cached=False, device_pack=EMPTY_PACK):
     pack_ops = set()
     if (pack_model and online and not cached and not status.family_probe
             and status.pack_version == device_pack.version and status.physical_id):
-        for target, allowed in ((status.dpi_target, {"set_dpi"}), (status.control_target, set(CONTROL_FIELDS))):
+        for target, allowed, checker in (
+            (status.dpi_target, {"set_dpi"}, _family_dpi.pack_operations),
+            (status.control_target, set(CONTROL_FIELDS), _family_controls.pack_operations),
+        ):
             if (isinstance(target, dict) and target.get("physical_id") == status.physical_id
                     and status.model_reference == "family:" + str(target.get("family"))):
-                pack_ops.update(_family_dpi.pack_operations(device_pack, status.source, target) & allowed)
+                pack_ops.update(checker(device_pack, status.source, target) & allowed)
     if pack_model:
         from catalog import load_catalog
         verification_level = status.verification_level or "C"
@@ -1483,10 +1486,11 @@ def _pack_command_allowed(pack, name, selected, target, op):
     if not isinstance(target, dict):
         return False
     if "packVersion" in target:
-        if op not in _family_dpi.pack_operations(pack, name, target):
+        checker = _family_dpi if op == "set_dpi" else _family_controls
+        if op not in checker.pack_operations(pack, name, target):
             return False
-        identity = {k: target.get(k) for k in _family_dpi.IDENTITY_KEYS}
-        return sum(_family_dpi.identity(info) == identity for info in selected) == 1
+        identity = {k: target.get(k) for k in checker.IDENTITY_KEYS}
+        return sum(checker.identity(info) == identity for info in selected) == 1
     # A legacy profile or an attempt to strip the binding never inherits a write path.
     return not any((e.provider == name and e.match.matches(info)) for e in pack.entries for info in selected) and not any(
         (info.get("vendor_id"), info.get("product_id")) in ref.pairs

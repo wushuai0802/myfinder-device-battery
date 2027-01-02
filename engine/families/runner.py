@@ -132,6 +132,12 @@ def query_validators(family, reads, output_length, read_dpi):
         adapter = dpi.adapter_for(family)
         if adapter is not None and hasattr(adapter, "query_frames"):
             outputs.update(adapter.query_frames())
+    from . import controls as ctrl_framework
+    ctrl_adapter = ctrl_framework.adapter_for(family)
+    if ctrl_adapter is not None and hasattr(ctrl_adapter, "query_frames"):
+        outputs.update(ctrl_adapter.query_frames())
+    if ctrl_adapter is not None and hasattr(ctrl_adapter, "query_feature_frames"):
+        features.update(ctrl_adapter.query_feature_frames())
     for read in exchanges:
         if read.transport not in ("output", "feature"):
             continue
