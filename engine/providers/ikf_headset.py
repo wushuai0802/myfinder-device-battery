@@ -5,6 +5,11 @@ DEVICE_CONSTANTS VENDOR_ID 0x38B1, USAGE_PAGE 0xFF00, USAGE 0x0001,
 REPORT_ID {OUT: 2, INPUT: 3}, HID_PACKET_SIZE 64):
 - 38B1:3419: iKF-V11 Pro 2.0 / Pro+ 2.4G receiver (#1253, #1219, #1086)
 - 38B1:3412: iKF LinkCodec default receiver
+- 38B1:341A: iKF-V11 Turbo (#3334)
+- 38B1:3418: iKF-影刺 Pro (#2909); official iKF Hub 1.4.21 `HidLog-2027-01-02.txt`
+  records the same battery replies on FF00:0001:
+  `03 55 80 00 08 00 FF 2C 04 0C 64 00 00 AA` (100%) and
+  `03 55 80 00 08 00 FF 30 04 0C 5A 00 00 AA` (90%, attribute 0x0C direct reply).
 
 Never opens sibling FF02:0002 collections. Requires resolved USB parent, unique
 FF00:0001, and runtime descriptor proof of Output Report 0x02 (64B) and Input
@@ -35,6 +40,7 @@ PIDS = {
     0x3419: "iKF-V11 Pro 2.0",
     0x3412: "iKF Headset",
     0x341A: "iKF-V11 Turbo",
+    0x3418: "iKF-影刺 Pro",
 }
 COLLECTION = (0xFF00, 0x0001)
 REPORT_ID_OUT = 0x02

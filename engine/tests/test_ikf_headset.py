@@ -1,4 +1,4 @@
-"""Synthetic HID fixtures for iKF LinkCodec headsets (38B1:3419 / 3412)."""
+"""Synthetic HID fixtures for iKF LinkCodec headsets (38B1:3419 / 3412 / 341A / 3418)."""
 from contextlib import contextmanager
 from pathlib import Path
 import sys
@@ -140,6 +140,29 @@ class IkfHeadsetTests(unittest.TestCase):
         self.assertEqual((statuses[0].name, statuses[0].level, statuses[0].verification_level), ("iKF-V11 Turbo", 73, "C"))
         self.assertEqual(bus.opened, [b"ikf-341a-ff00"])
         self.assertEqual(bus.writes, [(b"ikf-341a-ff00", I.REQUEST)])
+
+    def test_ikf_yingci_pro_3418_parses_official_hub_captured_replies(self):
+        # Official iKF Hub 1.4.21, HidLog-2027-01-02.txt, 38B1:3418 "iKF-影刺 Pro"
+        # (FF00:0001 Report 0x03, attribute 0x0C direct reply: level, 00, 00).
+        for frame_hex, expected in (
+            ("035580000800ff2c040c640000aa", 100),   # 00:17:27.684
+            ("035580000800ff30040c5a0000aa", 90),    # 03:21:02.011
+        ):
+            with self.subTest(expected=expected):
+                frame = bytes.fromhex(frame_hex).ljust(64, b"\x00")
+                self.assertEqual(I.parse_reply(frame), expected)
+
+    def test_ikf_yingci_pro_3418_reads_ff00_and_skips_ff02(self):
+        phys = r"pnp:usb\vid_38b1&pid_3418&mi_04\4150354c30393601"
+        sibling_ff02 = entry(pid=0x3418, product_string="iKF-影刺 Pro", usage_page=0xFF02, usage=0x0002, path=b"ikf-3418-ff02", physical=phys)
+        target_ff00 = entry(pid=0x3418, product_string="iKF-影刺 Pro", path=b"ikf-3418-ff00", physical=phys)
+        with fixture([ikf_battery_reply(left=90, right=0, via_read_prop=False)], [sibling_ff02, target_ff00]) as bus:
+            statuses = I.IkfHeadsetProvider().poll()
+        self.assertEqual(len(statuses), 1)
+        self.assertEqual((statuses[0].name, statuses[0].level, statuses[0].kind, statuses[0].verification_level), ("iKF-影刺 Pro", 90, "headset", "C"))
+        self.assertFalse(statuses[0].charging_known)
+        self.assertEqual(bus.opened, [b"ikf-3418-ff00"])
+        self.assertEqual(bus.writes, [(b"ikf-3418-ff00", I.REQUEST)])
 
 
 if __name__ == "__main__":

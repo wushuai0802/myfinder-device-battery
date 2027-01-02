@@ -6415,3 +6415,11 @@ Reviewed and not added:
 - **#3391 / #4870　ATK A9 Plus NK 有线模式（`373B:1300`，`engine/providers/pulsar.py` + `topology.py` + `server.py`，Grade C 待实机验证）**：官方 ATK HUB 归档证据（`filter-DJ0h7EXv.js`）登记 `{vendorId:14139, productId:4864 (0x1300), usagePage:65285 (0xFF05), usage:1, name:"ATK A9 Plus NK", mouseCidMid:"2,26", isNearlink:true}`。用户实机诊断确认 `373B:1300` `"ATK A9 PLUS 2.0 NK"` 暴露与 `373B:1216` 相同的 `MI_02 Col04 FF05:0001`（`i:08=64`, `o:08=64`）。已将 `0x1300` 纳入 `NANO_PIDS[0x373B]`、`NANO_WINDOWS_REPORT_IDS` 与 `topology.py` `HidP_InitializeReportForID` 确认分支，并将 `(0x373B, 0x1300) -> (0x373B, 0x1216)` 加入 `CHARGING_TWINS` 与 `WIRED_RECEIVER_TWINS`。
 - **#4885　G-Wolves Fenrir Pro 8K Wireless Mouse-RS 有线模式（`33E4:3619`，`engine/providers/gwolves.py` + `topology.py`，Grade C 待实机验证）**：实机描述符确认 `33E4:3619`（`ver=0511`）暴露与 `33E4:3854`（`#3343`）相同的 `MI_01 Col05 FF02:0002`（`i:08=17`, `o:08=17`），无 65B Feature 报告。已扩展 `topology.py` 严格报告证明与 `gwolves.py` CompX 17B 轮询（有线优先，`via="usb"`，复用既有 `hid_guard` 白名单 `08 04 ... 49`）。
 - **#4887　蓝牙音频设备豁免 `ExternalChargeSpikeGuard`（`engine/server.py`）**：蓝牙 TWS/耳机（`bluetooth`、`airpods_ble`、`blackshark_joybuds_ble` 且 `kind in ("headset", "earbuds", "speaker")`）因入仓/切耳/10% 步进偶发 `10%→100%` 跳变，避免误触发长达 67.5 分钟的「外接充电中 · 电压虚高」锁定。
+
+### 2027-01-02 iKF-影刺 Pro (`38B1:3418`) LinkCodec 捕获 (#2909)
+
+- 官方 iKF Hub 1.4.21（MSI 安装器，`iKF Hub.exe` 23,723,008 字节）的 HID 日志 `C:\Users\wzg\AppData\Roaming\ZHH\iKF Audio\logs\HidLog-2027-01-02.txt` 记录了 `38B1:3418`（`iKF-影刺 Pro`，USB\VID_38B1&PID_3418）在 `MI_04 Col03 FF00:0001`（输入 Report `0x03` = 64B / 输出 Report `0x02` = 64B；另有 `FF02:0002` 从未打开）上的完整问答：
+  - 主机（Report `0x02`）：`02 55 80 00 06 00 FF <seq> 02 FA 0C AA` + 零填充至 64B，与 `ikf_headset.REQUEST`（`seq=0x00`）逐字节一致。
+  - 设备（Report `0x03`）：`03 55 80 00 08 00 FF 2C 04 0C 64 00 00 AA ...`（00:17:27.684，100%）与 `03 55 80 00 08 00 FF 30 04 0C 5A 00 00 AA ...`（03:21:02.011，90%）。
+  - 即属性 `0x0C` 直接应答 `<level> 00 00`：`ikf_headset.parse_reply` 的 `PROP_BATTERY` 分支（取 `vals[0]`）可读出 100 / 90。电量 00:17 起 100%，03:21 降到 90%，回复约每 30s 一次；说明同属 LinkCodec，请求/解析与 V11 Pro 相同。
+- 改动：将 `0x3418: "iKF-影刺 Pro"` 加入 `engine/providers/ikf_headset.py` 的 `PIDS`；拓扑证明、`hid_guard` 精确只读帧白名单与 `FA 0C` 请求无需变化（`known_ids` 自动由 `PIDS` 生成），保留 C 级（`charging_known=False`）待本项目实机端点验证。相关 issue：#2909、#2008、#3577、#761（均报告 38B1:3418 无读数）。
