@@ -2472,6 +2472,12 @@ namespace AtkBatteryTray {
         internal void ExpireFlyoutExitGraceForTest() { flyoutExitGraceUntilMs = -1; }
         internal int WatchTimerIntervalForTest { get { return watchTimer.Interval; } }
         internal bool IsWatchTimerRunningForTest { get { return watchTimer.Enabled; } }
+        internal bool IsEventRefreshTimerRunningForTest { get { return eventRefreshTimer.Enabled; } }
+        internal bool IsFullscreenSettleTimerRunningForTest { get { return fullscreenSettleTimer.Enabled; } }
+
+        internal void HandleLocationChangeForTest(IntPtr changedHwnd, IntPtr foregroundHwnd, IntPtr foregroundRootOwner) {
+            HandleLocationChange(changedHwnd, foregroundHwnd, foregroundRootOwner);
+        }
 
         internal static bool ShouldKeepWatchTimerRunning(
             TaskbarEnvironmentSnapshot snap,
@@ -2502,6 +2508,33 @@ namespace AtkBatteryTray {
             if (IsDisposed || Disposing || dragging || !watching) return;
             eventRefreshTimer.Stop();
             eventRefreshTimer.Start();
+        }
+
+        void ScheduleCoalescedEventRefresh() {
+            if (IsDisposed || Disposing || dragging || !watching) return;
+            if (!eventRefreshTimer.Enabled) eventRefreshTimer.Start();
+        }
+
+        void HandleLocationChange(IntPtr hwnd, IntPtr fg, IntPtr fgRoot) {
+            bool invalidateButtons;
+            if (!DesktopDisplayWatch.ShouldLocationChangeRefreshOverlay(hwnd, lastKnownTaskbarHwnd, fg, fgRoot, out invalidateButtons)) {
+                return;
+            }
+            if (invalidateButtons) {
+                TaskbarEnvironmentProbe.InvalidateButtonBoundsCache();
+                ScheduleEventRefresh();
+                return;
+            }
+            if (!overlayVisible) {
+                string st = lastPlacement != null ? lastPlacement.StatusCode : null;
+                if (watching && (st == "fullscreen_hidden" || st == "taskbar_hidden")) {
+                    if (!fullscreenSettleTimer.Enabled) ScheduleFullscreenSettle();
+                } else if (watching) {
+                    ScheduleCoalescedEventRefresh();
+                }
+                return;
+            }
+            ScheduleCoalescedEventRefresh();
         }
 
         protected override bool ShowWithoutActivation { get { return true; } }
@@ -2703,9 +2736,10 @@ namespace AtkBatteryTray {
             try {
                 if (IsDisposed || Disposing || dragging || !IsHandleCreated) return;
                 if (eventType == EVENT_OBJECT_LOCATIONCHANGE) {
-                    if (idObject != OBJID_WINDOW || hwnd == IntPtr.Zero || hwnd != lastKnownTaskbarHwnd) return;
-                    TaskbarEnvironmentProbe.InvalidateButtonBoundsCache();
-                    ScheduleEventRefresh();
+                    if (idObject != OBJID_WINDOW || hwnd == IntPtr.Zero) return;
+                    IntPtr fg = DesktopDisplayWatch.GetForegroundWindowHandle();
+                    IntPtr fgRoot = fg != IntPtr.Zero ? DesktopDisplayWatch.GetRootOwnerHandle(fg) : IntPtr.Zero;
+                    HandleLocationChange(hwnd, fg, fgRoot);
                     return;
                 }
                 if (eventType == EVENT_OBJECT_REORDER) {

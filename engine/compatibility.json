@@ -534,7 +534,7 @@
       ],
       "verificationLevel": "C",
       "source": "engine/providers/ikf_headset.py",
-      "matchScope": "协议已接入，待本项目实机验证；仅38B1:3419（#1253/#1219/#1086，iKF-V11 Pro 2.0/Pro+）、38B1:341A（#3334 iKF-V11 Turbo）、38B1:3418（#2909 iKF-影刺 Pro）与38B1:3412，须解析匹配VID/PID的原生pnp:usb父设备与唯一FF00:0001集合（绝不打开FF02:0002），且运行时逐ID证明Output 02=64B与Input 03=64B；仅发送一次只读iKF Hub LinkCodec get_battery请求（02 55 80 00 06 00 FF 00 02 FA 0C AA补零至64B，不重试写），解析属性12（1..100%电量，拒绝回显与0占位）；充电态待实机对照确认暂标未知。3418 影刺 Pro 已有官方 iKF Hub 1.4.21 的 HidLog-2027-01-02.txt 协议记录：对同一查询以 03 55 80 00 08 00 FF <seq> 04 0C 64/5A 00 00 AA 直接应答（100%→90%），与 ikf_headset.parse_reply 的属性 0x0C 分支一致，仍待本项目实机验证",
+      "matchScope": "仅38B1:3419（#1253/#1219/#1086，iKF-V11 Pro 2.0/Pro+）、38B1:341A（#3334 iKF-V11 Turbo）、38B1:3418（#2909 iKF-影刺 Pro）与38B1:3412，须解析匹配VID/PID的原生pnp:usb父设备与唯一FF00:0001集合（绝不打开FF02:0002），且运行时逐ID证明Output 02=64B与Input 03=64B；仅发送一次只读iKF Hub LinkCodec get_battery请求（02 55 80 00 06 00 FF 00 02 FA 0C AA补零至64B，不重试写），解析属性12（1..100%电量，拒绝回显与0占位）；充电态待实机对照确认暂标未知。3418 影刺 Pro 已有官方 iKF Hub 1.4.21 的 HidLog-2027-01-02.txt 协议记录：对同一查询以 03 55 80 00 08 00 FF <seq> 04 0C 64/5A 00 00 AA 直接应答（100%→90%），与 ikf_headset.parse_reply 的属性 0x0C 分支一致，仍待本项目实机验证",
       "reference": "engine/upstream-protocols.md#batch-11-29-wave-5-ikf-v11-pro-20pro-pmo-aurora-80--p75--wave75--pmo-80-thunderobot-ml6pro-and-jbl-quantum-tws"
     },
     {

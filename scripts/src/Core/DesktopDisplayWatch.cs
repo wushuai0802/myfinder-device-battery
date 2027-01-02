@@ -340,17 +340,63 @@ namespace AtkBatteryTray {
             return false;
         }
 
+        internal static IntPtr GetForegroundWindowHandle() {
+            return GetForegroundWindow();
+        }
+
+        internal static IntPtr GetRootOwnerHandle(IntPtr hwnd) {
+            return hwnd == IntPtr.Zero ? IntPtr.Zero : GetAncestor(hwnd, GA_ROOTOWNER);
+        }
+
+        internal static bool RectCoversMonitor(Rectangle windowRect, Rectangle monitorBounds) {
+            return windowRect.Width > 0 && windowRect.Height > 0 &&
+                monitorBounds.Width > 0 && monitorBounds.Height > 0 &&
+                (long)windowRect.Left <= (long)monitorBounds.Left + 4L &&
+                (long)windowRect.Top <= (long)monitorBounds.Top + 4L &&
+                (long)windowRect.Right >= (long)monitorBounds.Right - 4L &&
+                (long)windowRect.Bottom >= (long)monitorBounds.Bottom - 4L;
+        }
+
+        internal static bool ShouldLocationChangeRefreshOverlay(
+            IntPtr changedHwnd,
+            IntPtr taskbarHwnd,
+            IntPtr foregroundHwnd,
+            IntPtr foregroundRootOwner,
+            out bool invalidateTaskbarButtons) {
+            invalidateTaskbarButtons = false;
+            if (changedHwnd == IntPtr.Zero) return false;
+            if (taskbarHwnd != IntPtr.Zero && changedHwnd == taskbarHwnd) {
+                invalidateTaskbarButtons = true;
+                return true;
+            }
+            if (foregroundHwnd != IntPtr.Zero && changedHwnd == foregroundHwnd) return true;
+            if (foregroundRootOwner != IntPtr.Zero && changedHwnd == foregroundRootOwner) return true;
+            return false;
+        }
+
+        static bool TryReadWindowVisibleRect(IntPtr hwnd, out Rectangle rect) {
+            rect = Rectangle.Empty;
+            NativeRect nr = new NativeRect();
+            try {
+                if (DwmGetWindowAttribute(hwnd, 9, out nr, Marshal.SizeOf(typeof(NativeRect))) == 0 &&
+                    nr.Right > nr.Left && nr.Bottom > nr.Top) {
+                    rect = nr.ToRectangle();
+                    return true;
+                }
+            } catch (EntryPointNotFoundException ex) { AtkBattery.SafeDiagnostic.Transition("display_watch", "dwm_rect_" + ex.GetType().Name); }
+              catch (DllNotFoundException ex) { AtkBattery.SafeDiagnostic.Transition("display_watch", "dwm_rect_" + ex.GetType().Name); }
+            if (!GetWindowRect(hwnd, out nr)) return false;
+            rect = nr.ToRectangle();
+            return rect.Width > 0 && rect.Height > 0;
+        }
+
         internal static DisplayObstruction Evaluate(ForegroundSnapshot snap) {
             if (snap == null || !snap.HasWindow) return DisplayObstruction.None;
             if (snap.IsOwnProcess || snap.IsShellOrDesktop || !snap.IsVisible || snap.IsMinimized) return DisplayObstruction.None;
             if (!snap.SameMonitor) return DisplayObstruction.None;
 
             bool hasValidWindowRect = snap.WindowRect.Width > 0 && snap.WindowRect.Height > 0;
-            bool coversFullMonitor = hasValidWindowRect && snap.MonitorBounds.Width > 0 && snap.MonitorBounds.Height > 0 &&
-                (long)snap.WindowRect.Left <= (long)snap.MonitorBounds.Left + 4L &&
-                (long)snap.WindowRect.Top <= (long)snap.MonitorBounds.Top + 4L &&
-                (long)snap.WindowRect.Right >= (long)snap.MonitorBounds.Right - 4L &&
-                (long)snap.WindowRect.Bottom >= (long)snap.MonitorBounds.Bottom - 4L;
+            bool coversFullMonitor = RectCoversMonitor(snap.WindowRect, snap.MonitorBounds);
 
             if (coversFullMonitor) return DisplayObstruction.Fullscreen;
 
@@ -401,7 +447,9 @@ namespace AtkBatteryTray {
             IntPtr fg = GetForegroundWindow();
             if (fg == IntPtr.Zero) return snap;
             snap.HasWindow = true;
-            if (fg == GetShellWindow() || fg == GetDesktopWindow()) {
+            IntPtr shellWnd = GetShellWindow();
+            IntPtr desktopWnd = GetDesktopWindow();
+            if (fg == shellWnd || fg == desktopWnd) {
                 snap.IsShellOrDesktop = true;
                 return snap;
             }
@@ -422,18 +470,10 @@ namespace AtkBatteryTray {
             snap.IsZoomed = IsZoomed(fg);
             if (!snap.IsVisible || snap.IsMinimized) return snap;
 
-            NativeRect rect = new NativeRect();
-            bool gotRect = false;
-            try {
-                if (DwmGetWindowAttribute(fg, 9, out rect, Marshal.SizeOf(typeof(NativeRect))) == 0 &&
-                    rect.Right > rect.Left && rect.Bottom > rect.Top) {
-                    gotRect = true;
-                }
-            } catch (EntryPointNotFoundException ex) { AtkBattery.SafeDiagnostic.Transition("display_watch", "dwm_rect_" + ex.GetType().Name); }
-              catch (DllNotFoundException ex) { AtkBattery.SafeDiagnostic.Transition("display_watch", "dwm_rect_" + ex.GetType().Name); }
-            if (!gotRect && !GetWindowRect(fg, out rect)) return snap;
+            Rectangle fgRect;
+            if (!TryReadWindowVisibleRect(fg, out fgRect)) return snap;
 
-            snap.WindowRect = rect.ToRectangle();
+            snap.WindowRect = fgRect;
             var targetScreen = widgetScreen ?? Screen.PrimaryScreen;
             IntPtr fgMon, targetMon;
             Rectangle fgMonBounds, fgMonWork, targetBounds, targetWork;
@@ -451,6 +491,35 @@ namespace AtkBatteryTray {
             } else {
                 var fgScreen = Screen.FromHandle(fg);
                 snap.SameMonitor = fgScreen != null && targetScreen != null && fgScreen.Bounds == targetScreen.Bounds;
+            }
+
+            if (!(snap.SameMonitor && RectCoversMonitor(snap.WindowRect, snap.MonitorBounds))) {
+                IntPtr rootOwner = GetAncestor(fg, GA_ROOTOWNER);
+                if (rootOwner != IntPtr.Zero && rootOwner != fg && rootOwner != shellWnd && rootOwner != desktopWnd) {
+                    uint ownerPid;
+                    GetWindowThreadProcessId(rootOwner, out ownerPid);
+                    if ((int)ownerPid != OwnProcessId && IsWindowVisible(rootOwner) && !IsIconic(rootOwner)) {
+                        cls.Length = 0;
+                        bool ownerIsShell = (GetClassName(rootOwner, cls, cls.Capacity) > 0 && IsShellClassName(cls.ToString())) ||
+                            IsShellFlyoutProcess(rootOwner);
+                        Rectangle ownerRect;
+                        if (!ownerIsShell && TryReadWindowVisibleRect(rootOwner, out ownerRect)) {
+                            IntPtr ownerMon;
+                            Rectangle ownerMonBounds, ownerMonWork;
+                            bool ownerSameMonitor;
+                            if (TryGetMonitorRects(rootOwner, out ownerMon, out ownerMonBounds, out ownerMonWork) && gotTargetMon) {
+                                ownerSameMonitor = ownerMon == targetMon;
+                            } else {
+                                var ownerScreen = Screen.FromHandle(rootOwner);
+                                ownerSameMonitor = ownerScreen != null && targetScreen != null && ownerScreen.Bounds == targetScreen.Bounds;
+                            }
+                            if (ownerSameMonitor && RectCoversMonitor(ownerRect, snap.MonitorBounds)) {
+                                snap.WindowRect = ownerRect;
+                                snap.SameMonitor = true;
+                            }
+                        }
+                    }
+                }
             }
             return snap;
         }

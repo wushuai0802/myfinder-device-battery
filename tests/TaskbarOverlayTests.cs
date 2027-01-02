@@ -1863,6 +1863,7 @@ static class TaskbarOverlayTests {
         Run("RC8-C studio shell toggle and TWS vector bolt rendering", StudioShellToggleAndTwsVectorBoltRendering);
         Run("v2.3.1 issue triage: startupVerifyTimer, display-off gate, and taskbar feedback diagnostic", IssueTriageV231Hardening);
         Run("#4685 transparent taskbar pill hit backing prevents click-through", TransparentHitBacking4685);
+        Run("#4930 in-place fullscreen location change hides and restores taskbar overlay", InPlaceFullscreenLocationChangeRegression4930);
         Run("Taskbar overlay visual showcase render", RenderShowcasePng);
 
         Console.WriteLine(checks + " checks, " + failures + " failed groups");
@@ -3094,6 +3095,120 @@ static class TaskbarOverlayTests {
                 Color edgeBg = bmp.GetPixel(0, 0);
                 Check(edgeBg.A == 0, "#4685 TaskbarOverlayRenderer.Paint leaves outer corner transparent");
             }
+        }
+    }
+
+    static void PumpUntil(Func<bool> condition, int timeoutMs) {
+        var sw = System.Diagnostics.Stopwatch.StartNew();
+        while (sw.ElapsedMilliseconds < timeoutMs) {
+            Application.DoEvents();
+            if (condition()) return;
+            System.Threading.Thread.Sleep(15);
+        }
+        Application.DoEvents();
+    }
+
+    static void InPlaceFullscreenLocationChangeRegression4930() {
+        Rectangle primary = new Rectangle(0, 0, 1920, 1080);
+        Check(DesktopDisplayWatch.RectCoversMonitor(primary, primary), "#4930 exact monitor bounds cover monitor");
+        Check(DesktopDisplayWatch.RectCoversMonitor(new Rectangle(4, 4, 1912, 1072), primary), "#4930 +4px tolerance covers monitor");
+        Check(!DesktopDisplayWatch.RectCoversMonitor(new Rectangle(0, 0, 1920, 1032), primary), "#4930 maximized window leaving taskbar does not cover monitor");
+        Check(!DesktopDisplayWatch.RectCoversMonitor(new Rectangle(1920, 0, 1920, 1080), primary), "#4930 secondary monitor window does not cover primary monitor");
+
+        IntPtr taskbarHwnd = new IntPtr(0x1001);
+        IntPtr playerHwnd = new IntPtr(0x2002);
+        IntPtr popupHwnd = new IntPtr(0x2003);
+        IntPtr otherHwnd = new IntPtr(0x3003);
+        bool invButtons;
+
+        Check(DesktopDisplayWatch.ShouldLocationChangeRefreshOverlay(taskbarHwnd, taskbarHwnd, playerHwnd, playerHwnd, out invButtons) && invButtons,
+            "#4930 taskbar location change refreshes and invalidates button cache");
+        Check(DesktopDisplayWatch.ShouldLocationChangeRefreshOverlay(playerHwnd, taskbarHwnd, playerHwnd, playerHwnd, out invButtons) && !invButtons,
+            "#4930 foreground window location change refreshes without invalidating taskbar buttons");
+        Check(DesktopDisplayWatch.ShouldLocationChangeRefreshOverlay(playerHwnd, taskbarHwnd, popupHwnd, playerHwnd, out invButtons) && !invButtons,
+            "#4930 root owner location change refreshes when owned popup holds focus");
+        Check(!DesktopDisplayWatch.ShouldLocationChangeRefreshOverlay(otherHwnd, taskbarHwnd, playerHwnd, playerHwnd, out invButtons) && !invButtons,
+            "#4930 unrelated background window location change is ignored");
+        Check(!DesktopDisplayWatch.ShouldLocationChangeRefreshOverlay(IntPtr.Zero, taskbarHwnd, playerHwnd, playerHwnd, out invButtons) && !invButtons,
+            "#4930 zero HWND is ignored");
+
+        var origPref = DeviceSettings.Current.Clone();
+        string settingsPath = Path.Combine(output, "taskbar-4930-settings.json");
+        try {
+            var pref = DeviceSettings.Current.Clone();
+            pref.TaskbarOverlay.Enabled = true;
+            pref.TaskbarOverlay.ShowIcons = true;
+            DeviceSettings.UseTransientConfiguration(pref);
+
+            DisplayObstruction currentObs = DisplayObstruction.None;
+            var snapFactory = new Func<TaskbarEnvironmentSnapshot>(delegate {
+                var snap = MakeValidBottomBar();
+                snap.TaskbarHwnd = taskbarHwnd;
+                snap.Obstruction = currentObs;
+                return snap;
+            });
+            var commitFunc = new TaskbarOverlayCommitFunc(delegate(IntPtr hwnd, Point loc, Size logical, float scale, byte opacity, Action<Graphics, SizeF> paint, out int err) {
+                err = 0;
+                return true;
+            });
+
+            using (var owner = new TrayContext(
+                false,
+                delegate(bool b) { return new MouseSnapshot { Battery = new BatteryReading { Percent = 77, TimestampUtc = DateTime.UtcNow } }; },
+                delegate(int s) { return null; },
+                null, null, false, null, null, null, delegate { return false; },
+                null, null, null, null,
+                delegate(AudioBindings s) { DeviceSettings.SaveBindings(settingsPath, s); DeviceSettings.UseTransientConfiguration(s); })) {
+                ((System.Windows.Forms.Timer)Field(owner, "refresh")).Stop();
+                owner.Current = new BatteryReading { Percent = 77, TimestampUtc = DateTime.UtcNow };
+                owner.NativeMousePresent = true;
+
+                using (var form = new TaskbarBatteryOverlayForm(owner, snapFactory, commitFunc, new TaskbarOverlayRecoveryPolicy(), null)) {
+                    form.StartWatching();
+                    Application.DoEvents();
+                    Check(form.OverlayVisible && !form.IsWatchTimerRunningForTest && !form.IsEventRefreshTimerRunningForTest,
+                        "#4930 idle overlay stays timer-stopped (0% idle CPU)");
+
+                    form.HandleLocationChangeForTest(otherHwnd, playerHwnd, playerHwnd);
+                    Check(!form.IsEventRefreshTimerRunningForTest && !form.IsWatchTimerRunningForTest,
+                        "#4930 unrelated window location change does not wake refresh timer");
+
+                    currentObs = DisplayObstruction.Fullscreen;
+                    form.HandleLocationChangeForTest(playerHwnd, playerHwnd, playerHwnd);
+                    Check(form.IsEventRefreshTimerRunningForTest,
+                        "#4930 foreground in-place fullscreen resize wakes coalesced eventRefreshTimer");
+                    PumpUntil(delegate { return !form.OverlayVisible && form.LastPlacement != null && form.LastPlacement.StatusCode == "fullscreen_hidden"; }, 800);
+                    Check(!form.OverlayVisible && form.LastPlacement.StatusCode == "fullscreen_hidden",
+                        "#4930 overlay hides automatically on in-place fullscreen");
+
+                    currentObs = DisplayObstruction.None;
+                    form.HandleLocationChangeForTest(playerHwnd, popupHwnd, playerHwnd);
+                    Check(form.IsFullscreenSettleTimerRunningForTest,
+                        "#4930 root-owner resize while fullscreen_hidden schedules fullscreen settle check");
+                    PumpUntil(delegate { return form.OverlayVisible && form.LastPlacement != null && form.LastPlacement.StatusCode == "ready"; }, 1000);
+                    Check(form.OverlayVisible && form.LastPlacement.StatusCode == "ready",
+                        "#4930 overlay restores automatically after exiting in-place fullscreen via root owner");
+
+                    currentObs = DisplayObstruction.Fullscreen;
+                    form.HandleLocationChangeForTest(playerHwnd, popupHwnd, playerHwnd);
+                    Check(form.IsEventRefreshTimerRunningForTest,
+                        "#4930 root-owner fullscreen resize while owned popup is focused wakes eventRefreshTimer");
+                    PumpUntil(delegate { return !form.OverlayVisible && form.LastPlacement != null && form.LastPlacement.StatusCode == "fullscreen_hidden"; }, 800);
+                    Check(!form.OverlayVisible && form.LastPlacement.StatusCode == "fullscreen_hidden",
+                        "#4930 overlay hides via owned popup root-owner resize");
+
+                    currentObs = DisplayObstruction.None;
+                    form.HandleLocationChangeForTest(playerHwnd, playerHwnd, playerHwnd);
+                    Check(form.IsFullscreenSettleTimerRunningForTest,
+                        "#4930 foreground resize exit schedules fullscreen settle check");
+                    PumpUntil(delegate { return form.OverlayVisible && form.LastPlacement != null && form.LastPlacement.StatusCode == "ready"; }, 1000);
+                    Check(form.OverlayVisible && form.LastPlacement.StatusCode == "ready",
+                        "#4930 overlay restores cleanly after direct foreground exit");
+                }
+                owner.ExitThread();
+            }
+        } finally {
+            DeviceSettings.UseTransientConfiguration(origPref);
         }
     }
 }
