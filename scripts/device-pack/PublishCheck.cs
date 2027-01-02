@@ -14,7 +14,7 @@ internal static class PublishCheck {
     static int Main(string[] args){
         try{
             if(args[0]=="sources"){
-                Console.WriteLine(DevicePackTrust.GitHub);Console.WriteLine(DevicePackTrust.Mirror);return 0;
+                Console.WriteLine(DevicePackTrust.GitHub);Console.WriteLine(DevicePackTrust.Mirror);Console.WriteLine(DevicePackTrust.PagesMirror);return 0;
             }
             if(args[0]=="validate"){
                 DevicePackValidation.Validate(Read(args[1],DevicePackTrust.MaxPackBytes));return 0;

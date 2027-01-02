@@ -12,7 +12,7 @@ function Reset-Remote {
     $global:release=$null;$global:assets=@()
     $global:calls=New-Object 'Collections.Generic.List[object]'
     $global:downloads=New-Object 'Collections.Generic.List[string]'
-    $global:collision=$false;$global:assetReads=0;$global:tamper='';$global:stale=$false;$global:apiFail=$false
+    $global:collision=$false;$global:assetReads=0;$global:tamper='';$global:stale=$false;$global:apiFail=$false;$global:mirrorNetFail=$false
     Write-Json $source ([ordered]@{entries=@();disabled=@()})
 }
 # Shadow all network access; unexpected operations fail closed.
@@ -52,20 +52,22 @@ function gh {
 }
 function Invoke-WebRequest {
     param([switch]$UseBasicParsing,[string]$Uri,[string]$OutFile,[int]$TimeoutSec)
-    Assert ($Uri.StartsWith('https://github.com/test-owner/test-repo/releases/download/device-pack/') -or $Uri.StartsWith('https://fb.ugnas.cc/device-pack/v1/')) 'only expected source URLs downloaded'
+    $allowed=$Uri.StartsWith('https://github.com/test-owner/test-repo/releases/download/device-pack/') -or $Uri.StartsWith('https://fb.ugnas.cc/device-pack/v1/') -or ($global:mirrorNetFail -and $Uri.StartsWith('https://myfinder-fb.pages.dev/device-pack/v1/'))
+    Assert $allowed 'only expected source URLs downloaded'
     $global:downloads.Add($Uri);$name=$Uri.Split('/')[-1]
+    if($global:mirrorNetFail -and $Uri -like '*fb.ugnas.cc*'){throw 'Simulated local TLS failure on primary mirror'}
     Copy-Item -LiteralPath (Join-Path $global:remoteRoot $name) -Destination $OutFile
     if($global:stale -and $Uri -like '*fb.ugnas.cc*latest.json'){
         $value=Get-Content -Raw -LiteralPath $OutFile | ConvertFrom-Json
         $value.packVersion--;$value.file='device-pack-v1-'+$value.packVersion+'.json';Write-Json $OutFile $value
     }
-    if($global:tamper -and $Uri -like '*fb.ugnas.cc*' -and $name.EndsWith($global:tamper)){[IO.File]::WriteAllText($OutFile,'corrupt',$utf8)}
+    if($global:tamper -and ($Uri -like '*fb.ugnas.cc*' -or ($global:mirrorNetFail -and $Uri -like '*myfinder-fb.pages.dev*')) -and $name.EndsWith($global:tamper)){[IO.File]::WriteAllText($OutFile,'corrupt',$utf8)}
 }
-function Publish([switch]$DryRun){
+function Publish([switch]$DryRun,[switch]$FallbackMirrorOnNetworkError){
     $oldTemp=$env:TEMP;$oldTmp=$env:TMP
     try{
         $env:TEMP=$publisherTemp;$env:TMP=$publisherTemp
-        & $publisher -PrivateKeyPath $key -Repository test-owner/test-repo -DryRun:$DryRun
+        & $publisher -PrivateKeyPath $key -Repository test-owner/test-repo -DryRun:$DryRun -FallbackMirrorOnNetworkError:$FallbackMirrorOnNetworkError
     }finally{
         $env:TEMP=$oldTemp;$env:TMP=$oldTmp
         Assert (@(Get-ChildItem -LiteralPath $publisherTemp -Directory -Filter 'device-pack-publish-*').Count -eq 0) 'publisher cleans temporary files after each invocation'
@@ -152,6 +154,10 @@ try {
     Assert ($true) 'stale mirror pointer only warns'
     Reset-Remote;$global:tamper='.sig';Must-Fail {Publish} 'downloaded mirror signature is checked'
     Reset-Remote;$global:tamper='.json';Must-Fail {Publish} 'downloaded mirror digest is checked'
+    Reset-Remote;$global:mirrorNetFail=$true;Must-Fail {Publish} 'primary mirror TLS failure fails closed without opt-in fallback'
+    Reset-Remote;$global:mirrorNetFail=$true;Publish -FallbackMirrorOnNetworkError | Out-Null
+    Assert (@($global:downloads | Where-Object {$_ -like 'https://myfinder-fb.pages.dev/device-pack/v1/*'}).Count -eq 3) 'opt-in fallback downloads pointer, pack and signature from PagesMirror'
+    Reset-Remote;$global:mirrorNetFail=$true;$global:tamper='.sig';Must-Fail {Publish -FallbackMirrorOnNetworkError} 'tampered fallback mirror signature is rejected'
     Assert ((Get-FileHash -LiteralPath $key).Hash -eq $keyHash) 'private key remains unchanged'
     Assert (@(Get-ChildItem -LiteralPath $publisherTemp -Directory -Filter 'device-pack-publish-*').Count -eq 0) 'publisher cleans temporary files on success and failure'
     Write-Output ("PASS $global:checks device-pack publication checks; fake gh/HTTP and ephemeral key only.")

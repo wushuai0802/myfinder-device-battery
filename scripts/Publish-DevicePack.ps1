@@ -2,6 +2,7 @@
     [Parameter(Mandatory=$true)][string]$PrivateKeyPath,
     [switch]$DryRun,
     [switch]$NotifyQqVip,
+    [switch]$FallbackMirrorOnNetworkError,
     [ValidatePattern('^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$')]
     [string]$Repository='wushuai0802/myfinder-device-battery'
 )
@@ -46,6 +47,7 @@ try {
     $urls=@(Invoke-PackCheck @('sources'))
     $github="https://github.com/$Repository/releases/download/$tag/"
     $mirror=$urls[1]
+    $pagesMirror=if($urls.Count -ge 3){$urls[2]}else{''}
     $python=Join-Path $root 'engine/runtime/python.exe'
     if(-not (Test-Path -LiteralPath $python)){$python=(Get-Command python -ErrorAction Stop).Source}
     # Reject malformed source before any network operation, including row errors.
@@ -101,9 +103,23 @@ try {
     foreach($base in @($github,$mirror)){
         $directory=Join-Path $work ([Guid]::NewGuid().ToString('N'))
         New-Item -ItemType Directory -Path $directory | Out-Null
-        $remotePointer=Get-PackFile $base $pointerName $directory 4096
-        $remotePack=Get-PackFile $base $name $directory 262144
-        $remoteSignature=Get-PackFile $base ($name+'.sig') $directory 4096
+        $verifiedBase=$base
+        try {
+            $remotePointer=Get-PackFile $verifiedBase $pointerName $directory 4096
+            $remotePack=Get-PackFile $verifiedBase $name $directory 262144
+            $remoteSignature=Get-PackFile $verifiedBase ($name+'.sig') $directory 4096
+        } catch {
+            if($base -eq $mirror -and $FallbackMirrorOnNetworkError -and -not [string]::IsNullOrWhiteSpace($pagesMirror)){
+                Write-Warning ('Primary mirror download failed ('+$_.Exception.Message+'); falling back to secondary mirror '+$pagesMirror+' for verification.')
+                Get-ChildItem -LiteralPath $directory -Force | Remove-Item -Force
+                $verifiedBase=$pagesMirror
+                $remotePointer=Get-PackFile $verifiedBase $pointerName $directory 4096
+                $remotePack=Get-PackFile $verifiedBase $name $directory 262144
+                $remoteSignature=Get-PackFile $verifiedBase ($name+'.sig') $directory 4096
+            } else {
+                throw
+            }
+        }
         # Always verify the new immutable pair, including when the mirror pointer is stale.
         $null=Invoke-PackCheck @('verify',$pointer,$remotePack,$remoteSignature)
         $null=Invoke-PackCheck @('pointer',$remotePointer)
