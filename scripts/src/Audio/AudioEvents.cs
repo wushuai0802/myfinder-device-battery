@@ -32,14 +32,14 @@ namespace AtkBattery {
         public interface IVolumeNotifications {[PreserveSig] int OnNotify(IntPtr data);}
         [ComVisible(true),ClassInterface(ClassInterfaceType.None)]
         internal sealed class NotificationListener:IDisposable,IEndpointNotifications,IVolumeNotifications {
-            readonly object gate=new object();readonly Action changed;IMMDeviceEnumerator enumerator;IntPtr endpointPointer,volumePointer;bool endpointRegistered;
+            readonly object gate=new object();readonly Action changed;readonly Action<bool> changedTopology;IMMDeviceEnumerator enumerator;IntPtr endpointPointer,volumePointer;bool endpointRegistered;
             readonly List<object> volumes=new List<object>();volatile bool disposed;int queued,pendingTopology,pendingNotify;string microphoneTarget;
             readonly PropertyChangeThrottle propertyThrottle=new PropertyChangeThrottle(1500);
             internal bool Ready {get;private set;}
             static long MonotonicMilliseconds(){return Stopwatch.GetTimestamp()/Math.Max(1L,Stopwatch.Frequency/1000L);}
-            internal NotificationListener(Action callback){
-                if(callback==null)throw new ArgumentNullException("callback");
-                changed=callback;
+            internal NotificationListener(Action callback){if(callback==null)throw new ArgumentNullException("callback");changed=callback;Initialize();}
+            internal NotificationListener(Action<bool> callback){if(callback==null)throw new ArgumentNullException("callback");changedTopology=callback;Initialize();}
+            void Initialize(){
                 try{
                     enumerator=(IMMDeviceEnumerator)new MMDeviceEnumerator();
                     endpointPointer=Marshal.GetComInterfaceForObject(this,typeof(IEndpointNotifications));
@@ -63,7 +63,8 @@ namespace AtkBattery {
                                 if(disposed)break;
                                 if(rebind)Refresh();
                                 if(disposed)break;
-                                changed();
+                                if(changedTopology!=null)changedTopology(rebind);
+                                else if(changed!=null)changed();
                             }while(!disposed&&(Interlocked.CompareExchange(ref pendingTopology,0,0)!=0||Interlocked.CompareExchange(ref pendingNotify,0,0)!=0));
                         }catch(Exception ex){SafeDiagnostic.Transition("audio_events","signal:"+ex.GetType().Name);}
                         finally{
@@ -101,5 +102,6 @@ namespace AtkBattery {
             public void Dispose(){disposed=true;Ready=false;if(!Monitor.TryEnter(gate,20))return;try{CleanupResourcesLocked();}finally{Monitor.Exit(gate);}}
         }
         internal static NotificationListener Listen(Action changed){return new NotificationListener(changed);}
+        internal static NotificationListener ListenTopology(Action<bool> changed){return new NotificationListener(changed);}
     }
 }
