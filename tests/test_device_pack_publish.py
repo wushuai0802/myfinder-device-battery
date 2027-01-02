@@ -34,13 +34,17 @@ class PublishValidationTests(unittest.TestCase):
         self.assertEqual((pack.diagnostic()["accepted"], pack.rejected), (0, ()))
 
     def test_repo_source_contains_raigor_32c2_0018(self):
-        raw = publish.build(ROOT / "devices/pack/source.json", 2027010201)
+        raw = publish.build(ROOT / "devices/pack/source.json", 2027010202)
         pack = publish.parse_pack(raw)
         self.assertTrue(pack.loaded)
         self.assertEqual(pack.loader, 2)
         self.assertEqual(pack.rejected, ())
         expected = {
-            "raigor_1ea7": {(0x32C2, 0x0018)},
+            "raigor_1ea7": {
+                (0x32C2, 0x0018),
+                (0x32C2, 0x0014),
+                (0x1EA7, 0x0169),
+            },
             "dareu_jm_24g": {
                 (0x260D, 0x1155),
                 (0x260D, 0x1165),
@@ -50,10 +54,12 @@ class PublishValidationTests(unittest.TestCase):
             },
             "huawei_cd28s": {(0x12D1, 0x10DD)},
             "rongyuan": {(0x3151, 0x5054)},
+            "rongyuan_mouse": {(0x374A, 0xA337)},
+            "akko_ff1c": {(0x38EE, 0x0028)},
         }
         actual = {ref.family_id: set(ref.pairs) for ref in pack.family_refs}
         self.assertEqual(actual, expected)
-        self.assertEqual(sum(len(v) for v in actual.values()), 8)
+        self.assertEqual(sum(len(v) for v in actual.values()), 12)
 
     @staticmethod
     def source():

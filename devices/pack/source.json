@@ -10,6 +10,16 @@
           "vendorId": "32C2",
           "productId": "0018",
           "name": "2.4G 无线鼠标（32C2:0018）"
+        },
+        {
+          "vendorId": "32C2",
+          "productId": "0014",
+          "name": "2.4G 无线鼠标（32C2:0014）"
+        },
+        {
+          "vendorId": "1EA7",
+          "productId": "0169",
+          "name": "2.4G 无线鼠标（1EA7:0169）"
         }
       ]
     },
@@ -65,6 +75,30 @@
           "productId": "5054",
           "name": "VGN Neon75 Extreme Tri-mode Keyboard",
           "productString": "VGN Neon75 Extreme Tri-mode Keyboard"
+        }
+      ]
+    },
+    {
+      "familyRef": "rongyuan_mouse",
+      "familyRevision": "c8ca42841a87",
+      "devices": [
+        {
+          "vendorId": "374A",
+          "productId": "A337",
+          "name": "VK M5 Super",
+          "productString": "VK M5 Super"
+        }
+      ]
+    },
+    {
+      "familyRef": "akko_ff1c",
+      "familyRevision": "e3192a0fdffe",
+      "devices": [
+        {
+          "vendorId": "38EE",
+          "productId": "0028",
+          "name": "Akko 8K Receiver",
+          "productString": "Akko 8K Receiver"
         }
       ]
     }
