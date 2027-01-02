@@ -4,18 +4,20 @@
 
 Windows 10/11 x64 上的多品牌无线鼠标、键盘、耳机与手柄电量显示工具；原生适配 MyFinder / MyDockFinder，亦可作为独立系统托盘应用与桌面电量插件使用。
 
-> **快速下载（正式版 `v2.4.8` · 开源免费无广告）**
-> - **版本更新说明**：[正式版 `v2.4.8`（Latest）](https://github.com/wushuai0802/myfinder-device-battery/releases/tag/v2.4.8) ｜ [全部版本日志 (`Releases`)](https://github.com/wushuai0802/myfinder-device-battery/releases)（GitHub 仅发布文字说明与源码，不附带 `.zip` / `.exe` 安装包）
-> - **国内高速网盘直下（4 文件极速交付）**（四大网盘目录均**同步提供单文件安装压缩包 `MyFinderDeviceBattery-Setup-v2.4.8-x64.zip` 与内置 RSA-3072 离线签名的绿色便携包 `myfinder-device-battery-v2.4.8-portable-x64.zip`**，任选其一即可）：
+> **快速下载（正式版 `v2.4.9` · 开源免费无广告）**
+> - **版本更新说明**：[正式版 `v2.4.9`（Latest）](https://github.com/wushuai0802/myfinder-device-battery/releases/tag/v2.4.9) ｜ [全部版本日志 (`Releases`)](https://github.com/wushuai0802/myfinder-device-battery/releases)（GitHub 仅发布文字说明与源码，不附带 `.zip` / `.exe` 安装包）
+> - **国内高速网盘直下（4 文件极速交付）**（四大网盘目录均**同步提供单文件安装压缩包 `MyFinderDeviceBattery-Setup-v2.4.9-x64.zip` 与内置 RSA-3072 离线签名的绿色便携包 `myfinder-device-battery-v2.4.9-portable-x64.zip`**，任选其一即可）：
 >   - **夸克网盘**：[点击下载](https://pan.quark.cn/s/830cd77d3acc)
 >   - **百度网盘**：[点击下载](https://pan.baidu.com/s/1q1AgkUwLMsf8ohr4Asol8Q?pwd=w787)（提取码：`w787`）
 >   - **UC 网盘**：[点击下载](https://drive.uc.cn/s/bb1c3997ffb14?public=1)
 >   - **迅雷网盘**：[点击下载](https://pan.xunlei.com/s/VP9CvwNUiYxJtPMf2IFQ0f5YA1?pwd=uigr)（提取码：`uigr`）
 > - **外设与硬件卡片透明图片素材库（可选 · V2.4 · 490 张免水印透明 PNG，四网盘同步）**：[夸克网盘](https://pan.quark.cn/s/018a9a78cdc8) ｜ [百度网盘](https://pan.baidu.com/s/1abpEt_Xmo9ompO5c0cfQpg?pwd=j358)（提取码：`j358`） ｜ [UC 网盘](https://drive.uc.cn/s/dfac4eaa66bb4?public=1) ｜ [迅雷网盘](https://pan.xunlei.com/s/VP9DghgphqGqpcv6IelIwHx9A1?pwd=8u8j)（提取码：`8u8j`）（含 28 张原创 3D 通用模板 + 热门鼠标/键盘/耳机/手柄/麦克风/音箱/显示器/显卡/桌搭配件透明图，支持一键自动匹配，不占主程序体积）
 
-当前源码版本 **2.4.8 正式版**，适用于 Windows 10/11 x64。原生界面使用系统 .NET Framework，发行包内置设备读取组件，无需用户安装 Python、厂商驱动或填写 VID/PID。
+当前源码版本 **2.4.9 正式版**，适用于 Windows 10/11 x64。原生界面使用系统 .NET Framework，发行包内置设备读取组件，无需用户安装 Python、厂商驱动或填写 VID/PID。
 
-`2.4.8` 正式版为 **外设适配扩展、蓝牙音频电量修复与网盘交付升级版本**，接入 `Ninjutso Sora V2 8K`、`ATK A9 PLUS 2.0 NK`、`G-Wolves Fenrir Pro 8K Wireless Mouse-RS` 三项 C 级协议支持，修复蓝牙音频设备误触发外接充电突增保护问题，并将国内四大网盘升级为 4 文件极速交付（内置 **134 个读取器、71 个声明式方案族、1,498 双语键**）：
+`2.4.9` 正式版为 **体验修复、渲染性能优化与外设适配扩展版本**，修复夸克网盘等播放器前台原地全屏任务栏浮层未隐藏、控制中心滚轮卡线闪屏、损坏缓存异常保护与任务栏网速槽显示，接入 `iKF-影刺 Pro`（`38B1:3418`）C 级协议支持，并将托盘弹出面板 `200%` DPI P95 渲染耗时优化至 `6.09ms`（内置 **134 个读取器、71 个声明式方案族、1,498 双语键**，在线热更设备包 **`DevicePack v2 #2027010202`** 已扩至 6 家族 12 设备）：
+
+- **`v2.4.9` 重点修复**：修复夸克网盘等播放器前台原地全屏时任务栏电量浮层未自动隐藏及控件栏弹层误恢复问题（`#4930`，保持静止 `0%` CPU）；消除控制中心鼠标滚轮滚动卡线/闪屏（`#4847`）；全零损坏缓存自动清理与解析异常保护（`#2759`）；任务栏网速槽加宽至 `78/82px`（大字体 `88/92px`）并左对齐（`#4925`）；接入 `iKF-影刺 Pro`（`38B1:3418`）LinkCodec 电量读取（PR `#4899` / `#2909`，C 级待本项目实机验证，感谢 `@64luo`）；`CompactRenderer` ClearType LRU 缓存与圆角三角查找表优化（`R-07`，`200%` DPI 6 设备 P95 `14.33ms → 6.09ms`）。
 
 - **`v2.4.8` 重点修复**：接入 `Ninjutso Sora V2 8K`（`1915:AE8A`/`AE8C`）官方 32B Feature Report 5 状态查询（`#4450`，C 级待实机验证）；补录 `ATK A9 PLUS 2.0 NK` 星闪有线（`373B:1300`）与 NANO 接收器（`373B:1216`）并接入充电双卡折叠（`#3391`/`#4870`，C 级待实机验证）；支持 `G-Wolves Fenrir Pro 8K Wireless Mouse-RS` 有线（`33E4:3619`）CompX 17B 读取（`#4885`，C 级待实机验证）；修复 `EDIFIER X Clip` 等蓝牙音频设备误触发 `ExternalChargeSpikeGuard`（`#4887`）；国内四网盘启用 4 文件极速交付（`R-01`）。
 
@@ -68,8 +70,8 @@ Windows 10/11 x64 上的多品牌无线鼠标、键盘、耳机与手柄电量�
 
 ### 1. 获取发行包
 
-- **GitHub 版本公告**：[正式版 `v2.4.8`（Latest）](https://github.com/wushuai0802/myfinder-device-battery/releases/tag/v2.4.8) ｜ [历史版本 (`Releases`)](https://github.com/wushuai0802/myfinder-device-battery/releases)（仅发布更新说明，不提供二进制包下载）
-- **国内网盘高速分发（4 文件极速交付）**（**同步提供单文件安装压缩包 `MyFinderDeviceBattery-Setup-v2.4.8-x64.zip` 与绿色便携离线签名包 `myfinder-device-battery-v2.4.8-portable-x64.zip`**，连同《版本更新说明.txt》《使用教程.txt》共 4 个主文件）：
+- **GitHub 版本公告**：[正式版 `v2.4.9`（Latest）](https://github.com/wushuai0802/myfinder-device-battery/releases/tag/v2.4.9) ｜ [历史版本 (`Releases`)](https://github.com/wushuai0802/myfinder-device-battery/releases)（仅发布更新说明，不提供二进制包下载）
+- **国内网盘高速分发（4 文件极速交付）**（**同步提供单文件安装压缩包 `MyFinderDeviceBattery-Setup-v2.4.9-x64.zip` 与绿色便携离线签名包 `myfinder-device-battery-v2.4.9-portable-x64.zip`**，连同《版本更新说明.txt》《使用教程.txt》共 4 个主文件）：
   - **夸克网盘**：[打开下载](https://pan.quark.cn/s/830cd77d3acc)
   - **百度网盘**：[打开下载](https://pan.baidu.com/s/1q1AgkUwLMsf8ohr4Asol8Q?pwd=w787)（提取码：`w787`）
   - **UC 网盘**：[打开下载](https://drive.uc.cn/s/bb1c3997ffb14?public=1)
@@ -78,7 +80,7 @@ Windows 10/11 x64 上的多品牌无线鼠标、键盘、耳机与手柄电量�
 
 ### 2. 下载并选择运行方式
 
-从任意国内网盘下载 **`MyFinderDeviceBattery-Setup-v2.4.8-x64.zip`** 解压后双击 **`MyFinderDeviceBattery-Setup-v2.4.8-x64.exe`** 一键安装，或下载内置 RSA-3072 离线签名的绿色便携包 **`myfinder-device-battery-v2.4.8-portable-x64.zip`**（完整解压到本地目录，勿只单独移动 `.exe` / `.bat`，已装旧版用户也可直接将该 `.zip` 拖入旧版「更新窗口」一键离线验签升级）：
+从任意国内网盘下载 **`MyFinderDeviceBattery-Setup-v2.4.9-x64.zip`** 解压后双击 **`MyFinderDeviceBattery-Setup-v2.4.9-x64.exe`** 一键安装，或下载内置 RSA-3072 离线签名的绿色便携包 **`myfinder-device-battery-v2.4.9-portable-x64.zip`**（完整解压到本地目录，勿只单独移动 `.exe` / `.bat`，已装旧版用户也可直接将该 `.zip` 拖入旧版「更新窗口」一键离线验签升级）：
 
 | 使用方式 | 操作步骤 | 适用场景与更新体验 |
 | --- | --- | --- |

@@ -1,10 +1,20 @@
 # Changelog
 
-## 未发布
+## v2.4.9（2027-01-02）
+
+本版为体验修复、渲染性能优化与外设适配扩展版本，修复 **夸克网盘等播放器前台原地全屏时任务栏电量浮层未自动隐藏（`#4930`）**、**控制中心鼠标滚轮滚动卡线/闪屏（`#4847`）**、**全零损坏缓存异常保护与自愈（`#2759`）**、**任务栏网速槽留白与大字体左对齐（`#4925`）**，接入 **`iKF-影刺 Pro`（`38B1:3418`）LinkCodec 电量读取（PR `#4899` / `#2909`，感谢 `@64luo`）**，并完成 **`CompactRenderer` ClearType 补丁 LRU 缓存与圆角三角查找表优化（`R-07`）**。维持内置 **134 个读取器、71 个声明式方案族**，双语词典 **1,498 键**，内置皮肤 **24 套**，外设素材库 **V2.4（490 张）**；在线热更设备包 **`DevicePack v2 #2027010202`**（6 家族 12 设备）已同步上线。
+
+### 问题修复与渲染优化
+
+- **修复前台窗口原地全屏时任务栏电量浮层未自动隐藏（`#4930`）**：`TaskbarBatteryOverlayForm` 仅监听任务栏自身的 `EVENT_OBJECT_LOCATIONCHANGE`，导致夸克网盘等播放器在当前前台 HWND 上原地切换全屏（未触发 `EVENT_SYSTEM_FOREGROUND`）时浮层持续覆盖画面。现同步监听当前前台窗口及其 `GA_ROOTOWNER` 的 `EVENT_OBJECT_LOCATIONCHANGE`（走合并定时器，保持静止 `0%` CPU 与忽略无关后台窗口），并在 `DesktopDisplayWatch.Capture` 中补充可见/同屏全屏父窗口回溯保护，避免全屏播放器弹出控件栏时误恢复浮层。
+- **彻底消除控制中心鼠标滚轮滚动卡线/闪屏（`#4847`）**：`ControlCenterForm` / `ControlCenterWidgets` 启用 `WS_CLIPCHILDREN | WS_EX_COMPOSITED`，`FluentScrollInnerPanel` 拦截 `WM_MOUSEWHEEL` 走 14ms 帧合并 `ScrollToY` 路径绕过 `ScrollWindowEx`，消除滚轮滚动时的闪烁与撕裂。
+- **损坏/全零缓存文件自愈与解析异常保护（`#2759`）**：`ReadingCache.cs` 新增 `IsAllZeroBytes` 自动清理异常断电产生的全零损坏缓存，`GenericBattery.cs` 捕获解析异常并复用常量 `InvalidParseError` 安全回退，防止启动卡死或异常弹窗。
+- **任务栏网速槽加宽与大字体左对齐（`#4925`）**：`TaskbarBatteryOverlay.cs` 将网速槽加宽至 `78/82px`（大字体 `88/92px`）并改为左对齐，消除中间过多留白并改善放大字体可读性。
+- **托盘弹出面板渲染提速（`R-07`）**：`CompactRenderer.cs` 引入 `ClearTypePatchCache`（256 项 / 8 MiB 有界 LRU）、`TabularMetrics` 缓存与锁定 `StringFormat`，`InteractionLayout.cs` 采用值类型 `LabelBoundsKey` 与圆角 `CornerCos`/`CornerSin` 查找表；基准测试 6 设备弹出面板（`200%` DPI）P95 帧耗由 `14.33ms` 降至 `6.09ms`（`-57.5%`），`100%`/`150%` DPI 分别降至 `3.91ms` / `4.02ms`。
 
 ### 外设适配
 
-- **接入 iKF-影刺 Pro（`38B1:3418`）LinkCodec 电量读取（#2909，C 级待本项目实机验证）**：官方 iKF Hub 1.4.21 的 HID 日志（`HidLog-2027-01-02.txt`）记录该接收器在 `FF00:0001` 上对既有 `02 55 80 00 06 00 FF <seq> 02 FA 0C AA` 查询的应答 `03 55 80 00 08 00 FF <seq> 04 0C 64|5A 00 00 AA`（100% → 90%），与 `ikf_headset.py` 现有请求和属性 `0x0C` 解析一致。将 `0x3418: "iKF-影刺 Pro"` 加入 `PIDS`，补充测试与兼容性文档；不改动只读请求、拓扑门控与 `charging_known=False` 语义。
+- **接入 iKF-影刺 Pro（`38B1:3418`）LinkCodec 电量读取（PR `#4899` / `#2909`，C 级待本项目实机验证，感谢 `@64luo`）**：官方 iKF Hub 1.4.21 的 HID 日志（`HidLog-2027-01-02.txt`）记录该接收器在 `FF00:0001` 上对既有 `02 55 80 00 06 00 FF <seq> 02 FA 0C AA` 查询的应答 `03 55 80 00 08 00 FF <seq> 04 0C 64|5A 00 00 AA`（100% → 90%），与 `ikf_headset.py` 现有请求和属性 `0x0C` 解析一致。将 `0x3418: "iKF-影刺 Pro"` 加入 `PIDS`，补充测试与兼容性文档；不改动只读请求、拓扑门控与 `charging_known=False` 语义。
 
 ## v2.4.8（2027-01-02）
 
