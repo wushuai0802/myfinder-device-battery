@@ -12,6 +12,61 @@
           "name": "2.4G 无线鼠标（32C2:0018）"
         }
       ]
+    },
+    {
+      "familyRef": "dareu_jm_24g",
+      "familyRevision": "b5e9682a64b0",
+      "devices": [
+        {
+          "vendorId": "260D",
+          "productId": "1155",
+          "name": "Dareu CM610 MAX (260D:1155)"
+        },
+        {
+          "vendorId": "260D",
+          "productId": "1165",
+          "name": "Dareu CM610 V2 MAX (260D:1165)"
+        },
+        {
+          "vendorId": "260D",
+          "productId": "1168",
+          "name": "Dareu CM610 MAX (260D:1168)"
+        },
+        {
+          "vendorId": "260D",
+          "productId": "1181",
+          "name": "Dareu CM610 V2 MAX (260D:1181)"
+        },
+        {
+          "vendorId": "260D",
+          "productId": "1182",
+          "name": "Dareu A950 LCD (260D:1182)"
+        }
+      ]
+    },
+    {
+      "familyRef": "huawei_cd28s",
+      "familyRevision": "7adb2ed7eab6",
+      "devices": [
+        {
+          "vendorId": "12D1",
+          "productId": "10DD",
+          "name": "HUAWEI Mouse CD28",
+          "productString": "HUAWEI Mouse CD28"
+        }
+      ]
+    },
+    {
+      "familyRef": "rongyuan",
+      "familyRevision": "f7af735a631e",
+      "devices": [
+        {
+          "vendorId": "3151",
+          "productId": "5054",
+          "name": "VGN Neon75 Extreme Tri-mode Keyboard",
+          "productString": "VGN Neon75 Extreme Tri-mode Keyboard"
+        }
+      ]
     }
   ]
 }
