@@ -6418,7 +6418,7 @@ Reviewed and not added:
 
 ### 2027-01-02 iKF-影刺 Pro (`38B1:3418`) LinkCodec 捕获 (#2909)
 
-- 官方 iKF Hub 1.4.21（MSI 安装器，`iKF Hub.exe` 23,723,008 字节）的 HID 日志 `C:\Users\wzg\AppData\Roaming\ZHH\iKF Audio\logs\HidLog-2027-01-02.txt` 记录了 `38B1:3418`（`iKF-影刺 Pro`，USB\VID_38B1&PID_3418）在 `MI_04 Col03 FF00:0001`（输入 Report `0x03` = 64B / 输出 Report `0x02` = 64B；另有 `FF02:0002` 从未打开）上的完整问答：
+- 官方 iKF Hub 1.4.21（MSI 安装器，`iKF Hub.exe` 23,723,008 字节）的 HID 日志 `%AppData%\ZHH\iKF Audio\logs\HidLog-2027-01-02.txt` 记录了 `38B1:3418`（`iKF-影刺 Pro`，USB\VID_38B1&PID_3418）在 `MI_04 Col03 FF00:0001`（输入 Report `0x03` = 64B / 输出 Report `0x02` = 64B；另有 `FF02:0002` 从未打开）上的完整问答：
   - 主机（Report `0x02`）：`02 55 80 00 06 00 FF <seq> 02 FA 0C AA` + 零填充至 64B，与 `ikf_headset.REQUEST`（`seq=0x00`）逐字节一致。
   - 设备（Report `0x03`）：`03 55 80 00 08 00 FF 2C 04 0C 64 00 00 AA ...`（00:17:27.684，100%）与 `03 55 80 00 08 00 FF 30 04 0C 5A 00 00 AA ...`（03:21:02.011，90%）。
   - 即属性 `0x0C` 直接应答 `<level> 00 00`：`ikf_headset.parse_reply` 的 `PROP_BATTERY` 分支（取 `vals[0]`）可读出 100 / 90。电量 00:17 起 100%，03:21 降到 90%，回复约每 30s 一次；说明同属 LinkCodec，请求/解析与 V11 Pro 相同。
