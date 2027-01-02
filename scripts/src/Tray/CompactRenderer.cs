@@ -105,6 +105,304 @@ namespace AtkBatteryTray {
             }
         }
     }
+    internal struct ClearTypePatchKey : IEquatable<ClearTypePatchKey> {
+        internal string Family;
+        internal float ScaledPx;
+        internal bool Bold;
+        internal string Text;
+        internal int ColorArgb;
+        internal int BackColorArgb;
+        internal TextFormatFlags Flags;
+        internal int Width;
+        internal int Height;
+        internal int LocalX;
+        internal int LocalY;
+        internal int LocalWidth;
+        internal int LocalHeight;
+        internal bool HighContrast;
+        internal bool FontSmoothingEnabled;
+        internal int FontSmoothingType;
+        internal int FontSmoothingContrast;
+        public bool Equals(ClearTypePatchKey other) {
+            return ScaledPx.Equals(other.ScaledPx)
+                && Bold == other.Bold
+                && ColorArgb == other.ColorArgb
+                && BackColorArgb == other.BackColorArgb
+                && Flags == other.Flags
+                && Width == other.Width
+                && Height == other.Height
+                && LocalX == other.LocalX
+                && LocalY == other.LocalY
+                && LocalWidth == other.LocalWidth
+                && LocalHeight == other.LocalHeight
+                && HighContrast == other.HighContrast
+                && FontSmoothingEnabled == other.FontSmoothingEnabled
+                && FontSmoothingType == other.FontSmoothingType
+                && FontSmoothingContrast == other.FontSmoothingContrast
+                && String.Equals(Family, other.Family, StringComparison.Ordinal)
+                && String.Equals(Text, other.Text, StringComparison.Ordinal);
+        }
+        public override bool Equals(object obj) {
+            return obj is ClearTypePatchKey && Equals((ClearTypePatchKey)obj);
+        }
+        public override int GetHashCode() {
+            unchecked {
+                int h = 17;
+                h = h * 31 + (Family != null ? StringComparer.Ordinal.GetHashCode(Family) : 0);
+                h = h * 31 + ScaledPx.GetHashCode();
+                h = h * 31 + (Bold ? 1 : 0);
+                h = h * 31 + (Text != null ? StringComparer.Ordinal.GetHashCode(Text) : 0);
+                h = h * 31 + ColorArgb;
+                h = h * 31 + BackColorArgb;
+                h = h * 31 + (int)Flags;
+                h = h * 31 + Width;
+                h = h * 31 + Height;
+                h = h * 31 + LocalX;
+                h = h * 31 + LocalY;
+                h = h * 31 + LocalWidth;
+                h = h * 31 + LocalHeight;
+                h = h * 31 + (HighContrast ? 1 : 0);
+                h = h * 31 + (FontSmoothingEnabled ? 1 : 0);
+                h = h * 31 + FontSmoothingType;
+                h = h * 31 + FontSmoothingContrast;
+                return h;
+            }
+        }
+    }
+    internal static class ClearTypePatchCache {
+        internal const int Capacity = 256;
+        internal const long ByteLimit = 8L * 1024L * 1024L;
+        internal const long EntryByteLimit = 1024L * 1024L;
+        sealed class Entry : IDisposable {
+            internal ClearTypePatchKey Key;
+            internal Bitmap OpaqueBitmap;
+            internal long Bytes;
+            internal bool MaskBuilt;
+            internal int[] GlyphIndices;
+            internal Bitmap MaskedBitmap;
+            public void Dispose() {
+                if (OpaqueBitmap != null) { OpaqueBitmap.Dispose(); OpaqueBitmap = null; }
+                if (MaskedBitmap != null) { MaskedBitmap.Dispose(); MaskedBitmap = null; }
+            }
+        }
+        static readonly object gate = new object();
+        static readonly Dictionary<ClearTypePatchKey, LinkedListNode<Entry>> entries = new Dictionary<ClearTypePatchKey, LinkedListNode<Entry>>();
+        static readonly LinkedList<Entry> recent = new LinkedList<Entry>();
+        static long bytes;
+        [ThreadStatic] static byte[] row24Buf;
+        [ThreadStatic] static int[] row32Buf;
+        [ThreadStatic] static int[] maskWorkBuf;
+        [ThreadStatic] static List<int> glyphIndexWork;
+        static ClearTypePatchCache() {
+            AppDomain.CurrentDomain.ProcessExit += delegate { Clear(); };
+            AppDomain.CurrentDomain.DomainUnload += delegate { Clear(); };
+        }
+        internal static int Count { get { lock (gate) { return entries.Count; } } }
+        internal static long Bytes { get { lock (gate) { return bytes; } } }
+        internal static void Clear() {
+            lock (gate) {
+                foreach (var item in recent) item.Dispose();
+                recent.Clear();
+                entries.Clear();
+                bytes = 0;
+            }
+        }
+        static void EvictLocked(LinkedListNode<Entry> keep) {
+            while (entries.Count > Capacity || bytes > ByteLimit) {
+                var oldest = recent.Last;
+                if (oldest == null) break;
+                if (oldest == keep) {
+                    oldest = oldest.Previous;
+                    if (oldest == null) break;
+                }
+                recent.Remove(oldest);
+                entries.Remove(oldest.Value.Key);
+                bytes -= oldest.Value.Bytes;
+                oldest.Value.Dispose();
+            }
+        }
+        static LinkedListNode<Entry> GetOrCreateNodeLocked(ref ClearTypePatchKey key, float dpiX, float dpiY, Color color, Color backColor, Func<Font> fontProvider, out bool oversize) {
+            oversize = false;
+            LinkedListNode<Entry> node;
+            if (entries.TryGetValue(key, out node)) {
+                recent.Remove(node);
+                recent.AddFirst(node);
+                return node;
+            }
+            long pixelCost = (long)key.Width * key.Height * 4L;
+            long textCost = key.Text != null ? key.Text.Length * 2L : 0L;
+            long cost = pixelCost + textCost + 128L;
+            if (pixelCost <= 0L || cost > EntryByteLimit) {
+                oversize = true;
+                return null;
+            }
+            Bitmap opaque = null;
+            try {
+                opaque = new Bitmap(key.Width, key.Height, PixelFormat.Format32bppPArgb);
+                opaque.SetResolution(dpiX, dpiY);
+                using (var patch = new Bitmap(key.Width, key.Height, PixelFormat.Format24bppRgb)) {
+                    patch.SetResolution(dpiX, dpiY);
+                    using (var patchG = Graphics.FromImage(patch)) {
+                        patchG.Clear(backColor);
+                        var localRect = new Rectangle(key.LocalX, key.LocalY, key.LocalWidth, key.LocalHeight);
+                        var font = fontProvider();
+                        TextRenderer.DrawText(patchG, key.Text, font, localRect, color, backColor, key.Flags);
+                    }
+                    int w = key.Width;
+                    int h = key.Height;
+                    int need24 = w * 3;
+                    byte[] r24 = row24Buf;
+                    if (r24 == null || r24.Length < need24) { r24 = new byte[need24]; row24Buf = r24; }
+                    int[] r32 = row32Buf;
+                    if (r32 == null || r32.Length < w) { r32 = new int[w]; row32Buf = r32; }
+                    var bounds = new Rectangle(0, 0, w, h);
+                    var pData = patch.LockBits(bounds, ImageLockMode.ReadOnly, PixelFormat.Format24bppRgb);
+                    try {
+                        var oData = opaque.LockBits(bounds, ImageLockMode.WriteOnly, PixelFormat.Format32bppPArgb);
+                        try {
+                            for (int y = 0; y < h; y++) {
+                                Marshal.Copy(IntPtr.Add(pData.Scan0, y * pData.Stride), r24, 0, need24);
+                                for (int x = 0, p = 0; x < w; x++, p += 3) {
+                                    r32[x] = unchecked((int)0xFF000000) | (r24[p + 2] << 16) | (r24[p + 1] << 8) | r24[p];
+                                }
+                                Marshal.Copy(r32, 0, IntPtr.Add(oData.Scan0, y * oData.Stride), w);
+                            }
+                        } finally {
+                            opaque.UnlockBits(oData);
+                        }
+                    } finally {
+                        patch.UnlockBits(pData);
+                    }
+                }
+                while (entries.Count >= Capacity || bytes + cost > ByteLimit) {
+                    var oldest = recent.Last;
+                    if (oldest == null) break;
+                    recent.Remove(oldest);
+                    entries.Remove(oldest.Value.Key);
+                    bytes -= oldest.Value.Bytes;
+                    oldest.Value.Dispose();
+                }
+                var entry = new Entry { Key = key, OpaqueBitmap = opaque, Bytes = cost };
+                opaque = null;
+                node = recent.AddFirst(entry);
+                entries[key] = node;
+                bytes += cost;
+                return node;
+            } finally {
+                if (opaque != null) opaque.Dispose();
+            }
+        }
+        static void EnsureMaskLocked(LinkedListNode<Entry> node, float dpiX, float dpiY) {
+            var entry = node.Value;
+            if (entry.MaskBuilt) return;
+            int w = entry.Key.Width;
+            int h = entry.Key.Height;
+            int total = w * h;
+            int backArgb = entry.Key.BackColorArgb;
+            int[] work = maskWorkBuf;
+            if (work == null || work.Length < total) { work = new int[total]; maskWorkBuf = work; }
+            var indices = glyphIndexWork;
+            if (indices == null) { indices = new List<int>(Math.Min(1024, total)); glyphIndexWork = indices; }
+            indices.Clear();
+            var oData = entry.OpaqueBitmap.LockBits(new Rectangle(0, 0, w, h), ImageLockMode.ReadOnly, PixelFormat.Format32bppPArgb);
+            try {
+                for (int y = 0; y < h; y++) {
+                    int rowOff = y * w;
+                    Marshal.Copy(IntPtr.Add(oData.Scan0, y * oData.Stride), work, rowOff, w);
+                    for (int x = 0; x < w; x++) {
+                        int idx = rowOff + x;
+                        if (work[idx] != backArgb) indices.Add(idx);
+                    }
+                }
+            } finally {
+                entry.OpaqueBitmap.UnlockBits(oData);
+            }
+            if (indices.Count == 0) {
+                entry.GlyphIndices = new int[0];
+                entry.MaskBuilt = true;
+                return;
+            }
+            Bitmap masked = null;
+            try {
+                masked = new Bitmap(w, h, PixelFormat.Format32bppPArgb);
+                masked.SetResolution(dpiX, dpiY);
+                var mData = masked.LockBits(new Rectangle(0, 0, w, h), ImageLockMode.WriteOnly, PixelFormat.Format32bppPArgb);
+                try {
+                    // Build sparse premultiplied glyph mask: clear non-glyph pixels to 0 and keep exact glyph ARGB.
+                    int[] zeroRow = row32Buf;
+                    if (zeroRow == null || zeroRow.Length < w) { zeroRow = new int[w]; row32Buf = zeroRow; }
+                    Array.Clear(zeroRow, 0, w);
+                    for (int y = 0; y < h; y++) {
+                        Marshal.Copy(zeroRow, 0, IntPtr.Add(mData.Scan0, y * mData.Stride), w);
+                    }
+                    int stride = mData.Stride;
+                    IntPtr scan0 = mData.Scan0;
+                    for (int i = 0; i < indices.Count; i++) {
+                        int idx = indices[i];
+                        int y = idx / w;
+                        int x = idx - y * w;
+                        Marshal.WriteInt32(scan0, y * stride + x * 4, work[idx]);
+                    }
+                } finally {
+                    masked.UnlockBits(mData);
+                }
+                entry.GlyphIndices = indices.ToArray();
+                entry.MaskedBitmap = masked;
+                masked = null;
+                long extraCost = (long)total * 4L + (long)entry.GlyphIndices.Length * 4L;
+                entry.Bytes += extraCost;
+                bytes += extraCost;
+                entry.MaskBuilt = true;
+                EvictLocked(node);
+            } finally {
+                if (masked != null) masked.Dispose();
+            }
+        }
+        static void BlitPixelAligned(Graphics g, Bitmap bmp, Rectangle clipRect) {
+            var saved = g.Save();
+            try {
+                g.ResetTransform();
+                g.PageUnit = GraphicsUnit.Pixel;
+                g.PageScale = 1f;
+                g.PixelOffsetMode = PixelOffsetMode.Default;
+                g.InterpolationMode = InterpolationMode.NearestNeighbor;
+                g.DrawImage(bmp, clipRect, 0, 0, bmp.Width, bmp.Height, GraphicsUnit.Pixel);
+            } finally {
+                g.Restore(saved);
+            }
+        }
+        internal static bool TryBlitUniform(Graphics g, Rectangle clipRect, ref ClearTypePatchKey key, Color color, Color backColor, Func<Font> fontProvider) {
+            bool oversize;
+            lock (gate) {
+                var node = GetOrCreateNodeLocked(ref key, g.DpiX, g.DpiY, color, backColor, fontProvider, out oversize);
+                if (oversize || node == null) return false;
+                BlitPixelAligned(g, node.Value.OpaqueBitmap, clipRect);
+                return true;
+            }
+        }
+        internal static bool TryBlitMasked(Graphics g, Rectangle clipRect, ref ClearTypePatchKey key, Color color, Color backColor, int[] origBuf, int totalPixels, Func<Font> fontProvider, out bool hitNonBg) {
+            hitNonBg = false;
+            bool oversize;
+            lock (gate) {
+                var node = GetOrCreateNodeLocked(ref key, g.DpiX, g.DpiY, color, backColor, fontProvider, out oversize);
+                if (oversize || node == null) return false;
+                EnsureMaskLocked(node, g.DpiX, g.DpiY);
+                var entry = node.Value;
+                var glyphIdx = entry.GlyphIndices;
+                if (glyphIdx == null || glyphIdx.Length == 0) return true;
+                int backArgb = key.BackColorArgb;
+                for (int i = 0; i < glyphIdx.Length; i++) {
+                    int idx = glyphIdx[i];
+                    if (idx < 0 || idx >= totalPixels || origBuf[idx] != backArgb) {
+                        hitNonBg = true;
+                        return false;
+                    }
+                }
+                BlitPixelAligned(g, entry.MaskedBitmap, clipRect);
+                return true;
+            }
+        }
+    }
     public static class CompactRenderer {
         internal static Action<RectangleF> InteractionOutlineObserver=null;
         internal static Action<DrawnLabel> LabelObserver=null;
@@ -115,8 +413,77 @@ namespace AtkBatteryTray {
         [ThreadStatic] static Graphics activeClearTypeGraphics;
         [ThreadStatic] static Graphics activeControlTextGraphics;
         [ThreadStatic] static int offscreenAlphaDepth;
+        [ThreadStatic] static int[] clearTypeRowBuf;
+        [ThreadStatic] static int[] clearTypeOrigBuf;
         static readonly object clearTypeFontGate=new object();
         static readonly Dictionary<string,Font> clearTypeFonts=new Dictionary<string,Font>();
+        struct TabularMetricsKey : IEquatable<TabularMetricsKey> {
+            internal float FontSize;
+            internal bool Bold;
+            internal float Sx;
+            internal float Sy;
+            internal TextRenderingHint Hint;
+            internal float DpiX;
+            public bool Equals(TabularMetricsKey other) {
+                return FontSize.Equals(other.FontSize)&&Bold==other.Bold&&Sx.Equals(other.Sx)&&Sy.Equals(other.Sy)&&Hint==other.Hint&&DpiX.Equals(other.DpiX);
+            }
+            public override bool Equals(object obj){return obj is TabularMetricsKey&&Equals((TabularMetricsKey)obj);}
+            public override int GetHashCode(){
+                unchecked{
+                    int h=17;
+                    h=h*31+FontSize.GetHashCode();
+                    h=h*31+(Bold?1:0);
+                    h=h*31+Sx.GetHashCode();
+                    h=h*31+Sy.GetHashCode();
+                    h=h*31+(int)Hint;
+                    h=h*31+DpiX.GetHashCode();
+                    return h;
+                }
+            }
+        }
+        sealed class TabularMetrics {
+            internal float DigitSlot;
+            internal float PercentWidth;
+            internal float ApproxWidth;
+            internal float DotWidth;
+            internal float MinusWidth;
+            internal float PlusWidth;
+        }
+        static readonly Dictionary<TabularMetricsKey,TabularMetrics> tabularMetricsCache=new Dictionary<TabularMetricsKey,TabularMetrics>();
+        static StringFormat tabularFormat;
+        static StringFormat pillFormat;
+        static StringFormat TabularFormatLocked() {
+            if(tabularFormat==null)tabularFormat=new StringFormat(StringFormat.GenericTypographic){Alignment=StringAlignment.Center,LineAlignment=StringAlignment.Center,FormatFlags=StringFormatFlags.NoWrap|StringFormatFlags.MeasureTrailingSpaces};
+            return tabularFormat;
+        }
+        static StringFormat PillFormatLocked() {
+            if(pillFormat==null)pillFormat=new StringFormat{Alignment=StringAlignment.Center,LineAlignment=StringAlignment.Center,FormatFlags=StringFormatFlags.NoWrap};
+            return pillFormat;
+        }
+        static TabularMetrics GetTabularMetricsLocked(Graphics g,Font font,StringFormat fmt,float fontSize,bool bold) {
+            float sx=1f,sy=1f;
+            using(var matrix=g.Transform){var m=matrix.Elements;sx=m[0];sy=m[3];}
+            var key=new TabularMetricsKey{FontSize=fontSize,Bold=bold,Sx=sx,Sy=sy,Hint=g.TextRenderingHint,DpiX=g.DpiX};
+            TabularMetrics cached;
+            if(tabularMetricsCache.TryGetValue(key,out cached))return cached;
+            float digitSlot=0f;
+            for(char d='0';d<='9';d++){
+                float w=g.MeasureString(d.ToString(),font,PointF.Empty,fmt).Width;
+                if(w>digitSlot)digitSlot=w;
+            }
+            digitSlot=(float)Math.Ceiling(digitSlot*10f)/10f;
+            var metrics=new TabularMetrics{
+                DigitSlot=digitSlot,
+                PercentWidth=g.MeasureString("%",font,PointF.Empty,fmt).Width,
+                ApproxWidth=g.MeasureString("≈",font,PointF.Empty,fmt).Width,
+                DotWidth=g.MeasureString(".",font,PointF.Empty,fmt).Width,
+                MinusWidth=g.MeasureString("-",font,PointF.Empty,fmt).Width,
+                PlusWidth=g.MeasureString("+",font,PointF.Empty,fmt).Width
+            };
+            if(tabularMetricsCache.Count>=64)tabularMetricsCache.Clear();
+            tabularMetricsCache[key]=metrics;
+            return metrics;
+        }
         static CompactRenderer() {
             AppDomain.CurrentDomain.ProcessExit+=delegate{ClearTypeFontCacheClear();};
             AppDomain.CurrentDomain.DomainUnload+=delegate{ClearTypeFontCacheClear();};
@@ -125,6 +492,9 @@ namespace AtkBatteryTray {
             lock(clearTypeFontGate) {
                 foreach(var kv in clearTypeFonts)kv.Value.Dispose();
                 clearTypeFonts.Clear();
+                tabularMetricsCache.Clear();
+                if(tabularFormat!=null){tabularFormat.Dispose();tabularFormat=null;}
+                if(pillFormat!=null){pillFormat.Dispose();pillFormat=null;}
             }
         }
         static bool IsFinite(float v){return !Single.IsNaN(v)&&!Single.IsInfinity(v);}
@@ -278,68 +648,121 @@ namespace AtkBatteryTray {
             var clipRect=new Rectangle(cl,ct,cr-cl,cb-ct);
             if((long)clipRect.Width*clipRect.Height*4>1024*1024)return false;
             g.Flush(FlushIntention.Sync);
-            int strideBytes=clipRect.Width*4;
-            int totalPixels=clipRect.Width*clipRect.Height;
-            var origPixels=new byte[strideBytes*clipRect.Height];
+            int w=clipRect.Width,h=clipRect.Height;
+            int totalPixels=w*h;
+            int[] rowBuf=clearTypeRowBuf;
+            if(w<=8192&&(rowBuf==null||rowBuf.Length<w)){rowBuf=new int[w];clearTypeRowBuf=rowBuf;}
+            if(rowBuf==null||rowBuf.Length<w)return false;
+            int[] origBuf=null;
             Color backColor=Color.Empty;
+            int backArgb=0;
             bool allOpaque=true,uniform=true;
-            byte b0=0,g0=0,r0=0;
-            int candRgb=0,candVotes=0;
+            int firstPx=0;
             var srcData=target.LockBits(clipRect,ImageLockMode.ReadOnly,PixelFormat.Format32bppPArgb);
             try {
                 bool hasSample=false;
-                for(int y=0;y<clipRect.Height&&allOpaque;y++) {
-                    int rowOff=y*strideBytes;
-                    Marshal.Copy(IntPtr.Add(srcData.Scan0,y*srcData.Stride),origPixels,rowOff,strideBytes);
-                    if(!hasSample&&strideBytes>=4) {
-                        if(origPixels[rowOff+3]!=255){allOpaque=false;break;}
-                        b0=origPixels[rowOff];g0=origPixels[rowOff+1];r0=origPixels[rowOff+2];
+                for(int y=0;y<h&&allOpaque&&uniform;y++) {
+                    Marshal.Copy(IntPtr.Add(srcData.Scan0,y*srcData.Stride),rowBuf,0,w);
+                    if(!hasSample&&w>0) {
+                        firstPx=rowBuf[0];
+                        if((firstPx&unchecked((int)0xFF000000))!=unchecked((int)0xFF000000)){allOpaque=false;break;}
                         hasSample=true;
                     }
-                    for(int x=0;x<strideBytes;x+=4) {
-                        int idx=rowOff+x;
-                        if(origPixels[idx+3]!=255){allOpaque=false;break;}
-                        byte b=origPixels[idx],gr=origPixels[idx+1],r=origPixels[idx+2];
-                        int rgb=(r<<16)|(gr<<8)|b;
-                        if(uniform&&(b!=b0||gr!=g0||r!=r0))uniform=false;
-                        if(candVotes==0){candRgb=rgb;candVotes=1;}
-                        else if(rgb==candRgb)candVotes++;
-                        else candVotes--;
+                    for(int x=0;x<w;x++) {
+                        int px=rowBuf[x];
+                        if(px==firstPx)continue;
+                        if((px&unchecked((int)0xFF000000))!=unchecked((int)0xFF000000)){allOpaque=false;break;}
+                        uniform=false;
+                        break;
                     }
                 }
                 if(allOpaque&&hasSample) {
                     if(uniform) {
-                        backColor=Color.FromArgb(255,r0,g0,b0);
-                    } else if(candVotes>0) {
-                        int domCount=0;
-                        byte domB=(byte)(candRgb&0xff),domG=(byte)((candRgb>>8)&0xff),domR=(byte)((candRgb>>16)&0xff);
-                        for(int i=0;i<origPixels.Length;i+=4) {
-                            if(origPixels[i]==domB&&origPixels[i+1]==domG&&origPixels[i+2]==domR)domCount++;
+                        backArgb=firstPx;
+                        backColor=Color.FromArgb(firstPx);
+                    } else {
+                        if(totalPixels>262144)return false;
+                        origBuf=clearTypeOrigBuf;
+                        if(origBuf==null||origBuf.Length<totalPixels){origBuf=new int[totalPixels];clearTypeOrigBuf=origBuf;}
+                        int candRgb=0,candVotes=0;
+                        for(int y=0;y<h&&allOpaque;y++) {
+                            int rowOff=y*w;
+                            Marshal.Copy(IntPtr.Add(srcData.Scan0,y*srcData.Stride),origBuf,rowOff,w);
+                            for(int x=0;x<w;x++) {
+                                int px=origBuf[rowOff+x];
+                                if((px&unchecked((int)0xFF000000))!=unchecked((int)0xFF000000)){allOpaque=false;break;}
+                                int rgb=px&0x00FFFFFF;
+                                if(candVotes==0){candRgb=rgb;candVotes=1;}
+                                else if(rgb==candRgb)candVotes++;
+                                else candVotes--;
+                            }
                         }
-                        if(domCount*100>=totalPixels*55) {
-                            backColor=Color.FromArgb(255,domR,domG,domB);
+                        if(allOpaque&&candVotes>0) {
+                            int domArgb=unchecked((int)0xFF000000)|candRgb;
+                            int domCount=0;
+                            for(int i=0;i<totalPixels;i++) {
+                                if(origBuf[i]==domArgb)domCount++;
+                            }
+                            if(domCount*100>=totalPixels*55) {
+                                backArgb=domArgb;
+                                backColor=Color.FromArgb(domArgb);
+                            }
                         }
                     }
                 }
             } finally {target.UnlockBits(srcData);}
             if(!allOpaque||backColor.IsEmpty)return false;
-            if(!uniform&&backColor.ToArgb()==color.ToArgb())return false;
-            using(var patch=new Bitmap(clipRect.Width,clipRect.Height,PixelFormat.Format24bppRgb)) {
-                patch.SetResolution(g.DpiX,g.DpiY);
-                float scaledPx=(float)Math.Max(1,Math.Round(fontSize*sy,MidpointRounding.AwayFromZero));
-                var flags=TextFormatFlags.NoPrefix|TextFormatFlags.NoPadding;
-                if(wrap) {
-                    flags|=TextFormatFlags.WordBreak|TextFormatFlags.Left|TextFormatFlags.Top;
-                } else {
-                    flags|=TextFormatFlags.SingleLine|TextFormatFlags.VerticalCenter;
-                    if(trimming==StringTrimming.EllipsisCharacter)flags|=TextFormatFlags.EndEllipsis;
-                    if(align==StringAlignment.Far)flags|=TextFormatFlags.Right;
-                    else if(align==StringAlignment.Center)flags|=TextFormatFlags.HorizontalCenter;
-                    else flags|=TextFormatFlags.Left;
+            if(!uniform&&backArgb==color.ToArgb())return false;
+            float scaledPx=(float)Math.Max(1,Math.Round(fontSize*sy,MidpointRounding.AwayFromZero));
+            var flags=TextFormatFlags.NoPrefix|TextFormatFlags.NoPadding;
+            if(wrap) {
+                flags|=TextFormatFlags.WordBreak|TextFormatFlags.Left|TextFormatFlags.Top;
+            } else {
+                flags|=TextFormatFlags.SingleLine|TextFormatFlags.VerticalCenter;
+                if(trimming==StringTrimming.EllipsisCharacter)flags|=TextFormatFlags.EndEllipsis;
+                if(align==StringAlignment.Far)flags|=TextFormatFlags.Right;
+                else if(align==StringAlignment.Center)flags|=TextFormatFlags.HorizontalCenter;
+                else flags|=TextFormatFlags.Left;
+            }
+            var patchKey=new ClearTypePatchKey {
+                Family=family,
+                ScaledPx=scaledPx,
+                Bold=bold,
+                Text=text,
+                ColorArgb=color.ToArgb(),
+                BackColorArgb=backArgb,
+                Flags=flags,
+                Width=w,
+                Height=h,
+                LocalX=pxLeft-clipRect.X,
+                LocalY=pxTop-clipRect.Y,
+                LocalWidth=pxRight-pxLeft,
+                LocalHeight=pxBottom-pxTop,
+                HighContrast=VisualDesign.HighContrast,
+                FontSmoothingEnabled=SystemInformation.IsFontSmoothingEnabled,
+                FontSmoothingType=SystemInformation.FontSmoothingType,
+                FontSmoothingContrast=SystemInformation.FontSmoothingContrast
+            };
+            Func<Font> fontProvider=delegate { return GetClearTypeFontLocked(family,scaledPx,bold); };
+            if(uniform) {
+                lock(clearTypeFontGate) {
+                    if(ClearTypePatchCache.TryBlitUniform(g,clipRect,ref patchKey,color,backColor,fontProvider))return true;
                 }
+            } else {
+                bool hitNonBg;
+                bool ok;
+                lock(clearTypeFontGate) {
+                    ok=ClearTypePatchCache.TryBlitMasked(g,clipRect,ref patchKey,color,backColor,origBuf,totalPixels,fontProvider,out hitNonBg);
+                }
+                if(ok)return true;
+                if(hitNonBg)return false;
+            }
+            // Oversize fallback (exceeds ClearTypePatchCache.EntryByteLimit): render directly without caching.
+            using(var patch=new Bitmap(w,h,PixelFormat.Format24bppRgb)) {
+                patch.SetResolution(g.DpiX,g.DpiY);
                 using(var patchG=Graphics.FromImage(patch)) {
                     patchG.Clear(backColor);
-                    var localRect=new Rectangle(pxLeft-clipRect.X,pxTop-clipRect.Y,pxRight-pxLeft,pxBottom-pxTop);
+                    var localRect=new Rectangle(patchKey.LocalX,patchKey.LocalY,patchKey.LocalWidth,patchKey.LocalHeight);
                     lock(clearTypeFontGate) {
                         var font=GetClearTypeFontLocked(family,scaledPx,bold);
                         TextRenderer.DrawText(patchG,text,font,localRect,color,backColor,flags);
@@ -357,53 +780,8 @@ namespace AtkBatteryTray {
                     } finally {g.Restore(saved);}
                     return true;
                 }
-                var maskedPixels=new byte[strideBytes*clipRect.Height];
-                int glyphPixels=0;
-                bool touchedNonBg=false;
-                byte db=backColor.B,dg=backColor.G,dr=backColor.R;
-                var pData=patch.LockBits(new Rectangle(0,0,patch.Width,patch.Height),ImageLockMode.ReadOnly,PixelFormat.Format24bppRgb);
-                try {
-                    var row24=new byte[patch.Width*3];
-                    for(int y=0;y<patch.Height&&!touchedNonBg;y++) {
-                        Marshal.Copy(IntPtr.Add(pData.Scan0,y*pData.Stride),row24,0,row24.Length);
-                        int rowOff=y*strideBytes;
-                        for(int x=0,p=0;x<strideBytes;x+=4,p+=3) {
-                            byte pb=row24[p],pg=row24[p+1],pr=row24[p+2];
-                            if(pb==db&&pg==dg&&pr==dr)continue;
-                            glyphPixels++;
-                            int idx=rowOff+x;
-                            if(origPixels[idx]==db&&origPixels[idx+1]==dg&&origPixels[idx+2]==dr) {
-                                maskedPixels[idx]=pb;
-                                maskedPixels[idx+1]=pg;
-                                maskedPixels[idx+2]=pr;
-                                maskedPixels[idx+3]=255;
-                            } else {
-                                touchedNonBg=true;
-                                break;
-                            }
-                        }
-                    }
-                } finally {patch.UnlockBits(pData);}
-                if(touchedNonBg)return false;
-                if(glyphPixels==0)return true;
-                using(var masked=new Bitmap(clipRect.Width,clipRect.Height,PixelFormat.Format32bppPArgb)) {
-                    masked.SetResolution(g.DpiX,g.DpiY);
-                    var mData=masked.LockBits(new Rectangle(0,0,masked.Width,masked.Height),ImageLockMode.WriteOnly,PixelFormat.Format32bppPArgb);
-                    try {
-                        for(int y=0;y<masked.Height;y++)Marshal.Copy(maskedPixels,y*strideBytes,IntPtr.Add(mData.Scan0,y*mData.Stride),strideBytes);
-                    } finally {masked.UnlockBits(mData);}
-                    var saved=g.Save();
-                    try {
-                        g.ResetTransform();
-                        g.PageUnit=GraphicsUnit.Pixel;
-                        g.PageScale=1f;
-                        g.PixelOffsetMode=PixelOffsetMode.Default;
-                        g.InterpolationMode=InterpolationMode.NearestNeighbor;
-                        g.DrawImage(masked,clipRect,0,0,masked.Width,masked.Height,GraphicsUnit.Pixel);
-                    } finally {g.Restore(saved);}
-                }
+                return false;
             }
-            return true;
         }
         static Color Fg(bool dark){return PopupPages.Foreground(dark);}
         static Color Muted(bool dark){return PopupPages.Muted(dark);}
@@ -453,20 +831,22 @@ namespace AtkBatteryTray {
             g.PixelOffsetMode=PixelOffsetMode.Default;
             if(previousHint==TextRenderingHint.SystemDefault)g.TextRenderingHint=TextRenderingHint.AntiAliasGridFit;
             try {
-                using(var font=new Font("Segoe UI",fontSize,bold?FontStyle.Bold:FontStyle.Regular,GraphicsUnit.Pixel))
-                using(var brush=new SolidBrush(color))
-                using(var fmt=new StringFormat(StringFormat.GenericTypographic) {Alignment=StringAlignment.Center,LineAlignment=StringAlignment.Center,FormatFlags=StringFormatFlags.NoWrap|StringFormatFlags.MeasureTrailingSpaces}) {
-                    float digitSlot=0f;
-                    for(char d='0';d<='9';d++){
-                        float w=g.MeasureString(d.ToString(),font,PointF.Empty,fmt).Width;
-                        if(w>digitSlot)digitSlot=w;
-                    }
-                    digitSlot=(float)Math.Ceiling(digitSlot*10f)/10f;
-                    var widths=new float[text.Length];
-                    float totalW=0f;
+                var widths=new float[text.Length];
+                float totalW=0f;
+                lock(clearTypeFontGate) {
+                    var font=GetClearTypeFontLocked("Segoe UI",fontSize,bold);
+                    var fmt=TabularFormatLocked();
+                    var metrics=GetTabularMetricsLocked(g,font,fmt,fontSize,bold);
                     for(int i=0;i<text.Length;i++){
                         char c=text[i];
-                        float w=(c>='0'&&c<='9')?digitSlot:g.MeasureString(c.ToString(),font,PointF.Empty,fmt).Width;
+                        float w;
+                        if(c>='0'&&c<='9')w=metrics.DigitSlot;
+                        else if(c=='%')w=metrics.PercentWidth;
+                        else if(c=='≈')w=metrics.ApproxWidth;
+                        else if(c=='.')w=metrics.DotWidth;
+                        else if(c=='-')w=metrics.MinusWidth;
+                        else if(c=='+')w=metrics.PlusWidth;
+                        else w=g.MeasureString(c.ToString(),font,PointF.Empty,fmt).Width;
                         widths[i]=w;totalW+=w;
                     }
                     float startX;
@@ -479,11 +859,13 @@ namespace AtkBatteryTray {
                     }else{
                         startX=rect.X;
                     }
-                    float x=startX;
-                    for(int i=0;i<text.Length;i++){
-                        var cell=new RectangleF(x,rect.Y,widths[i],rect.Height);
-                        g.DrawString(text[i].ToString(),font,brush,cell,fmt);
-                        x+=widths[i];
+                    using(var brush=new SolidBrush(color)) {
+                        float x=startX;
+                        for(int i=0;i<text.Length;i++){
+                            var cell=new RectangleF(x,rect.Y,widths[i],rect.Height);
+                            g.DrawString(text[i].ToString(),font,brush,cell,fmt);
+                            x+=widths[i];
+                        }
                     }
                 }
             }finally{g.PixelOffsetMode=previousOffset;g.TextRenderingHint=previousHint;g.TextContrast=previousContrast;}
@@ -520,10 +902,11 @@ namespace AtkBatteryTray {
             using(var pen=new Pen(border,0.9f))g.DrawPath(pen,path);
             var previousOffset=g.PixelOffsetMode;g.PixelOffsetMode=PixelOffsetMode.Default;
             try{
-                using(var font=new Font("Segoe UI",fontSize,FontStyle.Bold,GraphicsUnit.Pixel))
-                using(var brush=new SolidBrush(fg))
-                using(var fmt=new StringFormat {Alignment=StringAlignment.Center,LineAlignment=StringAlignment.Center,FormatFlags=StringFormatFlags.NoWrap}) {
-                    g.DrawString(badge,font,brush,pill,fmt);
+                using(var brush=new SolidBrush(fg)) {
+                    lock(clearTypeFontGate) {
+                        var font=GetClearTypeFontLocked("Segoe UI",fontSize,true);
+                        g.DrawString(badge,font,brush,pill,PillFormatLocked());
+                    }
                 }
             }finally{g.PixelOffsetMode=previousOffset;}
             return pillW+4f;
@@ -1135,7 +1518,7 @@ namespace AtkBatteryTray {
                 string status=sleeping?"休眠":RingStatus(view,subtitle);var statusRect=VisualDesign.HeaderTextRect(top,true,audioOnly,reveal);statusRect.Width=title.Width;
                 var dot=VisualDesign.StatusDotRect(top);Color color=sleeping||view==null||!view.Fresh||!view.Percent.HasValue?ThemePalette.Current(dark).Tertiary:ThemePalette.IsLow(view,DeviceSettings.Current.WarningThreshold)?ThemePalette.LevelColor(0,dark):ThemePalette.LevelColor(100,dark);
                 // Include the decorative dot in the measured header ink too.
-                InteractionLayout.Include(dot);using(var brush=new SolidBrush(color))g.FillEllipse(brush,dot);statusRect.X+=dot.Width+4;statusRect.Width=Math.Max(1,statusRect.Width-dot.Width-4);
+                InteractionLayout.Include(dot);if(!InteractionLayout.Measuring)using(var brush=new SolidBrush(color))g.FillEllipse(brush,dot);statusRect.X+=dot.Width+4;statusRect.Width=Math.Max(1,statusRect.Width-dot.Width-4);
                 if(!audioOnly&&!sleeping&&!String.IsNullOrEmpty(transportBadge)&&statusRect.Width>=52f){
                     float pillUsed=DrawTransportPill(g,statusRect,transportBadge,dark);
                     if(pillUsed>0f){statusRect.X+=pillUsed;statusRect.Width=Math.Max(1f,statusRect.Width-pillUsed);}

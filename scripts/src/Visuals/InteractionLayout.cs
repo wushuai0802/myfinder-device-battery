@@ -18,7 +18,63 @@ namespace AtkBatteryTray {
     internal static class InteractionLayout {
         [ThreadStatic] static bool measuring;
         [ThreadStatic] static RectangleF measured;
-        [ThreadStatic] static Dictionary<string,RectangleF> textInk;
+        [ThreadStatic] static Dictionary<LabelBoundsKey,RectangleF> textInk;
+        static readonly float[] CornerCos;
+        static readonly float[] CornerSin;
+        struct LabelBoundsKey : IEquatable<LabelBoundsKey> {
+            internal string Family;
+            internal float Size;
+            internal bool Bold;
+            internal float Width;
+            internal float Height;
+            internal StringAlignment Alignment;
+            internal StringTrimming Trimming;
+            internal bool Wrap;
+            internal float Sx;
+            internal float Sy;
+            internal float Px;
+            internal float Py;
+            internal System.Drawing.Text.TextRenderingHint Hint;
+            internal string Text;
+            public bool Equals(LabelBoundsKey other) {
+                return Size.Equals(other.Size)&&Bold==other.Bold&&Width.Equals(other.Width)&&Height.Equals(other.Height)
+                    &&Alignment==other.Alignment&&Trimming==other.Trimming&&Wrap==other.Wrap
+                    &&Sx.Equals(other.Sx)&&Sy.Equals(other.Sy)&&Px.Equals(other.Px)&&Py.Equals(other.Py)
+                    &&Hint==other.Hint&&String.Equals(Family,other.Family,StringComparison.Ordinal)
+                    &&String.Equals(Text,other.Text,StringComparison.Ordinal);
+            }
+            public override bool Equals(object obj){return obj is LabelBoundsKey&&Equals((LabelBoundsKey)obj);}
+            public override int GetHashCode(){
+                unchecked{
+                    int h=17;
+                    h=h*31+(Family!=null?StringComparer.Ordinal.GetHashCode(Family):0);
+                    h=h*31+Size.GetHashCode();
+                    h=h*31+(Bold?1:0);
+                    h=h*31+Width.GetHashCode();
+                    h=h*31+Height.GetHashCode();
+                    h=h*31+(int)Alignment;
+                    h=h*31+(int)Trimming;
+                    h=h*31+(Wrap?1:0);
+                    h=h*31+Sx.GetHashCode();
+                    h=h*31+Sy.GetHashCode();
+                    h=h*31+Px.GetHashCode();
+                    h=h*31+Py.GetHashCode();
+                    h=h*31+(int)Hint;
+                    h=h*31+(Text!=null?StringComparer.Ordinal.GetHashCode(Text):0);
+                    return h;
+                }
+            }
+        }
+        static InteractionLayout(){
+            CornerCos=new float[4*25];
+            CornerSin=new float[4*25];
+            for(int corner=0;corner<4;corner++)for(int step=0;step<=24;step++){
+                double angle=(180+corner*90+step*90.0/24)*Math.PI/180;
+                int idx=corner*25+step;
+                CornerCos[idx]=(float)Math.Cos(angle);
+                CornerSin[idx]=(float)Math.Sin(angle);
+            }
+        }
         internal static Action<InteractionRegion> Observer=null;
         internal static bool Measuring {get{return measuring;}}
         static bool IsFinite(float v){return !Single.IsNaN(v)&&!Single.IsInfinity(v);}
@@ -33,8 +89,8 @@ namespace AtkBatteryTray {
             using(var matrix=g.Transform){var m=matrix.Elements;sx=Math.Abs(m[0]);sy=Math.Abs(m[3]);px=rect.X*sx+m[4];py=rect.Y*sy+m[5];}
             if(!IsFinite(sx)||!IsFinite(sy)||!IsFinite(px)||!IsFinite(py)||sx<=0f||sy<=0f)return RectangleF.Empty;px-=(float)Math.Floor(px);py-=(float)Math.Floor(py);
             var hint=g.TextRenderingHint==System.Drawing.Text.TextRenderingHint.SystemDefault?System.Drawing.Text.TextRenderingHint.AntiAliasGridFit:g.TextRenderingHint;
-            string key=String.Join("|",new[]{family,size.ToString(CultureInfo.InvariantCulture),bold.ToString(),rect.Width.ToString(CultureInfo.InvariantCulture),rect.Height.ToString(CultureInfo.InvariantCulture),alignment.ToString(),trimming.ToString(),wrap.ToString(),sx.ToString(CultureInfo.InvariantCulture),sy.ToString(CultureInfo.InvariantCulture),px.ToString(CultureInfo.InvariantCulture),py.ToString(CultureInfo.InvariantCulture),hint.ToString(),text});
-            if(textInk==null)textInk=new Dictionary<string,RectangleF>();RectangleF result;
+            var key=new LabelBoundsKey {Family=family,Size=size,Bold=bold,Width=rect.Width,Height=rect.Height,Alignment=alignment,Trimming=trimming,Wrap=wrap,Sx=sx,Sy=sy,Px=px,Py=py,Hint=hint,Text=text};
+            if(textInk==null)textInk=new Dictionary<LabelBoundsKey,RectangleF>();RectangleF result;
             if(textInk.TryGetValue(key,out result)){if(!result.IsEmpty)result.Offset(rect.Location);return result;}
             // GDI+ grid fitting changes actual glyph ink and its baseline relative
             // to AddString/MeasureCharacterRanges. Measure the very same raster
@@ -87,9 +143,9 @@ namespace AtkBatteryTray {
             if(bounds.Left<safe.Left-.001f||bounds.Top<safe.Top-.001f||bounds.Right>safe.Right+.001f||bounds.Bottom>safe.Bottom+.001f)return false;
             float outer=Math.Max(0,VisualDesign.PanelRadius-8),inner=Math.Max(0f,Math.Min(radius,Math.Min(bounds.Width,bounds.Height)/2));
             for(int corner=0;corner<4;corner++)for(int step=0;step<=24;step++){
-                double angle=(180+corner*90+step*90.0/24)*Math.PI/180;
+                int idx=corner*25+step;
                 float cx=corner==0||corner==3?bounds.Left+inner:bounds.Right-inner,cy=corner<2?bounds.Top+inner:bounds.Bottom-inner;
-                float x=cx+inner*(float)Math.Cos(angle),y=cy+inner*(float)Math.Sin(angle);
+                float x=cx+inner*CornerCos[idx],y=cy+inner*CornerSin[idx];
                 float dx=Math.Max(Math.Max(safe.Left+outer-x,x-(safe.Right-outer)),0),dy=Math.Max(Math.Max(safe.Top+outer-y,y-(safe.Bottom-outer)),0);
                 if(dx*dx+dy*dy>outer*outer+.001f)return false;
             }

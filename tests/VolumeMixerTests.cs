@@ -431,6 +431,77 @@ static class VolumeMixerTests {
                 }
                 Check(fallbackDraws == 1, "glyph crossing non-dominant 1px stripe falls back to GDI+ without dropping strokes");
             }
+            // C1b4) ClearTypePatchCache hit/pixel-exact replay for uniform and masked rounded-pill surfaces + Clear accounting
+            ClearTypePatchCache.Clear();
+            Check(ClearTypePatchCache.Count == 0 && ClearTypePatchCache.Bytes == 0,
+                "ClearTypePatchCache.Clear releases all cached patches and resets byte accounting");
+            using (var firstBmp = new Bitmap(96, 36, PixelFormat.Format32bppPArgb))
+            using (var secondBmp = new Bitmap(96, 36, PixelFormat.Format32bppPArgb)) {
+                using (var g1 = Graphics.FromImage(firstBmp))
+                using (CompactRenderer.BeginClearTypeSurface(firstBmp, g1)) {
+                    g1.Clear(Color.FromArgb(255, 30, 34, 42));
+                    CompactRenderer.DrawLabel(g1, "ATK A9", new RectangleF(8, 6, 80, 24), 12f, true, Color.White, StringAlignment.Near);
+                }
+                int countAfterFirst = ClearTypePatchCache.Count;
+                using (var g2 = Graphics.FromImage(secondBmp))
+                using (CompactRenderer.BeginClearTypeSurface(secondBmp, g2)) {
+                    g2.Clear(Color.FromArgb(255, 30, 34, 42));
+                    CompactRenderer.DrawLabel(g2, "ATK A9", new RectangleF(8, 6, 80, 24), 12f, true, Color.White, StringAlignment.Near);
+                }
+                bool exactUniform = true;
+                for (int y = 0; y < firstBmp.Height && exactUniform; y++) {
+                    for (int x = 0; x < firstBmp.Width; x++) {
+                        if (firstBmp.GetPixel(x, y).ToArgb() != secondBmp.GetPixel(x, y).ToArgb()) { exactUniform = false; break; }
+                    }
+                }
+                Check(countAfterFirst == 1 && ClearTypePatchCache.Count == 1 && exactUniform,
+                    "ClearTypePatchCache caches uniform patch once and replays pixel-identical output");
+            }
+            ClearTypePatchCache.Clear();
+            using (var pillA = new Bitmap(96, 36, PixelFormat.Format32bppPArgb))
+            using (var pillB = new Bitmap(96, 36, PixelFormat.Format32bppPArgb)) {
+                Action<Bitmap> paintPill = delegate(Bitmap dst) {
+                    using (var pg = Graphics.FromImage(dst))
+                    using (CompactRenderer.BeginClearTypeSurface(dst, pg)) {
+                        pg.Clear(Color.FromArgb(255, 24, 28, 34));
+                        var pr = new RectangleF(8, 5, 80, 26);
+                        CompactRenderer.Fill(pg, pr, Color.FromArgb(255, 58, 66, 78), 7f);
+                        CompactRenderer.Outline(pg, pr, Color.FromArgb(255, 110, 125, 145), 1f);
+                        CompactRenderer.DrawLabel(pg, "800", pr, 12f, true, Color.White, StringAlignment.Center);
+                    }
+                };
+                paintPill(pillA);
+                int countAfterMask = ClearTypePatchCache.Count;
+                paintPill(pillB);
+                bool exactMask = true;
+                for (int y = 0; y < pillA.Height && exactMask; y++) {
+                    for (int x = 0; x < pillA.Width; x++) {
+                        if (pillA.GetPixel(x, y).ToArgb() != pillB.GetPixel(x, y).ToArgb()) { exactMask = false; break; }
+                    }
+                }
+                Color outerA = pillA.GetPixel(8, 5);
+                Check(countAfterMask == 1 && ClearTypePatchCache.Count == 1 && exactMask && outerA.R == 24 && outerA.G == 28 && outerA.B == 34,
+                    "ClearTypePatchCache masked pill replay is pixel-identical and preserves outer rounded corners");
+                int fallbackAfterWarm = 0;
+                LabelRasterCache.Clear();
+                CompactRenderer.TextRasterObserver = delegate { fallbackAfterWarm++; };
+                try {
+                    using (var stripeWarm = new Bitmap(96, 36, PixelFormat.Format32bppPArgb))
+                    using (var sg = Graphics.FromImage(stripeWarm))
+                    using (CompactRenderer.BeginClearTypeSurface(stripeWarm, sg)) {
+                        sg.Clear(Color.FromArgb(255, 58, 66, 78));
+                        using (var line = new SolidBrush(Color.FromArgb(255, 80, 120, 180))) sg.FillRectangle(line, 0, 18, 96, 1);
+                        CompactRenderer.DrawLabel(sg, "800", new RectangleF(8, 5, 80, 26), 12f, true, Color.White, StringAlignment.Center);
+                    }
+                } finally {
+                    CompactRenderer.TextRasterObserver = null;
+                }
+                Check(fallbackAfterWarm == 1,
+                    "ClearTypePatchCache masked hit check still falls back to GDI+ when a 1px stripe crosses cached glyphs");
+            }
+            ClearTypePatchCache.Clear();
+            Check(ClearTypePatchCache.Count == 0 && ClearTypePatchCache.Bytes == 0,
+                "ClearTypePatchCache.Clear returns count and bytes to zero after masked entries");
 
             // C1c) Verify long app name + 2-digit session badge (x12) never overlaps title or percentage
             var edgeAudio = makeReading(true);
