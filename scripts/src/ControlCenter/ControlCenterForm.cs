@@ -13,6 +13,29 @@ using MyFinder.SharedUi;
 
 namespace AtkBatteryTray {
     internal sealed partial class ControlCenterForm : Form {
+        const int WS_CLIPCHILDREN = 0x02000000;
+        const int WS_CLIPSIBLINGS = 0x04000000;
+        const int WS_EX_COMPOSITED = 0x02000000;
+
+        sealed class ViewportHostPanel : BufferedPanel {
+            protected override CreateParams CreateParams {
+                get {
+                    var cp = base.CreateParams;
+                    cp.Style |= WS_CLIPCHILDREN | WS_CLIPSIBLINGS;
+                    return cp;
+                }
+            }
+        }
+
+        protected override CreateParams CreateParams {
+            get {
+                var cp = base.CreateParams;
+                cp.Style |= WS_CLIPCHILDREN;
+                cp.ExStyle |= WS_EX_COMPOSITED;
+                return cp;
+            }
+        }
+
         readonly TrayContext owner;
         readonly Action<string> copyText;
         readonly Action<string> openLink;
@@ -122,7 +145,7 @@ namespace AtkBatteryTray {
                 RefreshData();
             };
 
-            pageViewport = new Panel {
+            pageViewport = new ViewportHostPanel {
                 Name = "PageViewportHost",
                 Dock = DockStyle.Fill,
                 BackColor = palette.WindowBackground,
@@ -132,7 +155,8 @@ namespace AtkBatteryTray {
             var innerHost = new FluentScrollInnerPanel {
                 AutoScroll = true,
                 Padding = Sp(30, 14, 30, 24),
-                BackColor = palette.WindowBackground
+                BackColor = palette.WindowBackground,
+                DpiScale = uiScale
             };
             pageHost = innerHost;
             pageHost.Paint += delegate(object sender, PaintEventArgs e) { DrawMicaBackdrop(e.Graphics, pageHost); };
@@ -143,11 +167,7 @@ namespace AtkBatteryTray {
             innerHost.ViewportScrolled += delegate {
                 if (IsDisposed || Disposing || closing) return;
                 CloseInlineDpiPopup();
-                SyncPageViewportLayout();
                 overlayScrollBar.PokeVisible();
-                if (!overlayScrollBar.IsDragging && overlayScrollBar.Visible && overlayScrollBar.IsHandleCreated) {
-                    overlayScrollBar.Update();
-                }
             };
             pageViewport.Resize += delegate {
                 if (IsDisposed || Disposing || closing) return;
@@ -1182,6 +1202,8 @@ namespace AtkBatteryTray {
             }
             pageHost.BackColor = palette.WindowBackground;
             pageHost.ForeColor = palette.Foreground;
+            var scrollHost = pageHost as FluentScrollInnerPanel;
+            if (scrollHost != null) scrollHost.DpiScale = uiScale;
             if (overlayScrollBar != null && !overlayScrollBar.IsDisposed) {
                 overlayScrollBar.ApplyTheme(palette, dark, uiScale);
             }
@@ -1692,14 +1714,16 @@ namespace AtkBatteryTray {
 
         bool ShouldDeferDataRefresh() {
             bool scrollDragging = overlayScrollBar != null && !overlayScrollBar.IsDisposed && overlayScrollBar.IsDragging;
-            return cardDragActive || inSizeMove || scrollDragging || ActiveControl is TextBox || capturingHotkeySlot != null || IsPointerButtonHeld();
+            bool wheelScrolling = pageHost is FluentScrollInnerPanel && ((FluentScrollInnerPanel)pageHost).IsWheelScrolling;
+            return cardDragActive || inSizeMove || scrollDragging || wheelScrolling || ActiveControl is TextBox || capturingHotkeySlot != null || IsPointerButtonHeld();
         }
 
         void EnsureDeferredRefreshPoll() {
             if (IsDisposed || Disposing || closing) return;
             // Only poll for pointer/size-move release; TextBox and hotkey capture flush on their own exit events.
             bool scrollDragging = overlayScrollBar != null && !overlayScrollBar.IsDisposed && overlayScrollBar.IsDragging;
-            bool needsReleasePoll = (IsPointerButtonHeld() || inSizeMove || scrollDragging) && !(ActiveControl is TextBox) && capturingHotkeySlot == null;
+            bool wheelScrolling = pageHost is FluentScrollInnerPanel && ((FluentScrollInnerPanel)pageHost).IsWheelScrolling;
+            bool needsReleasePoll = (IsPointerButtonHeld() || inSizeMove || scrollDragging || wheelScrolling) && !(ActiveControl is TextBox) && capturingHotkeySlot == null;
             if (needsReleasePoll && !deferredRefreshTimer.Enabled) deferredRefreshTimer.Start();
         }
 

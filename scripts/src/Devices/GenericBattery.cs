@@ -1347,9 +1347,14 @@ namespace AtkBattery {
         internal static void DisableDpi(WirelessDpi dpi){if(dpi!=null){dpi.CanSet=false;dpi.CanEditValue=false;dpi.TargetToken=null;}}
         internal static WirelessSnapshot Parse(string json) {
             if(String.IsNullOrEmpty(json)||json.Length>524288)return new WirelessSnapshot {Error="无效的设备读取结果。"};
+            const string InvalidParseError="设备读取结果格式无效。";
             WirelessSnapshot snapshot;
             try {using(var stream=new MemoryStream(Encoding.UTF8.GetBytes(json)))snapshot=(WirelessSnapshot)new DataContractJsonSerializer(typeof(WirelessSnapshot),new DataContractJsonSerializerSettings {MaxItemsInObjectGraph=32768}).ReadObject(stream);}
-            catch(SerializationException){return new WirelessSnapshot {Error="设备读取结果格式无效。"};}
+            catch(SerializationException){return new WirelessSnapshot {Error=InvalidParseError};}
+            catch(System.Xml.XmlException){return new WirelessSnapshot {Error=InvalidParseError};}
+            catch(InvalidDataException){return new WirelessSnapshot {Error=InvalidParseError};}
+            catch(FormatException){return new WirelessSnapshot {Error=InvalidParseError};}
+            catch(ArgumentException){return new WirelessSnapshot {Error=InvalidParseError};}
             if(snapshot==null||(snapshot.Schema!=1&&snapshot.Schema!=2)||!String.IsNullOrEmpty(snapshot.Error))return new WirelessSnapshot {Error="设备读取尚未完成。"};
             var devices=new List<WirelessDevice>();var seen=new HashSet<string>(StringComparer.Ordinal);
             foreach(var value in snapshot.Devices??new WirelessDevice[0]) {

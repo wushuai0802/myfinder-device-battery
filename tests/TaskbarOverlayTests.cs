@@ -2525,6 +2525,26 @@ static class TaskbarOverlayTests {
         using (var vb = RenderVerticalMode(alt, "sleep_label")) {
             Check(BitmapsDiffer(va, vb), "vertical monitor render differs when the rate text changes");
         }
+
+        // #4925: tighten standard network speed width and scale cleanly when LargeFont is enabled.
+        var prevCfg = DeviceSettings.Current;
+        try {
+            DeviceSettings.UseTransientConfiguration(new AudioBindings { FontSize = "normal" });
+            float normalNetW = TaskbarOverlayRenderer.NetworkMonitorWidth(46f, false, false, false);
+            float normalDiskW = TaskbarOverlayRenderer.MonitorItemWidth("monitor_disk_read", 46f, false, false, false);
+            Check(normalNetW < 88f && normalNetW > normalDiskW, "#4925 standard network width is tightened and wider than disk monitor (" + normalNetW + " vs " + normalDiskW + ")");
+
+            DeviceSettings.UseTransientConfiguration(new AudioBindings { FontSize = "large" });
+            float largeNetW = TaskbarOverlayRenderer.NetworkMonitorWidth(46f, false, false, false);
+            float largeDiskW = TaskbarOverlayRenderer.MonitorItemWidth("monitor_disk_read", 46f, false, false, false);
+            Check(largeNetW > normalNetW && largeNetW > largeDiskW, "#4925 LargeFont expands network and disk monitor slots cleanly (" + largeNetW + " vs " + largeDiskW + ")");
+            using (var la = RenderHorizontalMode(baseMonitor, "native", "standard", "sleep_label"))
+            using (var lb = RenderHorizontalMode(alt, "native", "standard", "sleep_label")) {
+                Check(BitmapsDiffer(la, lb), "#4925 LargeFont dual-line network monitor updates when rate text changes");
+            }
+        } finally {
+            DeviceSettings.UseTransientConfiguration(prevCfg);
+        }
     }
 
     static void Win1126300FlyoutExitGraceProtection() {

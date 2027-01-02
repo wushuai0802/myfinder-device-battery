@@ -321,6 +321,21 @@ static class AudioSettingsTests {
             ReadingCache.Save(cache,new BatteryReading {Percent=100,TimestampUtc=DateTime.UtcNow.AddHours(1)},null);ReadingCache.Load(cache,out savedMouse,out savedHeadset);
             Check(savedMouse==null&&savedHeadset==null,"future-dated readings are not trusted");
             File.WriteAllText(cache,"{broken");ReadingCache.Load(cache,out savedMouse,out savedHeadset);Check(savedMouse==null&&savedHeadset==null,"corrupt cache does not prevent startup");
+            // #2759: power-loss zero-filled JSON files must not throw XmlException and should be auto-purged.
+            string zeroNative=Path.Combine(root,"readings-zeroed.json");
+            File.WriteAllBytes(zeroNative,new byte[256]);
+            ReadingCache.Load(zeroNative,out savedMouse,out savedHeadset);
+            Check(savedMouse==null&&savedHeadset==null&&!File.Exists(zeroNative),"#2759 zero-filled native cache does not throw and is purged");
+            string zeroWireless=Path.Combine(root,"wireless-zeroed.json");
+            File.WriteAllBytes(zeroWireless,new byte[256]);
+            var zeroList=ReadingCache.LoadWireless(zeroWireless);
+            Check(zeroList!=null&&zeroList.Length==0&&!File.Exists(zeroWireless),"#2759 zero-filled wireless cache does not throw and is purged");
+            var zeroParsed=GenericBatteryWorker.Parse(new string('\0',32));
+            Check(zeroParsed!=null&&!String.IsNullOrEmpty(zeroParsed.Error),"#2759 GenericBatteryWorker.Parse rejects zero-filled input without XmlException");
+            string badWireless=Path.Combine(root,"wireless-truncated.json");
+            File.WriteAllText(badWireless,"{\"schema\":2,\"devices\":[");
+            var badList=ReadingCache.LoadWireless(badWireless);
+            Check(badList!=null&&badList.Length==0&&!File.Exists(badWireless),"#2759 truncated wireless cache does not throw and is purged");
             loaded.TraySource="unknown";Reject(delegate {DeviceSettings.SaveBindings(path,loaded);},"invalid tray mode is rejected before saving");
             loaded.TraySource="lowest";
             Check(defaults.SupporterToken==null&&defaults.SupporterActivationLease==null&&defaults.SupporterBadgeStyle==null&&!defaults.HideSupporterBadge,"supporter preferences default to unset and visible");

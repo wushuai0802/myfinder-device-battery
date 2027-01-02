@@ -6699,18 +6699,59 @@ static class ControlCenterTests {
                     Check((bool)shouldDefer.Invoke(form, null), "#4847 ShouldDeferDataRefresh returns true while scrollbar dragging");
                     dragField.SetValue(bar, false);
                 }
+                // #4847: ControlCenterForm enables WS_EX_COMPOSITED + WS_CLIPCHILDREN for tear-free wheel/drag composition.
+                var formCp = (CreateParams)typeof(Control).GetProperty("CreateParams", BindingFlags.Instance | BindingFlags.NonPublic).GetValue(form, null);
+                const int WS_CLIPCHILDREN_FLAG = 0x02000000;
+                const int WS_EX_COMPOSITED_FLAG = 0x02000000;
+                Check((formCp.ExStyle & WS_EX_COMPOSITED_FLAG) != 0 && (formCp.Style & WS_CLIPCHILDREN_FLAG) != 0,
+                    "#4847 ControlCenterForm enables WS_EX_COMPOSITED and WS_CLIPCHILDREN");
+
+                // #4847: CapturePageSnapshot remains non-null and valid under WS_EX_COMPOSITED.
+                var snapMethod = typeof(ControlCenterForm).GetMethod("CapturePageSnapshot", BindingFlags.Instance | BindingFlags.NonPublic);
+                var hostField = typeof(ControlCenterForm).GetField("pageHost", BindingFlags.Instance | BindingFlags.NonPublic);
+                var innerHost = hostField != null ? hostField.GetValue(form) as FluentScrollInnerPanel : null;
+                if (snapMethod != null && innerHost != null) {
+                    using (var snap = snapMethod.Invoke(form, new object[] { innerHost }) as Bitmap) {
+                        Check(snap != null && snap.Width > 0 && snap.Height > 0,
+                            "#4847 CapturePageSnapshot returns valid bitmap under WS_EX_COMPOSITED");
+                    }
+                }
+
+                // #4847: wheel burst coalesces cleanly, defers data refresh while scrolling, and lands inside bounds.
                 int maxScroll = bar != null ? (int)getMax.Invoke(bar, null) : 0;
+                if (innerHost != null && maxScroll > 0) {
+                    innerHost.ScrollToY(0, true);
+                    int beforeWheel = innerHost.ScrollRepaintTriggerCount;
+                    for (int w = 0; w < 20; w++) innerHost.HandleMouseWheelDelta(-120);
+                    Check(innerHost.IsWheelScrolling || -innerHost.AutoScrollPosition.Y > 0,
+                        "#4847 burst wheel deltas schedule coalesced scroll or advance immediately");
+                    if (shouldDefer != null && innerHost.IsWheelScrolling) {
+                        Check((bool)shouldDefer.Invoke(form, null),
+                            "#4847 ShouldDeferDataRefresh returns true while wheel scrolling is active");
+                    }
+                    DateTime wheelDeadline = DateTime.UtcNow.AddMilliseconds(400);
+                    while (innerHost.IsWheelScrolling && DateTime.UtcNow < wheelDeadline) {
+                        Application.DoEvents();
+                        System.Threading.Thread.Sleep(5);
+                    }
+                    int wheelPos = -innerHost.AutoScrollPosition.Y;
+                    Check(innerHost.ScrollRepaintTriggerCount > beforeWheel && wheelPos > 0 && wheelPos <= maxScroll,
+                        "#4847 coalesced wheel burst settles inside valid scroll bounds (pos=" + wheelPos + ", max=" + maxScroll + ")");
+                    innerHost.ScrollToY(0, true);
+                }
                 if (bar != null && maxScroll > 0) {
                     IntPtr proc = System.Diagnostics.Process.GetCurrentProcess().Handle;
                     uint gdiBefore = GetGuiResources(proc, 0), userBefore = GetGuiResources(proc, 1);
                     for (int i = 0; i < 60; i++) {
+                        if (innerHost != null && i % 3 == 0) innerHost.HandleMouseWheelDelta(i % 2 == 0 ? -120 : 120);
                         setScroll.Invoke(bar, new object[] { (i % 2 == 0) ? maxScroll : 0 });
                     }
+                    if (innerHost != null) innerHost.CancelPendingWheelScroll();
                     Application.DoEvents();
                     uint gdiAfter = GetGuiResources(proc, 0), userAfter = GetGuiResources(proc, 1);
                     int gdiDelta = (int)gdiAfter - (int)gdiBefore;
                     int userDelta = (int)userAfter - (int)userBefore;
-                    Check(gdiDelta <= 8 && userDelta <= 8, "#4847 60 rapid scroll cycles leak no GDI/USER handles (gdi=" + gdiDelta + ", user=" + userDelta + ")");
+                    Check(gdiDelta <= 8 && userDelta <= 8, "#4847 60 rapid wheel+scroll cycles leak no GDI/USER handles (gdi=" + gdiDelta + ", user=" + userDelta + ")");
                 }
                 form.Close();
                 Application.DoEvents();

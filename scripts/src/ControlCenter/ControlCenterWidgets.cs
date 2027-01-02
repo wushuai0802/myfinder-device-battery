@@ -7188,10 +7188,17 @@ namespace AtkBatteryTray {
         static extern bool RedrawWindow(IntPtr hWnd, IntPtr lprcUpdate, IntPtr hrgnUpdate, uint flags);
 
         readonly Timer scrollRepaintTimer = new Timer { Interval = 36 };
+        readonly Timer wheelScrollTimer = new Timer { Interval = 14 };
         long lastScrollRepaintMs;
+        long lastWheelCommitMs;
+        bool hasPendingWheelScroll;
+        int pendingWheelTargetY;
+        int wheelDeltaRemainder;
         bool suppressScrollRedraw;
+        internal float DpiScale { get; set; }
         internal bool ExternalRedrawLocked { get; set; }
         internal int ScrollRepaintTriggerCount { get; private set; }
+        internal bool IsWheelScrolling { get { return hasPendingWheelScroll || wheelScrollTimer.Enabled; } }
         internal event Action ViewportScrolled;
 
         protected override CreateParams CreateParams {
@@ -7207,9 +7214,57 @@ namespace AtkBatteryTray {
         }
 
         internal FluentScrollInnerPanel() {
+            DpiScale = 1f;
             scrollRepaintTimer.Tick += delegate {
                 FlushScrollRepaint(false);
             };
+            wheelScrollTimer.Tick += delegate {
+                wheelScrollTimer.Stop();
+                if (!hasPendingWheelScroll) return;
+                int nextY = pendingWheelTargetY;
+                hasPendingWheelScroll = false;
+                lastWheelCommitMs = NowMs();
+                ScrollToY(nextY, true);
+            };
+        }
+
+        internal void CancelPendingWheelScroll() {
+            wheelScrollTimer.Stop();
+            hasPendingWheelScroll = false;
+            wheelDeltaRemainder = 0;
+        }
+
+        internal bool HandleMouseWheelDelta(int wheelDelta) {
+            if (IsDisposed || Disposing || wheelDelta == 0) return false;
+            int contentH = Math.Max(DisplayRectangle.Height, AutoScrollMinSize.Height);
+            int max = Math.Max(0, contentH - Math.Max(1, ClientSize.Height));
+            if (max <= 0) return false;
+            wheelDeltaRemainder += wheelDelta;
+            int lines = SystemInformation.MouseWheelScrollLines;
+            float scale = Math.Max(1f, DpiScale);
+            float stepPerDetent = lines < 0 ? Math.Max(48f, ClientSize.Height * 0.85f) : Math.Max(1, lines) * 20f * scale;
+            double rawPx = -(wheelDeltaRemainder / 120.0) * stepPerDetent;
+            int movePx = (int)Math.Truncate(rawPx);
+            if (movePx == 0) return true;
+            wheelDeltaRemainder -= (int)Math.Round((-movePx / stepPerDetent) * 120.0);
+            int baseY = hasPendingWheelScroll ? pendingWheelTargetY : Math.Max(0, -AutoScrollPosition.Y);
+            int nextY = Math.Max(0, Math.Min(max, baseY + movePx));
+            if (nextY == baseY) {
+                wheelDeltaRemainder = 0;
+                return true;
+            }
+            long now = NowMs();
+            if (lastWheelCommitMs == 0 || now - lastWheelCommitMs >= 14L) {
+                hasPendingWheelScroll = false;
+                wheelScrollTimer.Stop();
+                lastWheelCommitMs = now;
+                ScrollToY(nextY, true);
+            } else {
+                pendingWheelTargetY = nextY;
+                hasPendingWheelScroll = true;
+                if (!wheelScrollTimer.Enabled) wheelScrollTimer.Start();
+            }
+            return true;
         }
 
         void FlushScrollRepaint(bool updateNow) {
@@ -7272,7 +7327,26 @@ namespace AtkBatteryTray {
             if (handler != null) handler();
         }
 
+        protected override void OnMouseWheel(MouseEventArgs e) {
+            if (!ExternalRedrawLocked && !suppressScrollRedraw && e != null && e.Delta != 0 && HandleMouseWheelDelta(e.Delta)) {
+                var handled = e as HandledMouseEventArgs;
+                if (handled != null) handled.Handled = true;
+                return;
+            }
+            base.OnMouseWheel(e);
+        }
+
         protected override void WndProc(ref Message m) {
+            if (m.Msg == WM_MOUSEWHEEL
+                && !ExternalRedrawLocked && !suppressScrollRedraw
+                && IsHandleCreated && Visible
+                && (VerticalScroll.Visible || AutoScrollMinSize.Height > ClientSize.Height)) {
+                int delta = unchecked((short)((long)m.WParam >> 16));
+                if (delta != 0 && HandleMouseWheelDelta(delta)) {
+                    m.Result = IntPtr.Zero;
+                    return;
+                }
+            }
             if ((m.Msg == WM_VSCROLL || m.Msg == WM_MOUSEWHEEL)
                 && !ExternalRedrawLocked && !suppressScrollRedraw
                 && IsHandleCreated && Visible
@@ -7303,6 +7377,8 @@ namespace AtkBatteryTray {
             if (disposing) {
                 scrollRepaintTimer.Stop();
                 scrollRepaintTimer.Dispose();
+                wheelScrollTimer.Stop();
+                wheelScrollTimer.Dispose();
             }
             base.Dispose(disposing);
         }
@@ -7559,6 +7635,7 @@ namespace AtkBatteryTray {
         protected override void OnMouseDown(MouseEventArgs e) {
             base.OnMouseDown(e);
             if (e.Button != MouseButtons.Left) return;
+            if (target != null && !target.IsDisposed) target.CancelPendingWheelScroll();
             float sc = Math.Max(1f, dpiScale);
             float py = e.Y / sc;
             float lw = Width / sc, lh = Height / sc;
@@ -7581,6 +7658,16 @@ namespace AtkBatteryTray {
                 SetScrollY((int)Math.Round(frac * GetMaxScroll()));
                 PokeVisible();
             }
+        }
+
+        protected override void OnMouseWheel(MouseEventArgs e) {
+            if (target != null && !target.IsDisposed && e != null && e.Delta != 0 && target.HandleMouseWheelDelta(e.Delta)) {
+                var handled = e as HandledMouseEventArgs;
+                if (handled != null) handled.Handled = true;
+                PokeVisible();
+                return;
+            }
+            base.OnMouseWheel(e);
         }
 
         protected override void OnMouseMove(MouseEventArgs e) {

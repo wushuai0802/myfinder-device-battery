@@ -1614,14 +1614,17 @@ namespace AtkBatteryTray {
         }
 
         internal static float NetworkMonitorWidth(float itemBaseW, bool showIcons, bool stacked, bool ringCompact) {
-            float w = ringCompact ? 46f : (stacked ? 52f : (showIcons ? 96f : 90f));
+            bool large = VisualDesign.LargeFont;
+            float w = ringCompact ? 46f : (stacked ? 52f : (large ? (showIcons ? 92f : 88f) : (showIcons ? 82f : 78f)));
             return Math.Max(itemBaseW, w);
         }
 
         internal static float MonitorItemWidth(string id, float itemBaseW, bool showIcons, bool stacked, bool ringCompact) {
             if (IsNetworkMonitor(id)) return NetworkMonitorWidth(itemBaseW, showIcons, stacked, ringCompact);
             if (ringCompact || stacked) return itemBaseW;
-            return Math.Max(itemBaseW, showIcons ? 84f : 80f);
+            bool large = VisualDesign.LargeFont;
+            float w = large ? (showIcons ? 82f : 78f) : (showIcons ? 74f : 70f);
+            return Math.Max(itemBaseW, w);
         }
 
         internal static string[] MonitorValueLines(string valueText) {
@@ -1637,30 +1640,36 @@ namespace AtkBatteryTray {
 
         internal static void PaintMonitorStandard(Graphics g, string name, string valueText, RectangleF rect, Color lblFg, Color valFg, Color scrimColor, bool needsScrim) {
             if (g == null || rect.Width < 4f || rect.Height < 4f) return;
+            bool large = VisualDesign.LargeFont;
             string title = name ?? "";
             string[] lines = MonitorValueLines(valueText);
-            float titleW = title.Length >= 3 ? 29f : 20f;
-            titleW = Math.Min(titleW, Math.Max(8f, rect.Width * 0.45f));
-            float valX = rect.X + titleW + 2f;
-            float valW = Math.Max(6f, rect.Width - titleW - 2f);
+            float titleFont = large ? 9.6f : 9.0f;
+            float titleW = title.Length >= 3 ? (large ? 32f : 29f) : (large ? 22f : 20f);
+            titleW = Math.Min(titleW, Math.Max(8f, rect.Width * 0.42f));
+            float valX = rect.X + titleW + 3f;
+            float valW = Math.Max(6f, rect.Width - titleW - 3f);
             var lblRect = new RectangleF(rect.X, rect.Y, titleW, rect.Height);
-            if (needsScrim) CompactRenderer.DrawLabel(g, title, new RectangleF(lblRect.X, lblRect.Y + 0.7f, lblRect.Width, lblRect.Height), 8.4f, false, scrimColor, StringAlignment.Near, StringTrimming.None);
-            CompactRenderer.DrawLabel(g, title, lblRect, 8.4f, false, lblFg, StringAlignment.Near, StringTrimming.None);
+            if (needsScrim) CompactRenderer.DrawLabel(g, title, new RectangleF(lblRect.X, lblRect.Y + 0.7f, lblRect.Width, lblRect.Height), titleFont, false, scrimColor, StringAlignment.Near, StringTrimming.None);
+            CompactRenderer.DrawLabel(g, title, lblRect, titleFont, false, lblFg, StringAlignment.Near, StringTrimming.None);
             if (lines.Length <= 1) {
                 string v = lines.Length == 0 ? "--" : lines[0];
-                float vf = v.Length >= 9 ? 8.8f : (v.Length >= 6 ? 9.6f : 10.4f);
+                float vf = large
+                    ? (v.Length >= 9 ? 9.6f : (v.Length >= 6 ? 10.4f : 11.2f))
+                    : (v.Length >= 9 ? 9.0f : (v.Length >= 6 ? 9.8f : 10.6f));
                 var vr = new RectangleF(valX, rect.Y, valW, rect.Height);
-                if (needsScrim) CompactRenderer.DrawLabel(g, v, new RectangleF(vr.X, vr.Y + 0.7f, vr.Width, vr.Height), vf, true, scrimColor, StringAlignment.Center, StringTrimming.None);
-                CompactRenderer.DrawLabel(g, v, vr, vf, true, valFg, StringAlignment.Center, StringTrimming.None);
+                if (needsScrim) CompactRenderer.DrawLabel(g, v, new RectangleF(vr.X, vr.Y + 0.7f, vr.Width, vr.Height), vf, true, scrimColor, StringAlignment.Near, StringTrimming.None);
+                CompactRenderer.DrawLabel(g, v, vr, vf, true, valFg, StringAlignment.Near, StringTrimming.None);
             } else {
-                float lineH = (rect.Height - 4f) / lines.Length;
+                float lineH = (rect.Height - 2f) / lines.Length;
                 for (int i = 0; i < lines.Length; i++) {
                     string v = lines[i];
                     if (String.IsNullOrEmpty(v)) continue;
-                    float vf = v.Length >= 9 ? 7.4f : (v.Length >= 6 ? 8.0f : 8.6f);
-                    var vr = new RectangleF(valX, rect.Y + 2f + i * lineH, valW, lineH);
-                    if (needsScrim) CompactRenderer.DrawLabel(g, v, new RectangleF(vr.X, vr.Y + 0.6f, vr.Width, vr.Height), vf, true, scrimColor, StringAlignment.Center, StringTrimming.None);
-                    CompactRenderer.DrawLabel(g, v, vr, vf, true, valFg, StringAlignment.Center, StringTrimming.None);
+                    float vf = large
+                        ? (v.Length >= 9 ? 9.0f : (v.Length >= 6 ? 9.8f : 10.4f))
+                        : (v.Length >= 9 ? 8.4f : (v.Length >= 6 ? 9.2f : 9.8f));
+                    var vr = new RectangleF(valX, rect.Y + 1f + i * lineH, valW, lineH);
+                    if (needsScrim) CompactRenderer.DrawLabel(g, v, new RectangleF(vr.X, vr.Y + 0.6f, vr.Width, vr.Height), vf, true, scrimColor, StringAlignment.Near, StringTrimming.None);
+                    CompactRenderer.DrawLabel(g, v, vr, vf, true, valFg, StringAlignment.Near, StringTrimming.None);
                 }
             }
         }
