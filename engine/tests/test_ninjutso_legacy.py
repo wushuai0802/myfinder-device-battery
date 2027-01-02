@@ -268,6 +268,56 @@ class NinjutsoLegacyTests(unittest.TestCase):
             self.assertIsNone(H.byte_report_sizes(FakeApi(values=[fields[0], dict(fields[1], **change)]),
                                                   None, caps, 2))
 
+    def test_ae8a_compact_state_query_8k_4450(self):
+        compact_rx = dict(
+            vendor_id=0x1915,
+            product_id=0xAE8A,
+            usage_page=0xFFA0,
+            usage=1,
+            interface_number=1,
+            feature_report_proof="descriptor",
+            input_report_length=0,
+            output_report_length=0,
+            feature_report_length=74,
+            feature_report_sizes={"4": 74, "5": 32, "6": 16},
+            product_string="Ninjutso Sora V2 8K",
+            path=br"\\?\hid#vid_1915&pid_ae8a&mi_01&col03#sora4450",
+            physical_id=r"pnp:usb\vid_1915&pid_ae8a\sora4450",
+        )
+        # First-try success via official NinjaForce 05 15 00 00 01 00 00 04.
+        with fixture([state_reply(64, 1, 0, 1)], [compact_rx]) as bus:
+            status, = P().poll()
+        self.assertEqual((status.level, status.charging, status.name), (64, True, "Ninjutso Sora V2 8K"))
+        self.assertEqual(bus.writes, [list(N.STATE_QUERY_8K)])
+        self.assertEqual(bus.reads, [(5, 32)])
+
+        # Zero battery on first reply triggers exactly one retry and succeeds on the second.
+        with fixture([state_reply(0, 0, 0, 1), state_reply(58, 0, 0, 1)], [compact_rx]) as bus:
+            status, = P().poll()
+        self.assertEqual((status.level, status.charging), (58, False))
+        self.assertEqual(bus.writes, [list(N.STATE_QUERY_8K), list(N.STATE_QUERY_8K)])
+        self.assertEqual(bus.reads, [(5, 32), (5, 32)])
+
+        # Echo and offline replies fall back cleanly to the 74B compact profile/settings read.
+        compact_frame = [4] + [0] * 73
+        compact_frame[16], compact_frame[17] = 71, 0
+        cs = sum(compact_frame[:71])
+        compact_frame[72], compact_frame[73] = cs & 255, cs >> 8
+        for bad in (list(N.STATE_QUERY_8K), state_reply(71, 0, 0, 0)):
+            with self.subTest(bad_prefix=bad[:13]), fixture([bad, profile_reply(1), compact_frame], [compact_rx]) as bus:
+                status, = P().poll()
+            self.assertEqual((status.level, status.charging), (71, False))
+            self.assertEqual(bus.writes[0], list(N.STATE_QUERY_8K))
+            self.assertEqual(bus.writes[1], N.profile_request())
+            self.assertEqual(bus.writes[2], N.settings_request(1, compact=True))
+            self.assertEqual(bus.reads, [(5, 32), (5, 32), (4, 74)])
+
+        # hid_guard allows exact STATE_QUERY_8K and rejects mutated byte 7.
+        self.assertIsNone(hid_guard._ninjutso_battery_feature(N.STATE_QUERY_8K))
+        mutated = bytearray(N.STATE_QUERY_8K)
+        mutated[7] = 0x05
+        self.assertIsNotNone(hid_guard._ninjutso_battery_feature(bytes(mutated)))
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -422,6 +422,26 @@ class AtkNanoTests(unittest.TestCase):
             self.assertEqual(P.PulsarProvider().poll(), [])
         self.assertEqual(bus.writes, [(entry()["path"], REQUEST)])
 
+    def test_1300_atk_a9_plus_nk_wired_nano_reads_battery_and_charging(self):
+        confirmed = entry(
+            "a9-plus-wired",
+            product_id=0x1300,
+            product_string="ATK A9 PLUS 2.0 NK",
+            input_report_sizes=None,
+            output_report_sizes={"8": 64},
+            input_report_length=64,
+            output_report_length=64,
+            report_descriptor_error="collection maximum mismatch",
+            declared_report_sizes={"input": {"8": 127}, "output": {"8": 64}, "feature": {}},
+            nano_windows_report_confirmed=True,
+        )
+        self.assertTrue(P.atk_nano_windows_report_candidate(confirmed))
+        with fixture([reply(77), reply(1, command=0x0F)], [confirmed]) as bus:
+            status, = P.PulsarProvider().poll()
+        self.assertEqual((status.level, status.charging, status.charging_known, status.name),
+                         (77, True, True, "ATK A9 Plus NK"))
+        self.assertEqual(bus.writes, [(confirmed["path"], REQUEST), (confirmed["path"], CHARGING_REQUEST)])
+
 
 if __name__ == "__main__":
     unittest.main()

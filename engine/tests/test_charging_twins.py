@@ -5,7 +5,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import _hidstub  # noqa: F401
-from server import _is_wired_charging_entry, fold_charging_twins
+from server import _is_wired_charging_entry, fold_charging_twins, fold_wired_receiver_twins
 
 RX, CABLE = (0x089D, 0x062F), (0x088D, 0x062E)
 R1SE_RX, R1SE_CABLE = (0x373B, 0x1085), (0x3554, 0xF58F)
@@ -140,6 +140,36 @@ class ChargingTwinTests(unittest.TestCase):
 
         shown_other, hidden_other = fold_charging_twins([f1_rx, a9_wired])
         self.assertEqual((len(shown_other), hidden_other), (2, []))
+
+    def test_atk_a9_plus_nk_issues_3391_4870_folds_with_nano_1216(self):
+        rx_cached = dev("nano-rx", "usb-1216", (0x373B, 0x1216), 100, charging=False, state="cached",
+                        online=False, connectionState="unconfirmed", name="ATK / VXE NANO receiver", provider="pulsar")
+        rx_current = dev("nano-rx", "usb-1216", (0x373B, 0x1216), 80, charging=False, state="current",
+                         online=True, connectionState="connected", name="ATK / VXE NANO receiver", provider="pulsar")
+        wired_charging = dev("a9p-wired", "usb-1300", (0x373B, 0x1300), 75, charging=True, state="current",
+                             online=True, connectionState="connected", name="ATK A9 Plus NK", provider="pulsar")
+        wired_unknown = dev("a9p-wired", "usb-1300", (0x373B, 0x1300), 75, charging=False, chargingKnown=False,
+                            state="current", online=True, connectionState="connected",
+                            name="ATK A9 Plus NK", provider="pulsar")
+
+        shown, hidden = fold_charging_twins([rx_cached, wired_charging])
+        card, = shown
+        self.assertEqual((card["id"], card["percent"], card["charging"], card["chargingTwinId"]),
+                         ("nano-rx", 75, True, "a9p-wired"))
+        self.assertEqual(hidden, [{"name": "ATK A9 Plus NK", "kind": "mouse"}])
+
+        # Fallback when 0x0F charging status is unavailable: fold without inventing charging=True.
+        shown_fb, hidden_fb = fold_wired_receiver_twins([rx_cached, wired_unknown])
+        card_fb, = shown_fb
+        self.assertEqual((card_fb["id"], card_fb["percent"], card_fb["charging"], card_fb["chargingKnown"], card_fb["wiredTwinId"]),
+                         ("nano-rx", 75, False, False, "a9p-wired"))
+        self.assertEqual(hidden_fb, [{"name": "ATK A9 Plus NK", "kind": "mouse"}])
+
+        # Two current readings diverging by > 3% must not fold.
+        shown_div, hidden_div = fold_charging_twins([rx_current, wired_charging])
+        self.assertEqual((len(shown_div), hidden_div), (2, []))
+
+        self.assertTrue(_is_wired_charging_entry(wired_charging, [{"vendor_id": 0x373B, "product_id": 0x1300}]))
 
 
 if __name__ == "__main__":

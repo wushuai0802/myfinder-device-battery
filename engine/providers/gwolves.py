@@ -83,6 +83,7 @@ WIRED = {
     0x2719: "G-Wolves HTX Mini",
     0x4219: "G-Wolves WARG",
 }
+COMPX_WIRED_PIDS = frozenset((0x3619,))
 DEFAULT_NAME = "G-Wolves mouse"     # the receiver is shared, so it does not tell the model
 
 NEW, OLD = "new", "old"
@@ -383,43 +384,52 @@ class GWolvesProvider(Provider):
             except (OSError, ValueError) as e:
                 self._diag.append(f"    compx close: {e}")
 
-    def _poll_compx_receivers(self, rx_infos: List[dict], now: float) -> List[DeviceStatus]:
-        groups: Dict[str, List[dict]] = {}
-        for d in rx_infos:
-            parent = d.get("physical_id")
-            if isinstance(parent, str) and parent.strip():
-                groups.setdefault(parent.strip().casefold(), []).append(d)
+    def _poll_compx_devices(self, pid_groups: List[Tuple[int, List[dict]]], now: float) -> List[DeviceStatus]:
         present_keys = set()
         out: List[DeviceStatus] = []
-        for parent_norm, entries in sorted(groups.items()):
-            info = pick_strict_report8(entries, (GWOLVES_VID, RECEIVER))
-            if info is None:
-                continue
-            parent = str(info["physical_id"])
-            key = f"gwolves:33e43854:{parent_norm}"
-            present_keys.add(key)
-            name = str(info.get("product_string") or "").strip() or DEFAULT_NAME
-            reading = self._read_compx(info["path"])
-            if reading is not None:
-                level, chg = reading
-                self._compx_last[key] = (name, level, chg, now)
-                out.append(DeviceStatus(
-                    key, name, level, chg, True, self.name,
-                    kind="mouse", physical_id=parent, charging_known=False,
-                ))
-            else:
-                cached = self._compx_last.get(key)
-                if cached and 0.0 <= now - cached[3] < ASLEEP_KEEP:
+        for pid, infos_for_pid in pid_groups:
+            is_wired = pid in COMPX_WIRED_PIDS
+            fallback_name = WIRED[pid] if is_wired else DEFAULT_NAME
+            groups: Dict[str, List[dict]] = {}
+            for d in infos_for_pid:
+                parent = d.get("physical_id")
+                if isinstance(parent, str) and parent.strip():
+                    groups.setdefault(parent.strip().casefold(), []).append(d)
+            for parent_norm, entries in sorted(groups.items()):
+                info = pick_strict_report8(entries, (GWOLVES_VID, pid))
+                if info is None:
+                    continue
+                parent = str(info["physical_id"])
+                key = f"gwolves:{GWOLVES_VID:04x}{pid:04x}:{parent_norm}"
+                present_keys.add(key)
+                name = str(info.get("product_string") or "").strip() or fallback_name
+                via = "usb" if is_wired else ""
+                reading = self._read_compx(info["path"])
+                if reading is not None:
+                    level, chg = reading
+                    self._compx_last[key] = (name, level, chg, now)
                     out.append(DeviceStatus(
-                        key, cached[0], cached[1], cached[2], False, self.name,
-                        kind="mouse", wake_on_input=True, physical_id=parent, charging_known=False,
+                        key, name, level, chg, True, self.name,
+                        kind="mouse", physical_id=parent, charging_known=False,
+                        **({"via": via} if via else {}),
                     ))
-                elif cached and now < cached[3]:
-                    del self._compx_last[key]
+                else:
+                    cached = self._compx_last.get(key)
+                    if cached and 0.0 <= now - cached[3] < ASLEEP_KEEP:
+                        out.append(DeviceStatus(
+                            key, cached[0], cached[1], cached[2], False, self.name,
+                            kind="mouse", wake_on_input=True, physical_id=parent, charging_known=False,
+                            **({"via": via} if via else {}),
+                        ))
+                    elif cached and now < cached[3]:
+                        del self._compx_last[key]
         for key in list(self._compx_last):
             if key not in present_keys:
                 del self._compx_last[key]
         return out
+
+    def _poll_compx_receivers(self, rx_infos: List[dict], now: float) -> List[DeviceStatus]:
+        return self._poll_compx_devices([(RECEIVER, rx_infos)], now)
 
     def poll(self) -> List[DeviceStatus]:
         self._diag = []
@@ -474,7 +484,10 @@ class GWolvesProvider(Provider):
             self._compx_last.clear()
             return out + [DeviceStatus(key, name, self._last[0], self._last[1], False, "gwolves",
                                        kind="mouse")]
-        compx_statuses = self._poll_compx_receivers(groups.get(RECEIVER, []), now)
+        compx_groups = [(pid, groups[pid]) for pid in sorted(groups) if pid in COMPX_WIRED_PIDS]
+        if RECEIVER in groups:
+            compx_groups.append((RECEIVER, groups[RECEIVER]))
+        compx_statuses = self._poll_compx_devices(compx_groups, now)
         if compx_statuses:
             return out + compx_statuses
         return out

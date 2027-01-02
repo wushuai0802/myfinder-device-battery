@@ -32,6 +32,7 @@ RECEIVER_PID = 0xAE1C
 CABLE_PID = 0xAE11
 WIRED_PIDS = frozenset((0xAE12, 0xAE13, 0xAE14, 0xAE15, 0xAE16))
 STATE_QUERY = bytes.fromhex("05 15 00 00 01") + bytes(27)
+STATE_QUERY_8K = bytes.fromhex("05 15 00 00 01 00 00 04") + bytes(24)
 COMPACT_NAME = "Ninjutso Sora V2 8K"
 LEGACY_NAME = "Ninjutso Sora V2"
 COMPACT_REPORT_LEN = 74
@@ -63,10 +64,46 @@ def _state_endpoint(info):
             and all(type(v) is int for v in sizes.values()))
 
 
+def _compact_state_endpoint(info):
+    if not isinstance(info, dict):
+        return False
+    path = info.get("path")
+    pid = info.get("product_id")
+    if isinstance(path, bytes):
+        if b"\0" in path:
+            return False
+        path_str = path.decode("ascii", "replace")
+    elif isinstance(path, str):
+        if "\0" in path:
+            return False
+        path_str = path
+    else:
+        return False
+    parent = info.get("physical_id")
+    sizes = info.get("feature_report_sizes")
+    return (type(pid) is int and pid in COMPACT_PIDS
+            and type(info.get("vendor_id")) is int and info["vendor_id"] == VID
+            and bool(path_str)
+            and re.match(rf"^\\\\\?\\hid#vid_1915&pid_{pid:04x}&mi_01&col0[34]#", path_str, re.I) is not None
+            and isinstance(parent, str)
+            and re.fullmatch(rf"pnp:usb\\vid_1915&pid_{pid:04x}(?:&rev_[0-9a-f]{{4}})?\\[^\\/\s\x00-\x1f]+",
+                             parent, re.I | re.ASCII) is not None
+            and type(info.get("interface_number")) is int and info["interface_number"] == 1
+            and all(type(info.get(d)) is int and info[d] == 0
+                    for d in ("input_report_length", "output_report_length"))
+            and not info.get("report_descriptor_error")
+            and info.get("feature_report_proof") in ("caps", "descriptor")
+            and isinstance(sizes, dict)
+            and sizes.get("4") == COMPACT_REPORT_LEN
+            and sizes.get("5") == 32
+            and all(isinstance(k, str) and type(v) is int and 2 <= v <= COMPACT_REPORT_LEN
+                    for k, v in sizes.items()))
+
+
 def parse_state(raw, *, cable):
     if (not isinstance(raw, (bytes, bytearray, list, tuple)) or len(raw) != 32
             or any(type(b) is not int or not 0 <= b <= 255 for b in raw)
-            or bytes(raw[:2]) != STATE_QUERY[:2] or bytes(raw) == STATE_QUERY
+            or bytes(raw[:2]) != STATE_QUERY[:2] or bytes(raw) in (STATE_QUERY, STATE_QUERY_8K)
             or raw[12] not in (0, 1) or (not cable and raw[12] != 1)):
         return None
     level, charging, full = raw[9:12]
@@ -175,7 +212,8 @@ class NinjutsoLegacyProvider(BatteryHidProvider):
             self._diag.append("legacy variant/report IDs/lengths unknown or incompatible: nothing sent")
             return None
         state = pid in (RECEIVER_PID, CABLE_PID) and _state_endpoint(info)
-        return dict(info, _ninjutso_compact=compact, _ninjutso_state=state)
+        compact_state = compact and _compact_state_endpoint(info)
+        return dict(info, _ninjutso_compact=compact, _ninjutso_state=state, _ninjutso_compact_state=compact_state)
 
     def _query(self, dev, info):
         if info.get("_ninjutso_state"):
@@ -188,6 +226,24 @@ class NinjutsoLegacyProvider(BatteryHidProvider):
                 if reading is not None:
                     return reading
                 self._diag.append("no valid Sora V2 status; using legacy read")
+        elif info.get("_ninjutso_compact_state"):
+            for attempt in range(2):
+                written = dev.send_feature_report(STATE_QUERY_8K)
+                if type(written) is not int or written <= 0 or written < len(STATE_QUERY_8K):
+                    self._diag.append("short/failed Sora V2 8K status request; using legacy read")
+                    break
+                time.sleep(0.015)
+                raw = dev.get_feature_report(5, 32)
+                reading = parse_state(raw, cable=False)
+                if reading is not None:
+                    return reading
+                if (attempt == 0 and _valid_frame(raw, 32)
+                        and bytes(raw[:2]) == STATE_QUERY_8K[:2]
+                        and bytes(raw) != STATE_QUERY_8K and raw[9] == 0):
+                    time.sleep(0.015)
+                    continue
+                self._diag.append("no valid Sora V2 8K status; using legacy read")
+                break
         compact = bool(info.get("_ninjutso_compact"))
         report_len = COMPACT_REPORT_LEN if compact else FULL_REPORT_LEN
         profile = None

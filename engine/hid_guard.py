@@ -848,7 +848,8 @@ def _aula_sc580_feature(frame: bytes) -> Optional[str]:
 
 
 def _ninjutso_battery_feature(frame: bytes) -> Optional[str]:
-    if frame == b"\x05\x15\0\0\x01" + bytes(27):
+    if frame in (b"\x05\x15\0\0\x01" + bytes(27),
+                 b"\x05\x15\0\0\x01\0\0\x04" + bytes(24)):
         return None
     # Existing wired and 8K paths read the active profile, then its settings.
     if frame == b"\x05\x0d\0\0\x01\0\0\x16" + bytes(24):

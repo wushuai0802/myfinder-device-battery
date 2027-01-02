@@ -365,6 +365,76 @@ class CompXReceiverTests(unittest.TestCase):
         with self.assertRaises(hid_guard.HidWriteBlockedError):
             dev.write(b"\x08\x04" + bytes(14) + b"\x00")
 
+    def test_compx_wired_3619_issue_4885_reads_and_unplugs_cleanly(self):
+        wired = {
+            "vendor_id": G.GWOLVES_VID,
+            "product_id": 0x3619,
+            "interface_number": 1,
+            "usage_page": 0xFF02,
+            "usage": 0x0002,
+            "product_string": "G-Wolves Fenrir Pro 8K Wireless Mouse-RS",
+            "physical_id": r"pnp:usb\vid_33e4&pid_3619\fenrir-wired",
+            "path": br"\\?\hid#vid_33e4&pid_3619&mi_01#fenrir-wired",
+            "input_report_length": 17,
+            "output_report_length": 17,
+            "input_report_sizes": {"8": 17},
+            "output_report_sizes": {"8": 17},
+        }
+        rx = self._rx_info("rx-silent")
+        replies = {wired["path"]: [self._reply(82)], rx["path"]: []}
+
+        class WiredAndRxDev:
+            def __init__(self):
+                self.path = b""
+                self.wrote = False
+
+            def open_path(self, path):
+                self.path = path
+                self.wrote = False
+
+            def write(self, data):
+                self.wrote = True
+                return len(data)
+
+            def read(self, n, timeout_ms=0):
+                if not self.wrote:
+                    return b""
+                q = replies.get(self.path, [])
+                return q.pop(0) if q else b""
+
+            def close(self):
+                pass
+
+        G.hid.device = WiredAndRxDev
+        G.hidlist = types.SimpleNamespace(enumerate=lambda vid=0: [rx, wired])
+        G.feature_length = lambda _path: 0
+
+        res = self.provider.poll()
+        self.assertEqual(len(res), 1)
+        self.assertEqual((res[0].name, res[0].level, res[0].online, res[0].via),
+                         ("G-Wolves Fenrir Pro 8K Wireless Mouse-RS", 82, True, "usb"))
+        self.assertFalse(res[0].charging_known)
+
+        # Unplugging wired 3619 removes its cache and lets live rx 3854 report normally.
+        replies[rx["path"]] = [self._reply(79)]
+        self.now[0] = 130.0
+        G.hidlist = types.SimpleNamespace(enumerate=lambda vid=0: [rx])
+        res2 = self.provider.poll()
+        self.assertEqual(len(res2), 1)
+        self.assertEqual((res2[0].key, res2[0].level, res2[0].online),
+                         (r"gwolves:33e43854:pnp:usb\vid_33e4&pid_3854\rx-silent", 79, True))
+
+        # Unproven wired 3619 sends zero writes and is never opened.
+        unproven = dict(wired, input_report_sizes=None, output_report_sizes=None)
+
+        class NoOpenDev:
+            def open_path(self, path):
+                raise AssertionError("unproven wired 3619 must not be opened")
+
+        G.hid.device = NoOpenDev
+        G.hidlist = types.SimpleNamespace(enumerate=lambda vid=0: [unproven])
+        self.assertEqual(self.provider.poll(), [])
+
 
 if __name__ == "__main__":
     unittest.main()

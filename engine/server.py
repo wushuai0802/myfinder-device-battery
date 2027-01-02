@@ -475,6 +475,7 @@ CHARGING_TWINS = {
     (0x088D, 0x062E): (0x089D, 0x062F),   # EWEADN mouse: cable / receiver
     (0x3554, 0xF58F): (0x373B, 0x1085),   # ATK VXE R1 SE+: cable / receiver (#1090)
     (0x373B, 0x120A): (0x373B, 0x11D9),   # ATK A9 Air: cable / shared 8K dongle-L (#4816, name-guarded)
+    (0x373B, 0x1300): (0x373B, 0x1216),   # ATK A9 Plus NK: wired / NANO receiver (#3391, #4870)
     (0x1D57, 0xFA2A): (0x1D57, 0xFA60),   # Delux M800 mini: cable / receiver (#1340)
     (0x046D, 0xC0A9): (0x046D, 0xC54F),   # Logitech PRO X3 SUPERSTRIKE: cable / receiver (#256)
     (0x046D, 0xC088): (0x046D, 0xC539),   # Logitech G Pro Wireless: cable / shared Lightspeed receiver (#2388, name-guarded)
@@ -504,6 +505,7 @@ _NAME_GUARDED_CHARGING_TWINS = frozenset({
 # current, preserving charging/chargingKnown strictly without inventing charging.
 WIRED_RECEIVER_TWINS = {
     (0x1532, 0x056E): (0x1532, 0x0565),   # Razer BlackShark V2 HyperSpeed: USB / 2.4G (#3504)
+    (0x373B, 0x1300): (0x373B, 0x1216),   # ATK A9 Plus NK: wired / NANO receiver fallback when 0x0F charging unknown (#3391, #4870)
 }
 
 
@@ -1323,6 +1325,15 @@ def _parse_iso_utc(stamp):
         return datetime.fromisoformat(stamp.replace("Z", "+00:00"))
     except ValueError:
         return None
+
+
+def _skip_external_charge_spike_guard(entry):
+    if not isinstance(entry, dict):
+        return False
+    return (
+        entry.get("provider") in ("bluetooth", "airpods_ble", "blackshark_joybuds_ble")
+        and entry.get("kind") in ("headset", "earbuds", "speaker")
+    )
 
 
 def _is_wired_charging_entry(entry, infos=()):
@@ -2318,9 +2329,10 @@ class BatteryEngine:
             if previous is None and status.legacy_key:
                 previous = self.previous.get(public_id(status.legacy_key))
             group[key] = normalise(status, previous, now, device_pack=self.device_pack)
-            group[key] = self._charge_spike_guard.observe(
-                key, group[key], now, wired=_is_wired_charging_entry(group[key], infos_for_group)
-            )
+            if not _skip_external_charge_spike_guard(group[key]):
+                group[key] = self._charge_spike_guard.observe(
+                    key, group[key], now, wired=_is_wired_charging_entry(group[key], infos_for_group)
+                )
             control_target = getattr(status, "control_target", None)
             if not self.read_dpi:
                 group[key]["controls"] = None

@@ -353,6 +353,7 @@ NANO_PIDS = {
         0x12D1: "ATK 8K TOWER dongle",  # ATK HUB v3.2.35 BITMOUSE NearLink receiver FF05:0001; C / 待实机验证
         0x12EA: "ATK 8K dongle-G",  # ATK HUB v3.2.35 BITMOUSE receiver FF05:0001; C / 待实机验证
         0x12F5: "ATK 8K dongle-M1",
+        0x1300: "ATK A9 Plus NK",  # #3391/#4870 ATK HUB filter-DJ0h7EXv.js (4864) FF05:0001 report 08 64B wired; C / 待实机验证
         0x1302: "ATK 8K dongle-O",  # ATK HUB v3.2.35 BITMOUSE receiver FF05:0001; C / 待实机验证
         0x1315: "ATK 8K NANO dongle-M1",  # ATK HUB v3.2.35 BITMOUSE receiver FF05:0001; C / 待实机验证
         0x1332: "ATK 8K dongle-G",  # ATK HUB v3.2.35 BITMOUSE receiver FF05:0001; C / 待实机验证
@@ -367,7 +368,7 @@ NANO_PIDS = {
 }
 NANO_REPORT_ID = 0x08
 NANO_REPORT_LEN = 64
-NANO_WINDOWS_REPORT_IDS = frozenset(((0x373B, 0x11DC), (0x373B, 0x1216)))
+NANO_WINDOWS_REPORT_IDS = frozenset(((0x373B, 0x11DC), (0x373B, 0x1216), (0x373B, 0x1300)))
 
 
 def atk_nano_windows_report_candidate(info):

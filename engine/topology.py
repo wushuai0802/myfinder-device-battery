@@ -1020,6 +1020,7 @@ def discover(paths, excluded=(), *, full=False, paused_physical_ids=()):
                     (0x373B, 0x12D1, 0xFF05, 0x0001),
                     (0x373B, 0x12EA, 0xFF05, 0x0001),
                     (0x373B, 0x12F5, 0xFF05, 0x0001),
+                    (0x373B, 0x1300, 0xFF05, 0x0001),
                     (0x373B, 0x1302, 0xFF05, 0x0001),
                     (0x373B, 0x1315, 0xFF05, 0x0001),
                     (0x373B, 0x1332, 0xFF05, 0x0001),
@@ -1075,6 +1076,7 @@ def discover(paths, excluded=(), *, full=False, paused_physical_ids=()):
                     (0x391D, 0x1A01, 0xFF01, 0x0010),
                     (0x391D, 0x1A03, 0xFF01, 0x0010),
                     (0x391D, 0x1A09, 0xFF01, 0x0010),
+                    (0x33E4, 0x3619, 0xFF02, 0x0002),
                     (0x33E4, 0x3854, 0xFF02, 0x0002),
                     (0x089D, 0x062F, 0xFF01, 0x0010),
                     (0x37D7, 0x2501, 0xFFA0, 0x0001)):
@@ -1092,7 +1094,7 @@ def discover(paths, excluded=(), *, full=False, paused_physical_ids=()):
                         (0x373B, 0x1155), (0x373B, 0x11DC), (0x373B, 0x1216),
                         (0x373B, 0x124F), (0x373B, 0x1290), (0x373B, 0x1291),
                         (0x373B, 0x12CD), (0x373B, 0x12D1), (0x373B, 0x12EA),
-                        (0x373B, 0x12F5), (0x373B, 0x1302), (0x373B, 0x1315),
+                        (0x373B, 0x12F5), (0x373B, 0x1300), (0x373B, 0x1302), (0x373B, 0x1315),
                         (0x373B, 0x1332), (0x373B, 0x133E), (0x373B, 0x133F),
                         (0x373B, 0x1346), (0x373B, 0x1347), (0x373B, 0x1348),
                         (0x373B, 0x134B), (0x373B, 0x1375),
@@ -1113,7 +1115,7 @@ def discover(paths, excluded=(), *, full=False, paused_physical_ids=()):
                         (0x35BB, 0xD017),
                         (0x391D, 0x1005), (0x391D, 0x102D), (0x391D, 0x1039), (0x391D, 0x1A03), (0x391D, 0x1A05), (0x391D, 0x1A09), (0x391D, 0x1A1A),
                         (0x391D, 0x1A2F), (0x391D, 0x1A30), (0x391D, 0x1A31), (0x391D, 0x1A32),
-                        (0x33E4, 0x3854)):
+                        (0x33E4, 0x3619), (0x33E4, 0x3854)):
                     # The alternate 1018 collection is useful only at 4D/64.
                     # Do not repeatedly open a known 41-byte/zero-capacity TLC
                     # for raw metadata. Keep all prior primary/provider gates.
@@ -1134,7 +1136,8 @@ def discover(paths, excluded=(), *, full=False, paused_physical_ids=()):
                         caps_complete = True
                 if (not caps_complete and (attrs.vendor, attrs.product, caps.page, caps.usage)
                         in ((0x373B, 0x11DC, 0xFF05, 0x0001),
-                            (0x373B, 0x1216, 0xFF05, 0x0001))
+                            (0x373B, 0x1216, 0xFF05, 0x0001),
+                            (0x373B, 0x1300, 0xFF05, 0x0001))
                         and info.get("report_descriptor_error") == "collection maximum mismatch"):
                     from providers.pulsar import (NANO_REPORT_ID, NANO_REPORT_LEN,
                                                   atk_nano_windows_report_candidate)

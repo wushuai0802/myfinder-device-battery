@@ -90,6 +90,40 @@ class ExternalChargeSpikeGuardTests(unittest.TestCase):
         self.assertEqual(out_done["percent"], 100)
         self.assertFalse(out_done.get("externalChargeSpike", False))
 
+    def test_bluetooth_audio_skips_external_charge_spike_guard_4887(self):
+        eng = server.BatteryEngine(providers=())
+        try:
+            t0 = datetime(2027, 1, 1, 21, 0, 0, tzinfo=timezone.utc)
+            t1 = t0 + timedelta(seconds=30)
+            bt_key = "bt:EDIFIER-XCLIP"
+            bt0 = DeviceStatus(key=bt_key, name="EDIFIER X Clip", level=10, charging=False, online=True,
+                               source="bluetooth", kind="headset", connection_known=True, charging_known=False)
+            bt1 = DeviceStatus(key=bt_key, name="EDIFIER X Clip", level=100, charging=False, online=True,
+                               source="bluetooth", kind="headset", connection_known=True, charging_known=False)
+            eng._accept("bluetooth", "bluetooth", [bt0], _iso(t0), candidate_count=1)
+            eng._accept("bluetooth", "bluetooth", [bt1], _iso(t1), candidate_count=1)
+            bt_entry = eng.by_provider["bluetooth"][server.public_id(bt_key)]
+            self.assertEqual(bt_entry["percent"], 100)
+            self.assertFalse(bt_entry.get("externalChargeSpike", False))
+
+            # 2.4G wireless mouse must still be guarded.
+            m_phys = r"pnp:usb\vid_046d&pid_c543\m1"
+            m_key = "logitech:m1"
+            m0 = DeviceStatus(key=m_key, name="PRO 2 LIGHTSPEED", level=10, charging=False, online=True,
+                              source="logitech", kind="mouse", physical_id=m_phys,
+                              connection_known=True, charging_known=True)
+            m1 = DeviceStatus(key=m_key, name="PRO 2 LIGHTSPEED", level=100, charging=True, online=True,
+                              source="logitech", kind="mouse", physical_id=m_phys,
+                              connection_known=True, charging_known=True)
+            eng._inventory_groups = {m_phys: [{"vendor_id": 0x046D, "product_id": 0xC543}]}
+            eng._accept("logitech|" + m_phys, "logitech", [m0], _iso(t0), physical=m_phys, candidate_count=1)
+            eng._accept("logitech|" + m_phys, "logitech", [m1], _iso(t1), physical=m_phys, candidate_count=1)
+            m_entry = eng.by_provider["logitech|" + m_phys][server.public_id(m_key)]
+            self.assertEqual(m_entry["percent"], 10)
+            self.assertTrue(m_entry.get("externalChargeSpike", False))
+        finally:
+            eng.close()
+
 
 class IdleKeyboardSleepProtectionTests(unittest.TestCase):
     def test_skip_idle_physical_ids_skips_auto_query_but_force_still_queries(self):
